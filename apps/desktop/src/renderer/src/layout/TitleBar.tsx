@@ -45,33 +45,36 @@ export default function TitleBar(): JSX.Element {
       {/* macOS already has native traffic-light controls; left region is drag area. */}
       {window.api.platform !== 'darwin' && (
         <>
-          <button
-            type="button"
-            className="ft-titlebar-btn"
-            onClick={() => void window.api.windowMinimize()}
-            title={t(settings.locale, 'titlebar.minimize')}
-            aria-label={t(settings.locale, 'titlebar.minimize')}
-          >
-            <MinusOutlined />
-          </button>
-          <button
-            type="button"
-            className="ft-titlebar-btn"
-            onClick={() => void window.api.windowMaximizeToggle()}
-            title={maxLabel}
-            aria-label={maxLabel}
-          >
-            {maximized ? <SwitcherOutlined /> : <BorderOutlined />}
-          </button>
-          <button
-            type="button"
-            className="ft-titlebar-btn ft-titlebar-close"
-            onClick={() => void window.api.windowClose()}
-            title={t(settings.locale, 'titlebar.close')}
-            aria-label={t(settings.locale, 'titlebar.close')}
-          >
-            <CloseOutlined />
-          </button>
+          <span className="ft-titlebar-title" aria-hidden="true">Fatiao</span>
+          <div className="ft-titlebar-controls">
+            <button
+              type="button"
+              className="ft-titlebar-btn"
+              onClick={() => void window.api.windowMinimize()}
+              title={t(settings.locale, 'titlebar.minimize')}
+              aria-label={t(settings.locale, 'titlebar.minimize')}
+            >
+              <MinusOutlined />
+            </button>
+            <button
+              type="button"
+              className="ft-titlebar-btn"
+              onClick={() => void window.api.windowMaximizeToggle()}
+              title={maxLabel}
+              aria-label={maxLabel}
+            >
+              {maximized ? <SwitcherOutlined /> : <BorderOutlined />}
+            </button>
+            <button
+              type="button"
+              className="ft-titlebar-btn ft-titlebar-close"
+              onClick={() => void window.api.windowClose()}
+              title={t(settings.locale, 'titlebar.close')}
+              aria-label={t(settings.locale, 'titlebar.close')}
+            >
+              <CloseOutlined />
+            </button>
+          </div>
         </>
       )}
     </div>

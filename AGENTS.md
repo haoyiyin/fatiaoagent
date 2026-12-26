@@ -470,6 +470,14 @@ easier.
   resolution from stale/duplicate 0ms callbacks: only the callback that actually resolved may edit
   the approval card text, while stale duplicates only answer the callback toast and never overwrite
   the resolved card (`bots/channels/telegram/approvalRace.selfcheck.mjs`).
+- **Default-model status, runtime-policy retry, and heatmap month bounds stay faithful.**
+  `buildModelAuthStatus()` (`agent/modelAuth.ts`) must surface the persisted settings default
+  (`defaultProvider` / `defaultModel` / `defaultSource: 'settings'`) when no environment override is
+  active (`agent/modelAuth.defaultModel.selfcheck.mjs`); `DesktopRuntimePolicyManager`
+  (`agent/oauth/runtimePolicy.ts`) must retry failed fetches with exponential backoff instead of
+  waiting a full poll interval (`agent/oauth/runtimePolicy.selfcheck.mjs`); and `heatmapMonthMarks()`
+  (`renderer/src/chat/heatmapModel.ts`) must exclude future days (`day.ts > todayMs`) and suppress
+  the week-0 fallback when week 1 already carries a month start (`chat/heatmapModel.selfcheck.mjs`).
 
 ### Anti-patterns
 

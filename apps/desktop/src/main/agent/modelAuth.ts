@@ -871,21 +871,63 @@ function readLegacyFileApiKey(root: string): { key?: string; provider?: string }
 
 // ─── status builder ───────────────────────────────────────────────────────────
 
-function defaultSource(llmConfig: ReturnType<typeof resolveLlmConfig>): ModelAuthStatus['defaultSource'] {
-  if (process.env['FATIAO_LLM_PROVIDER'] || process.env['FATIAO_LLM_MODEL']) return 'env'
-  const root = dataRoot ?? resolveLlmDataRoot()
-  const p = join(root, 'llm.json')
-  if (!existsSync(p)) return 'default'
+type DefaultModelResolution = Pick<ModelAuthStatus, 'defaultProvider' | 'defaultModel' | 'defaultSource'>
+
+/**
+ * Resolve the default model shown in modelAuth status with explicit precedence:
+ * env lock (both vars) > settings.json (both fields) > legacy llm.json > none.
+ *
+ * `resolveLlmConfig({ dataRoot })` intentionally ignores settings.json/bot and only
+ * surfaces the env-locked pair, so buildModelAuthStatus cannot read the default
+ * solely from it.
+ */
+function resolveDefaultModelStatus(
+  llmConfig: ReturnType<typeof resolveLlmConfig>,
+  root: string,
+): DefaultModelResolution {
+  const envProvider = llmConfig.provider.trim()
+  const envModel = llmConfig.model.trim()
+  const envLocked = !!(
+    process.env['FATIAO_LLM_PROVIDER']?.trim() &&
+    process.env['FATIAO_LLM_MODEL']?.trim()
+  )
+  if (envLocked && envProvider && envModel) {
+    return { defaultProvider: envProvider, defaultModel: envModel, defaultSource: 'env' }
+  }
+
   try {
-    const raw = JSON.parse(readFileSync(p, 'utf8')) as unknown
-    if (raw && typeof raw === 'object') {
-      const o = raw as Record<string, unknown>
-      if (o.provider || o.model) return 'legacy_file'
+    const settings = getMainSettings()
+    const provider = settings.llmProvider?.trim() ?? ''
+    const model = settings.llmModel?.trim() ?? ''
+    if (provider && model) {
+      return { defaultProvider: provider, defaultModel: model, defaultSource: 'settings' }
     }
   } catch {
-    // ignore corrupt file
+    // Settings store not initialized (headless/selfcheck) — fall through.
   }
-  return 'default'
+
+  const filePath = join(root, 'llm.json')
+  if (existsSync(filePath)) {
+    try {
+      const raw = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
+      if (raw && typeof raw === 'object') {
+        const o = raw as Record<string, unknown>
+        const provider = typeof o.provider === 'string' ? o.provider.trim() : ''
+        const model = typeof o.model === 'string' ? o.model.trim() : ''
+        if (provider || model) {
+          return {
+            defaultProvider: provider && model ? provider : '',
+            defaultModel: provider && model ? model : '',
+            defaultSource: 'legacy_file',
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupt legacy file.
+    }
+  }
+
+  return { defaultProvider: '', defaultModel: '', defaultSource: 'default' }
 }
 
 function isEnvKeySet(): boolean {
@@ -1013,10 +1055,12 @@ export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
   const anyRuntime = runtime.getProviders().some(p => runtime.hasConfiguredAuth(p.id))
   const canRunPi = !isMock && (envHasKey || anyLegacy || anyStored || anyRuntime)
 
+  const defaultModel = resolveDefaultModelStatus(llm, root)
+
   return {
-    defaultProvider: llm.provider,
-    defaultModel: llm.model,
-    defaultSource: defaultSource(llm),
+    defaultProvider: defaultModel.defaultProvider,
+    defaultModel: defaultModel.defaultModel,
+    defaultSource: defaultModel.defaultSource,
     canRunPi,
     credentials: rows,
     envLocked: envHasKey,

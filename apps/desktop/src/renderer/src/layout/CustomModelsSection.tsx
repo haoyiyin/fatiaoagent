@@ -481,7 +481,7 @@ export function CustomModelsSection(): JSX.Element {
       <div
         style={{
           display: 'flex',
-          alignItems: 'flex-start',
+          alignItems: 'center',
           justifyContent: 'space-between',
           gap: 12,
           marginBottom: 22,
@@ -495,18 +495,13 @@ export function CustomModelsSection(): JSX.Element {
           <div style={{ fontSize: 16, fontWeight: 600, lineHeight: '22px', color: 'var(--ft-text-title)' }}>
             {t(locale, 'settings.model.title')}
           </div>
-          <div style={{ marginTop: 4, fontSize: 12, color: 'var(--ft-text-secondary)' }}>
+          <div style={{ marginTop: 4, fontSize: 12, color: 'var(--ft-text-meta)' }}>
             {t(locale, 'settings.model.subtitle')}
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '0 0 auto' }}>
           <Button
-            style={{
-              background: 'var(--ft-bg-active)',
-              border: 'var(--ft-border-strong)',
-              color: 'var(--ft-text-title)',
-              fontWeight: 500,
-            }}
+            className="ft-oauth-btn ft-model-add-btn"
             icon={<PlusOutlined />}
             data-ft-model-add="1"
             aria-label={t(locale, 'settings.model.addModel')}
@@ -682,7 +677,7 @@ export function CustomModelsSection(): JSX.Element {
         </div>
       ) : null}
       {rows.length === 0 ? (
-        <div style={{ padding: '18px 2px', fontSize: 13, color: 'var(--ft-text-secondary)' }}>
+        <div className="ft-oauth-empty" data-ft-model-empty="1">
           {t(locale, 'settings.model.empty')}
         </div>
       ) : (
@@ -735,7 +730,7 @@ export function CustomModelsSection(): JSX.Element {
                       ...ellipsis,
                       marginTop: 8,
                       fontSize: 13,
-                      color: 'var(--ft-text-secondary)',
+                      color: 'var(--ft-text-meta)',
                     }}
                   >
                     {m.baseUrl}

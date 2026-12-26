@@ -222,17 +222,31 @@ export function buildHeatmap(
   for (let w = 0; w < weeks; w++) columns.push(days.slice(w * 7, w * 7 + 7))
 
   const monthMarks: { week: number; month: number }[] = []
+  // Never label a month whose 1st has not started yet (the trailing week can
+  // contain future days such as Jan 1 of next year).
+  const todayMs = localMidnight(base)
+  const detectedMonths: number[] = []
   for (let w = 0; w < weeks; w++) {
     let month = 0
     for (let wd = 0; wd < 7; wd++) {
-      const d = new Date(days[w * 7 + wd].ts)
+      const day = days[w * 7 + wd]
+      if (day.ts > todayMs) continue
+      const d = new Date(day.ts)
       if (d.getDate() === 1) {
         month = d.getMonth() + 1
         break
       }
     }
-    if (w === 0) month = new Date(days[0].ts).getMonth() + 1 // always label the first column
-    if (month > 0) monthMarks.push({ week: w, month })
+    detectedMonths.push(month)
+  }
+  // Label the first column's starting month only when it has no real 1st mark
+  // (otherwise a Jan 1 in week 0 would be overwritten by December) and when
+  // the next column does not already carry a month mark (avoid adjacent labels).
+  if (detectedMonths[0] === 0 && !(weeks > 1 && detectedMonths[1] > 0)) {
+    detectedMonths[0] = new Date(days[0].ts).getMonth() + 1
+  }
+  for (let w = 0; w < weeks; w++) {
+    if (detectedMonths[w] > 0) monthMarks.push({ week: w, month: detectedMonths[w] })
   }
 
   return {
