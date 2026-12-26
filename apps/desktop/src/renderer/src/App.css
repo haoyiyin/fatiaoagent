@@ -13,6 +13,8 @@
   --ft-border: 1px solid rgba(255, 255, 255, 0.08);
   --ft-border-strong: 1px solid rgba(255, 255, 255, 0.12);
   --ft-border-color: rgba(255, 255, 255, 0.08);
+  /* Colour token (not a border shorthand): subtle scrollbar/divider strokes. */
+  --ft-border-subtle: rgba(255, 255, 255, 0.28);
   --ft-border-strong-color: rgba(255, 255, 255, 0.14);
   --ft-divider: rgba(255, 255, 255, 0.08);
   /* Flat sweep: the shadow ladder is all-`none` (spec §3). `--ft-focus-ring` used to be
@@ -92,6 +94,8 @@
   --ft-border: 1px solid rgba(0, 0, 0, 0.08);
   --ft-border-strong: 1px solid rgba(0, 0, 0, 0.12);
   --ft-border-color: rgba(0, 0, 0, 0.08);
+  /* Colour token (not a border shorthand): subtle scrollbar/divider strokes. */
+  --ft-border-subtle: rgba(0, 0, 0, 0.24);
   --ft-border-strong-color: rgba(0, 0, 0, 0.14);
   --ft-divider: rgba(0, 0, 0, 0.08);
   --ft-shadow-sm: none;
@@ -367,6 +371,34 @@ body,
   background: var(--ft-bg-canvas);
 }
 
+/* Settings scroll surface: keep the scrollbar clear of card edges on Windows and
+   give it a visible (but quiet) thumb. SettingsPanel keeps its inline padding; we
+   override only the inline-end gutter so stacked sections align on both edges. */
+.ft-settings-panel > div:nth-child(2) {
+  padding-right: 28px !important;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ft-text-muted) transparent;
+}
+.ft-settings-panel > div:nth-child(2)::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.ft-settings-panel > div:nth-child(2)::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ft-settings-panel > div:nth-child(2)::-webkit-scrollbar-thumb {
+  background: var(--ft-text-muted);
+  border: 2px solid transparent;
+  border-radius: var(--ft-radius-pill);
+  background-clip: padding-box;
+}
+.ft-settings-panel > div:nth-child(2)::-webkit-scrollbar-thumb:hover {
+  background: var(--ft-text-secondary);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
 /* window draggable title bar (titleBarStyle: hidden) */
 .ft-titlebar {
   position: absolute;
@@ -376,13 +408,32 @@ body,
   z-index: 20;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
+  gap: 12px;
   width: auto;
   height: 36px;
   background: transparent;
   border-bottom: none;
   user-select: none;
   -webkit-app-region: drag;
+}
+.ft-titlebar-title {
+  padding-inline-start: 14px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ft-text-secondary);
+  pointer-events: none;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+.ft-titlebar-controls {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
 }
 .ft-titlebar button {
   -webkit-app-region: no-drag;
@@ -6800,7 +6851,7 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-fatiao-subtitle {
   font-size: 12px;
-  color: var(--ft-text-secondary);
+  color: var(--ft-text-meta);
   margin-top: 4px;
 }
 .ft-fatiao-login-card {
@@ -6832,7 +6883,7 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-oauth-subtitle {
   font-size: 12px;
-  color: var(--ft-text-secondary);
+  color: var(--ft-text-meta);
   margin-top: 4px;
 }
 .ft-oauth-header-controls {
@@ -6875,9 +6926,9 @@ html[data-platform="darwin"] .ft-bot-rail {
   height: 28px;
   padding: 0 12px;
   border-radius: var(--ft-radius-md);
-  border: var(--ft-border);
+  border: var(--ft-border-strong);
   background: transparent;
-  color: var(--ft-text);
+  color: var(--ft-text-title);
   font-size: 12px;
   cursor: pointer;
   transition: background-color var(--ft-ease), border-color var(--ft-ease);
@@ -6885,9 +6936,10 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-oauth-btn:hover:not(:disabled) {
   background: var(--ft-bg-hover);
   border: var(--ft-border-strong);
+  color: var(--ft-text-title);
 }
 .ft-oauth-btn:disabled {
-  opacity: 0.55;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 .ft-oauth-btn-primary {
@@ -6901,7 +6953,29 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-oauth-btn-ghost {
   background: transparent;
-  border: var(--ft-border);
+  border: var(--ft-border-strong);
+  color: var(--ft-text-title);
+}
+/* The custom-models header add button uses the same secondary/outline treatment
+   as the OAuth section action buttons instead of antd's heavier default weight. */
+.ft-model-add-btn.ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--ft-radius-md) !important;
+  border: var(--ft-border-strong) !important;
+  background: transparent !important;
+  color: var(--ft-text-title) !important;
+  font-size: 12px;
+  font-weight: 500;
+}
+.ft-model-add-btn.ant-btn:hover:not(:disabled) {
+  background: var(--ft-bg-hover) !important;
+  border: var(--ft-border-strong) !important;
+  color: var(--ft-text-title) !important;
 }
 
 .ft-oauth-login-card {
@@ -7092,8 +7166,9 @@ html[data-platform="darwin"] .ft-bot-rail {
   border-radius: var(--ft-radius-md);
   text-align: center;
   /* An empty state is copy, not a disabled control — `--ft-text-muted`
-     on the section surface was unreadable. Secondaries match the subtitle. */
-  color: var(--ft-text-secondary);
+     on the section surface was unreadable. Use the readable meta tone so the
+     OAuth and custom-models empty cards read identically. */
+  color: var(--ft-text-meta);
   font-size: 12px;
 }
 .ft-oauth-login-error {
@@ -7168,7 +7243,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   gap: 6px;
   align-items: center;
   font-size: 12px;
-  color: var(--ft-text-secondary);
+  color: var(--ft-text-meta);
 }
 
 .ft-oauth-pill {
