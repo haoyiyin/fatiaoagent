@@ -337,6 +337,35 @@ check('monthMarks: every non-zero mark column really contains a 1st', () => {
   }
 })
 
+check('monthMarks: 2026-12-27 noon/midnight starts Jan and emits no future Jan 2027', () => {
+  for (const now of [at(2026, 11, 27, 12), at(2026, 11, 27, 0)]) {
+    const g = buildHeatmap([], now)
+    // Week 0 is 2025-12-28..2026-01-03 and contains 2026-01-01; it must keep
+    // Jan rather than being overwritten by Dec of the starting Sunday.
+    assert.deepEqual(g.monthMarks[0], { week: 0, month: 1 })
+    // The final week contains 2027-01-01, which has not started yet on Dec 27.
+    assert.equal(g.monthMarks.some((m) => m.month === 1 && m.week !== 0), false)
+    assert.deepEqual(
+      g.monthMarks.map((m) => m.month),
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    )
+    assert.deepEqual(g.monthMarks[g.monthMarks.length - 1], { week: 48, month: 12 })
+    const labels = monthLabelColumns(g.monthMarks, g.days, g.weeks, () => 1)
+    assert.deepEqual(labels.map((m) => m.month), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+  }
+})
+
+check('monthMarks: mid-month week 0 without a 1st still labels its starting month', () => {
+  const g = buildHeatmap([], at(2026, 9, 17, 12))
+  assert.deepEqual(g.monthMarks[0], { week: 0, month: 10 })
+})
+
+check('monthMarks: week 0 fallback omitted when week 1 already has the 1st', () => {
+  // now 2027-01-27 => week 0 is 2026-01-25..31 (no 1st), week 1 starts 2026-02-01.
+  const g = buildHeatmap([], at(2027, 0, 27, 12))
+  assert.deepEqual(g.monthMarks[0], { week: 1, month: 2 })
+})
+
 // 11. weeks option: default, clamp, non-finite
 check('weeks: default 53, clamp [1,200], non-finite => 53', () => {
   assert.equal(buildHeatmap([], NOW).weeks, 53)
