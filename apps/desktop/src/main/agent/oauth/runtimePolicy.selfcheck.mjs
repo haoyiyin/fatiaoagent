@@ -438,6 +438,111 @@ await check('DesktopRuntimePolicyManager disk cache, ETag 304, offline and corru
   }
 })
 
+// ── 3b. Fetch failure retry backoff ────────────────────────────────────────
+await check('DesktopRuntimePolicyManager retries failed fetches with backoff then clears lastFetchError', async () => {
+  const dir = tempDir()
+  let mgr
+  let attempts = 0
+  let sawErrorDuringRetry
+  try {
+    const retryPolicy = samplePolicy({
+      policyVersion: 7,
+      updatedAt: '2026-06-01T00:00:00.000Z',
+      sharing: { disabledProviders: ['retry-policy-test'] },
+    })
+    mgr = new DesktopRuntimePolicyManager({
+      dataRoot: dir,
+      origin: 'https://policy.example',
+      retryDelaysMs: [15, 25],
+      fetchFn: async () => {
+        attempts += 1
+        if (attempts === 1) {
+          throw new Error('connect failed https://user:pass@policy.example/api?token=secret123 sk-abcdefgh')
+        }
+        if (attempts === 2) {
+          sawErrorDuringRetry = mgr.getLastFetchError()
+          return new Response('unavailable', { status: 503 })
+        }
+        return new Response(JSON.stringify({ policy: retryPolicy }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', etag: 'W/"v7"' },
+        })
+      },
+    })
+    await mgr.init()
+    const reachedHttp = await waitFor(
+      () => mgr.getSource() === 'http' && mgr.getPolicy().policyVersion === 7,
+      2000,
+    )
+    assert.equal(reachedHttp, true, 'init retried automatically until fetch succeeded')
+    assert.equal(attempts, 3)
+    assert.equal(mgr.getPolicy().policyVersion, 7)
+    assert.equal(mgr.getPolicy().sharing.disabledProviders[0], 'retry-policy-test')
+    assert.equal(mgr.getEtag(), 'W/"v7"')
+    assert.equal(mgr.getLastFetchError(), undefined, 'success clears lastFetchError')
+    assert.ok(typeof sawErrorDuringRetry === 'string' && sawErrorDuringRetry.length <= 160, `got ${sawErrorDuringRetry}`)
+    assert.ok(!sawErrorDuringRetry.includes('https://'), 'lastFetchError strips URLs')
+    assert.ok(!sawErrorDuringRetry.includes('secret123'), 'lastFetchError strips credentials')
+    assert.ok(!sawErrorDuringRetry.includes('sk-abcdefgh'), 'lastFetchError strips api keys')
+  } finally {
+    mgr?.dispose()
+    resetActiveDesktopRuntimePolicy()
+  }
+})
+
+await check('DesktopRuntimePolicyManager dispose cancels pending retry timers', async () => {
+  const dir = tempDir()
+  let mgr
+  let attempts = 0
+  try {
+    mgr = new DesktopRuntimePolicyManager({
+      dataRoot: dir,
+      origin: 'https://policy.example',
+      retryDelaysMs: [30, 30],
+      fetchFn: async () => {
+        attempts += 1
+        throw new Error('offline')
+      },
+    })
+    await mgr.init()
+    const sawFirstFailure = await waitFor(() => attempts >= 1 && typeof mgr.getLastFetchError() === 'string', 1000)
+    assert.equal(sawFirstFailure, true)
+    mgr.dispose()
+    const attemptsAtDispose = attempts
+    await new Promise((r) => setTimeout(r, 120))
+    assert.equal(attempts, attemptsAtDispose, 'no further fetchFn calls after dispose')
+    assert.equal(attempts, 1)
+  } finally {
+    mgr?.dispose()
+    resetActiveDesktopRuntimePolicy()
+  }
+})
+
+await check('DesktopRuntimePolicyManager HTTP 304 does not trigger error retries', async () => {
+  const dir = tempDir()
+  let mgr
+  let attempts = 0
+  try {
+    mgr = new DesktopRuntimePolicyManager({
+      dataRoot: dir,
+      origin: 'https://policy.example',
+      retryDelaysMs: [10, 10],
+      fetchFn: async () => {
+        attempts += 1
+        return new Response(null, { status: 304 })
+      },
+    })
+    await mgr.init()
+    assert.equal(await waitFor(() => attempts >= 1, 1000), true)
+    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(attempts, 1, '304 is revalidation success, not a retryable failure')
+    assert.equal(mgr.getLastFetchError(), undefined)
+  } finally {
+    mgr?.dispose()
+    resetActiveDesktopRuntimePolicy()
+  }
+})
+
 // ── 4. Provider version setters + downgrade policy ─────────────────────────
 await check('provider version setters and ChatGPT downgrade policy update/restore safely', async () => {
   try {

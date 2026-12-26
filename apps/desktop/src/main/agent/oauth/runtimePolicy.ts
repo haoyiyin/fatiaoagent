@@ -738,6 +738,8 @@ export type DesktopRuntimePolicyManagerOptions = {
   onPolicyApplied?: (policy: DesktopRuntimePolicy, meta: DesktopRuntimePolicyApplyMeta) => void
   refreshIntervalMs?: number
   httpTimeoutMs?: number
+  /** Delay schedule (ms) for retrying a failed startup/refresh fetch. */
+  retryDelaysMs?: number[]
   /** Disable the initial background fetch (used by tests/selfchecks). */
   autoFetch?: boolean
   nowFn?: () => number
@@ -746,6 +748,23 @@ export type DesktopRuntimePolicyManagerOptions = {
 const POLICY_CACHE_RELATIVE_PATH = join('agent', 'runtime-policy.json')
 const DEFAULT_REFRESH_INTERVAL_MS = 2 * 60 * 60 * 1000
 const DEFAULT_HTTP_TIMEOUT_MS = 10_000
+export const DEFAULT_RETRY_DELAYS_MS = [15_000, 60_000, 300_000]
+const MAX_LAST_FETCH_ERROR_LEN = 160
+
+function sanitizeFetchError(raw: unknown): string {
+  const message = raw instanceof Error ? raw.message : typeof raw === 'string' ? raw : String(raw ?? 'fetch failed')
+  let sanitized = message.replace(/\s+/g, ' ').trim()
+  sanitized = sanitized.replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'<>]+/g, '[url]')
+  sanitized = sanitized.replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
+  sanitized = sanitized.replace(/\b(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+  sanitized = sanitized.replace(/\bsk-[A-Za-z0-9_-]{6,}/g, '[redacted]')
+  if (sanitized.length > MAX_LAST_FETCH_ERROR_LEN) sanitized = sanitized.slice(0, MAX_LAST_FETCH_ERROR_LEN)
+  return sanitized || 'fetch failed'
+}
+
+type FetchOutcome =
+  | { applied: boolean; failed: false }
+  | { applied: false; failed: true; error: string }
 
 type CachedPolicyFile = {
   policy: DesktopRuntimePolicy
@@ -763,6 +782,9 @@ export class DesktopRuntimePolicyManager {
   private initialized = false
   private disposed = false
   private timer: ReturnType<typeof setInterval> | null = null
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
+  private retryAttempt = 0
+  private lastFetchError: string | undefined
   private fetchAbort: AbortController | null = null
   private fetchInFlight: Promise<boolean> | null = null
 
@@ -786,6 +808,34 @@ export class DesktopRuntimePolicyManager {
 
   getSource(): DesktopRuntimePolicySource {
     return this.source
+  }
+
+  /** Short sanitized reason for the most recent failed fetch, if any. */
+  getLastFetchError(): string | undefined {
+    return this.lastFetchError
+  }
+
+  private clearRetry(): void {
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+    this.retryAttempt = 0
+  }
+
+  private scheduleRetry(): void {
+    if (this.disposed || this.source === 'http') return
+    const delays = this.opts.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS
+    if (this.retryAttempt >= delays.length) return
+    const delay = Math.max(0, delays[this.retryAttempt] ?? 0)
+    this.retryAttempt += 1
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      if (this.disposed || this.source === 'http') return
+      void this.fetchNow().catch(() => {})
+    }, delay)
+    this.retryTimer.unref?.()
   }
 
   /** Load the disk cache synchronously and arm the background refresh loop. */
@@ -915,20 +965,31 @@ export class DesktopRuntimePolicyManager {
   fetchNow(): Promise<boolean> {
     if (this.disposed) return Promise.resolve(false)
     if (this.fetchInFlight) return this.fetchInFlight
-    const run = this.doFetch().finally(() => {
-      if (this.fetchInFlight === run) this.fetchInFlight = null
-      this.fetchAbort = null
-    })
+    const run = this.doFetch()
+      .then((outcome) => {
+        if (outcome.failed) {
+          this.lastFetchError = sanitizeFetchError(outcome.error)
+          this.scheduleRetry()
+        } else {
+          this.lastFetchError = undefined
+          this.clearRetry()
+        }
+        return outcome.applied
+      })
+      .finally(() => {
+        if (this.fetchInFlight === run) this.fetchInFlight = null
+        this.fetchAbort = null
+      })
     this.fetchInFlight = run
     return run
   }
 
-  private async doFetch(): Promise<boolean> {
+  private async doFetch(): Promise<FetchOutcome> {
     let origin: string
     try {
       origin = this.resolveOrigin()
     } catch {
-      return false
+      return { applied: false, failed: true, error: 'origin unavailable' }
     }
     const url = `${origin.replace(/\/+$/, '')}/v2/desktop/runtime-policy`
     const controller = new AbortController()
@@ -940,7 +1001,7 @@ export class DesktopRuntimePolicyManager {
     timeout.unref?.()
     try {
       const fetchFn = this.opts.fetchFn ?? this.opts.fetchImpl ?? globalThis.fetch
-      if (typeof fetchFn !== 'function') return false
+      if (typeof fetchFn !== 'function') return { applied: false, failed: true, error: 'fetch unavailable' }
       const headers: Record<string, string> = { accept: 'application/json' }
       if (this.etag) headers['if-none-match'] = this.etag
       const res = await fetchFn(url, {
@@ -949,25 +1010,26 @@ export class DesktopRuntimePolicyManager {
         signal: controller.signal,
         redirect: 'error',
       })
-      if (!res) return false
-      if (res.status === 304) return false
+      if (!res) return { applied: false, failed: true, error: 'empty response' }
+      if (res.status === 304) return { applied: false, failed: false }
       if (!res.ok) {
         try { await res.body?.cancel?.() } catch { /* ignore */ }
-        return false
+        return { applied: false, failed: true, error: `HTTP ${res.status}` }
       }
       let payload: unknown
       try {
         payload = await res.json()
       } catch {
-        return false
+        return { applied: false, failed: true, error: 'invalid JSON response' }
       }
       const raw = isRecord(payload) ? payload.policy : undefined
       const candidate = sanitizeDesktopRuntimePolicy(raw, DEFAULT_DESKTOP_RUNTIME_POLICY)
-      if (!candidate) return false
+      if (!candidate) return { applied: false, failed: true, error: 'invalid runtime policy payload' }
       const etag = res.headers?.get?.('etag') ?? null
-      return this.applyCandidate(candidate, { source: 'http', etag })
-    } catch {
-      return false
+      const applied = this.applyCandidate(candidate, { source: 'http', etag })
+      return { applied, failed: false }
+    } catch (err) {
+      return { applied: false, failed: true, error: err instanceof Error ? err.message : String(err) }
     } finally {
       clearTimeout(timeout)
     }
@@ -975,6 +1037,7 @@ export class DesktopRuntimePolicyManager {
 
   dispose(): void {
     this.disposed = true
+    this.clearRetry()
     if (this.timer) {
       clearInterval(this.timer)
       this.timer = null
