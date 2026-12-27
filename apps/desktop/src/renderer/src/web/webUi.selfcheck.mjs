@@ -520,6 +520,31 @@ await check('(6g) WorkspacePanel.tsx renders same-origin proxy iframe in web run
   assert.ok(panel.includes('<iframe'), 'WorkspacePanel must render an iframe in web runtime')
 })
 
+await check('(6h) download payloads resolve both fileName and filename keys', () => {
+  const src = readSource(join(WEB_DIR, 'webIpcClient.ts'))
+  assert.ok(
+    /const filename = resolveDownloadFilename\(rec\)/.test(src),
+    'download handlers must resolve filename via resolveDownloadFilename(rec)',
+  )
+  const resolver = src.match(/function resolveDownloadFilename[\s\S]*?\n}/)
+  assert.ok(resolver, 'resolveDownloadFilename helper missing')
+  assert.ok(
+    /typeof rec\.filename === 'string' && rec\.filename/.test(resolver[0]),
+    'resolveDownloadFilename must prefer lowercase filename',
+  )
+  assert.ok(
+    /typeof rec\.fileName === 'string'/.test(resolver[0]),
+    'resolveDownloadFilename must fall back to camelCase fileName',
+  )
+  const wsBlock = src.slice(src.indexOf("channel === 'web:downloadFile'"), src.indexOf("channel === 'web:dialog:request'"))
+  assert.ok(wsBlock.includes('resolveDownloadFilename(rec)'), 'web:downloadFile must resolve fileName/filename')
+  const rpcBlock = src.slice(src.indexOf('if (Array.isArray(payload.downloads))'), src.indexOf('return decodeWebRpcValue(payload.result)'))
+  assert.ok(rpcBlock.includes('resolveDownloadFilename(rec)'), 'RPC downloads must resolve fileName/filename')
+  // Negative control: the old lowercase-only lookup fails the resolver check.
+  const old = "function resolveDownloadFilename(rec) { return typeof rec.filename === 'string' ? rec.filename : '' }"
+  assert.equal(/typeof rec\.fileName === 'string'/.test(old), false)
+})
+
 // ── Summary ────────────────────────────────────────────────────────────────
 
 console.log(`\nwebUi.selfcheck.mjs: ${passed} passed / ${failed} failed`)

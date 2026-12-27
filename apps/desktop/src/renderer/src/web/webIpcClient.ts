@@ -486,7 +486,35 @@ export function webDownloadUrl(token: string): string {
   return `/api/download/${encodeURIComponent(token)}`
 }
 
-export function triggerBrowserDownload(token: string, filename: string): void {
+const DOWNLOAD_NOTICE_DEDUPE_MS = 5000
+const DOWNLOAD_NOTICE_DEDUPE_MAX = 64
+const recentDownloadNotices = new Map<string, number>()
+
+function claimDownloadNotification(token: string): boolean {
+  const now = Date.now()
+  for (const [key, ts] of recentDownloadNotices) {
+    if (now - ts > DOWNLOAD_NOTICE_DEDUPE_MS) recentDownloadNotices.delete(key)
+  }
+  const last = recentDownloadNotices.get(token)
+  if (last !== undefined && now - last <= DOWNLOAD_NOTICE_DEDUPE_MS) return false
+  recentDownloadNotices.set(token, now)
+  while (recentDownloadNotices.size > DOWNLOAD_NOTICE_DEDUPE_MAX) {
+    const oldest = recentDownloadNotices.keys().next().value
+    if (oldest === undefined) break
+    recentDownloadNotices.delete(oldest)
+  }
+  return true
+}
+
+function resolveDownloadFilename(rec: Record<string, unknown>): string {
+  return typeof rec.filename === 'string' && rec.filename
+    ? rec.filename
+    : typeof rec.fileName === 'string'
+      ? rec.fileName
+      : ''
+}
+
+function mountDownloadAnchor(token: string, filename: string): void {
   if (typeof document === 'undefined') return
   try {
     const anchor = document.createElement('a')
@@ -500,6 +528,17 @@ export function triggerBrowserDownload(token: string, filename: string): void {
   } catch {
     /* the link notice bar remains available as a manual fallback */
   }
+}
+
+export function triggerBrowserDownload(token: string, filename: string): void {
+  if (!claimDownloadNotification(token)) return
+  mountDownloadAnchor(token, filename)
+}
+
+function notifyDownload(token: string, filename: string): void {
+  if (!claimDownloadNotification(token)) return
+  emitLinkNotice(webDownloadUrl(token), 'download', filename)
+  mountDownloadAnchor(token, filename)
 }
 
 // ── WebSocket event stream ─────────────────────────────────────────────────
@@ -562,9 +601,8 @@ function routeEventChannel(channel: string, args: unknown[]): void {
         ? (first as Record<string, unknown>)
         : null
     if (rec && typeof rec.token === 'string') {
-      const filename = typeof rec.filename === 'string' ? rec.filename : ''
-      emitLinkNotice(webDownloadUrl(rec.token), 'download', filename)
-      triggerBrowserDownload(rec.token, filename)
+      const filename = resolveDownloadFilename(rec)
+      notifyDownload(rec.token, filename)
     }
     return
   }
@@ -735,8 +773,9 @@ async function callWebRpc(channel: string, args: unknown[]): Promise<unknown> {
     for (const item of payload.downloads) {
       if (!item || typeof item !== 'object') continue
       const rec = item as Record<string, unknown>
-      if (typeof rec.token === 'string' && typeof rec.filename === 'string') {
-        triggerBrowserDownload(rec.token, rec.filename)
+      if (typeof rec.token === 'string') {
+        const filename = resolveDownloadFilename(rec)
+        notifyDownload(rec.token, filename)
       }
     }
   }
