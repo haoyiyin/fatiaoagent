@@ -29,6 +29,9 @@ import { requestComposerFill } from '../chat/composerFocus'
 import { t } from '../i18n/i18n'
 import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/SlotHost'
 import { createCompletionChimeListener } from '../chat/completionChime'
+import { isWebRuntime } from '../web/webIpcClient'
+import { useViewportMode } from '../web/useViewportMode'
+import MobileNavBar from '../web/MobileNavBar'
 
 const ActivityPage = lazy(() => import('../activity/ActivityPage'))
 const MarketplacePage = lazy(() => import('../marketplace/MarketplacePage'))
@@ -85,6 +88,10 @@ export default function AppShell(): JSX.Element {
   }, [])
   const queueBusy = messageQueue.length > 0 && !queueHeld
   const [mainView, setMainView] = useState<MainView>('chat')
+  const webMode = isWebRuntime()
+  const { isMobile } = useViewportMode()
+  const mobileWeb = webMode && isMobile
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false)
   // ── #252 multi-bot state ──────────────────────────────────────────────────
   // The registry lives on disk (#248); this hook is the renderer's mirror and
   // `refresh` is what the `bots:changed` push (#255) calls, so a mutation made by
@@ -162,6 +169,18 @@ export default function AppShell(): JSX.Element {
    * L3 的 reducer 到位后自动走全局，今日 reducer 不填全局字段 ⇒ 行为逐字不变。
    */
   const activeArtifactTabId = store.activeArtifactTabId ?? activeSession?.activeArtifactId ?? null
+  const hasOutputContent = Boolean(
+    activeArtifactTabId ||
+    (store.artifactTabs?.length ?? 0) > 0 ||
+    activeSession?.openedBrowserTabs?.length ||
+    activeSession?.openedComputerBotId ||
+    activeSession?.workspaceTabOrder?.length ||
+    (activeSession?.workspaces && Object.keys(activeSession.workspaces).length > 0)
+  )
+  useEffect(() => {
+    if (!mobileWeb) return
+    setMobileDrawerOpen(false)
+  }, [mobileWeb, store.activeSessionId])
   // Panel opens when the user explicitly opened it (openedMap), clicked an artifact
   // card (activeArtifactId), or the browser was revealed. A live browser tab alone no
   // longer forces the panel open — collapse keeps the tab alive in background.
@@ -314,6 +333,11 @@ export default function AppShell(): JSX.Element {
     if (!store.activeSessionId) return
     setOpenedMap((m) => ({ ...m, [store.activeSessionId!]: true }))
   }, [store.activeSessionId])
+
+  const handleToggleMobileOutput = useCallback(() => {
+    if (outputVisible) handleCollapseOutput()
+    else handleShowOutput()
+  }, [outputVisible, handleCollapseOutput, handleShowOutput])
 
   // Keep the host width in sync with the live DOM so the §4 floor clamp uses real pixels.
   // Sider collapse/expand and window resizes both change it; ResizeObserver covers both
@@ -542,6 +566,12 @@ export default function AppShell(): JSX.Element {
     [dispatch, store.activeBotId],
   )
 
+  const handleMobileNewChat = useCallback(() => {
+    dispatch({ type: 'session/select', sessionId: mainChatId(store.activeBotId ?? DEFAULT_BOT_ID) })
+    setMainView('chat')
+    setMobileDrawerOpen(false)
+  }, [dispatch, store.activeBotId])
+
   /**
    * A deleted bot takes its sessions/memory/skills/cron with it (#248 host contract),
    * so the renderer must leave the ghost before the next render: land on `default`'s
@@ -618,25 +648,27 @@ export default function AppShell(): JSX.Element {
   )
 
   return (
-    <div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
+    <div style={{ height: webMode ? '100dvh' : '100vh', display: 'flex', flexDirection: 'column' }}>
       <Layout className={`ft-shell ft-shell-3col${isExpanded ? ' ft-shell-expanded' : ''}`} style={{ flex: 1, minHeight: 0 }}>
       {/* Column 1 — always visible, 52px, owns switch bot / workbench. */}
-      <BotRail
-        locale={settings.locale}
-        bots={railBots}
-        activeBotId={activeBotId}
-        mainView={mainView}
-        pluginPageId={activePluginPageId}
-        collapsed={layout.siderCollapsed}
-        onCreateBot={() => setCreateBotOpen(true)}
-        onSelectBot={handleSelectBot}
-        onMainViewChange={handleMainViewChange}
-        onToggleCollapse={() => handleCollapse(!layout.siderCollapsed)}
-      />
+      {mobileWeb ? null : (
+        <BotRail
+          locale={settings.locale}
+          bots={railBots}
+          activeBotId={activeBotId}
+          mainView={mainView}
+          pluginPageId={activePluginPageId}
+          collapsed={layout.siderCollapsed}
+          onCreateBot={() => setCreateBotOpen(true)}
+          onSelectBot={handleSelectBot}
+          onMainViewChange={handleMainViewChange}
+          onToggleCollapse={() => handleCollapse(!layout.siderCollapsed)}
+        />
+      )}
       {/* Column 2 — context-switched, collapsible, HIDDEN while the output panel is
           expanded (expanded = the artifact is the subject; a sidebar would just
           squeeze it). Not conditional on `collapsed` only, hence both guards. */}
-      {layout.siderCollapsed || isExpanded ? null : (
+      {mobileWeb || layout.siderCollapsed || isExpanded ? null : (
         <Sider
           width={224}
           theme={theme}
@@ -661,6 +693,19 @@ export default function AppShell(): JSX.Element {
         </Sider>
       )}
       <Layout className="ft-main">
+        {mobileWeb ? (
+          <MobileNavBar
+            title={activeBot?.name || 'Fatiao Agent'}
+            drawerOpen={mobileDrawerOpen}
+            onToggleDrawer={() => setMobileDrawerOpen((v) => !v)}
+            showNewChat={mainView === 'chat'}
+            onNewChat={handleMobileNewChat}
+            hasOutput={hasOutputContent}
+            outputOpen={outputVisible}
+            onToggleOutput={handleToggleMobileOutput}
+            locale={settings.locale}
+          />
+        ) : null}
         <TitleBar />
         <Suspense fallback={null}>
         {mainView === 'activity' ? (
@@ -762,6 +807,58 @@ export default function AppShell(): JSX.Element {
         </Suspense>
       </Layout>
       </Layout>
+      {mobileWeb && mobileDrawerOpen ? (
+        <>
+          <div className="ft-mobile-drawer-backdrop" onClick={() => setMobileDrawerOpen(false)} />
+          <div className="ft-mobile-nav-drawer">
+            <BotRail
+              locale={settings.locale}
+              bots={railBots}
+              activeBotId={activeBotId}
+              mainView={mainView}
+              pluginPageId={activePluginPageId}
+              collapsed={layout.siderCollapsed}
+              onCreateBot={() => setCreateBotOpen(true)}
+              onSelectBot={(botId) => {
+                handleSelectBot(botId)
+                setMobileDrawerOpen(false)
+              }}
+              onMainViewChange={(v) => {
+                handleMainViewChange(v)
+                setMobileDrawerOpen(false)
+              }}
+              onToggleCollapse={() => handleCollapse(!layout.siderCollapsed)}
+            />
+            <div className="ft-mobile-drawer-sider ft-sider">
+              <LeftSidebar
+                mainView={mainView}
+                pluginPageId={activePluginPageId}
+                onMainViewChange={(v) => {
+                  handleMainViewChange(v)
+                  setMobileDrawerOpen(false)
+                }}
+                onCloseSettings={closeSettings}
+                onOpenSearchArtifact={(q) => {
+                  setLibrarySeed(q)
+                  setMainView('library')
+                  setMobileDrawerOpen(false)
+                }}
+                bot={activeBot}
+                bots={railBots}
+                onOpenBotConfig={() => {
+                  setMainView('botconfig')
+                  setMobileDrawerOpen(false)
+                }}
+                onBotDeleted={(nextSessionId, nextBotId) => {
+                  handleBotDeleted(nextSessionId, nextBotId)
+                  setMobileDrawerOpen(false)
+                }}
+                onGenerateAvatar={handleGenerateBotAvatar}
+              />
+            </div>
+          </div>
+        </>
+      ) : null}
       {createBotOpen ? (<Suspense fallback={null}><CreateBotModal open={createBotOpen} locale={settings.locale} modelOptions={modelOptions} bots={bots} onCancel={() => setCreateBotOpen(false)} onCreated={(bot) => { setCreateBotOpen(false); refreshBots(); dispatch({ type: 'session/setActiveBot', botId: bot.id }); setMainView('chat'); }} /></Suspense>) : null}
     </div>
   )

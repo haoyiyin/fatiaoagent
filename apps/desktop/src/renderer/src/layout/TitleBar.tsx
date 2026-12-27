@@ -7,8 +7,10 @@ import {
 } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
+import { isWebRuntime } from '../web/webIpcClient'
 
-export default function TitleBar(): JSX.Element {
+export default function TitleBar(): JSX.Element | null {
+  if (isWebRuntime()) return null
   const { settings } = useSettings()
   const [maximized, setMaximized] = useState(false)
 

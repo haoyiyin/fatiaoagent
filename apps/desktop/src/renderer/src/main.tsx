@@ -10,6 +10,10 @@ import GlobalErrorBoundary from './layout/GlobalErrorBoundary'
 import { SettingsProvider, useSettings } from './state/SettingsContext'
 import { installInputModalityTracking } from './chat/inputModality'
 import './App.css'
+import './web/webMobile.css'
+import { isWebRuntime, markWebRuntime } from './web/webIpcClient'
+import WebLoginGate from './web/WebLoginGate'
+import WebUiHostOverlay from './web/WebUiHostOverlay'
 
 // Precompute theme configs at module level to avoid new object references on every render.
 const darkThemeConfig = {
@@ -249,6 +253,7 @@ function ThemedApp() {
     <ConfigProvider direction={isRtlLocale(normalizedLocale) ? 'rtl' : 'ltr'} locale={antdLocale} theme={theme === 'dark' ? darkThemeConfig : lightThemeConfig}>
       <AntdApp>
         <App />
+        {isWebRuntime() ? <WebUiHostOverlay /> : null}
       </AntdApp>
     </ConfigProvider>
   )
@@ -266,12 +271,23 @@ if (typeof window !== 'undefined') {
   })
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <GlobalErrorBoundary>
-      <SettingsProvider>
-        <ThemedApp />
-      </SettingsProvider>
-    </GlobalErrorBoundary>
-  </StrictMode>
-)
+async function bootstrapRenderer(): Promise<void> {
+  if (typeof window !== 'undefined' && typeof (window as unknown as { api?: unknown }).api === 'undefined') {
+    markWebRuntime()
+    await import('virtual:fatiao-web-preload')
+  }
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <GlobalErrorBoundary>
+        {/* Desktop effective tree (WebLoginGate passes through when !isWebRuntime()):
+            <GlobalErrorBoundary><SettingsProvider><ThemedApp /></GlobalErrorBoundary> */}
+        <WebLoginGate>
+          <SettingsProvider>
+            <ThemedApp />
+          </SettingsProvider>
+        </WebLoginGate>
+      </GlobalErrorBoundary>
+    </StrictMode>,
+  )
+}
+void bootstrapRenderer()
