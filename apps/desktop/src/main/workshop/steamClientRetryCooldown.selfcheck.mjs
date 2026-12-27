@@ -16,6 +16,8 @@ installTsHooks()
 
 const {
   STEAM_RETRY_COOLDOWN_MS,
+  getSteamClient,
+  getSteamInitError,
   retrySteamInitIfFailed,
   resetSteamClientForTest,
 } = await import('./steamClient.ts')
@@ -92,6 +94,22 @@ check(
   retrySteamInitIfFailed({ now: 40_000 }) === true,
   'test reset clears failure cooldown state',
 )
+
+// Linux WebUI pure-Node runtime must never attempt to dlopen steamworks.js.
+const prevRuntime = process.env.FATIAO_RUNTIME
+try {
+  process.env.FATIAO_RUNTIME = 'web'
+  resetSteamClientForTest()
+  check(getSteamClient() === null, 'web runtime: getSteamClient returns null')
+  check(
+    getSteamInitError() === 'Steam is not available in Linux WebUI runtime',
+    'web runtime: init error explains Steam is unavailable',
+  )
+} finally {
+  if (prevRuntime === undefined) delete process.env.FATIAO_RUNTIME
+  else process.env.FATIAO_RUNTIME = prevRuntime
+  resetSteamClientForTest()
+}
 
 console.log(`\n${failed === 0 ? 'PASSED' : 'FAILED'} (${failed} failed)`)
 if (failed > 0) process.exit(1)

@@ -166,6 +166,9 @@ print_access_summary() {
   echo "Fatiao Agent is ready."
   echo "  URL:   http://${host}:${PORT}/"
   echo "  Token: ${TOKEN}"
+  if [ "$BIND" = "0.0.0.0" ] || [ "$BIND" = "::" ]; then
+    echo "  Bind:  ${BIND}:${PORT} (put an HTTPS reverse proxy in front for remote access)"
+  fi
   if [ "$MODE" = "docker" ]; then
     echo "  Compose file: $INSTALL_DIR/docker-compose.yml"
     echo "  Logs:  (cd $INSTALL_DIR && ${COMPOSE_CMD[*]} -f docker-compose.yml logs -f)"
@@ -590,10 +593,16 @@ install_native() {
       echo "Building Fatiao Agent WebUI in $SOURCE_DIR ..."
       (
         cd "$SOURCE_DIR"
+        export ELECTRON_SKIP_BINARY_DOWNLOAD=1
+        export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}"
         pnpm install --frozen-lockfile
         pnpm --filter fatiao-desktop run build
         pnpm --filter fatiao-desktop run build:web-server
       )
+    fi
+    if [ ! -f "$SOURCE_DIR/apps/desktop/resources/office/linux-x64/receipt.json" ] && [ -f "$SOURCE_DIR/apps/desktop/scripts/stage-office-engine.mjs" ]; then
+      echo "Staging Linux office wasm engine in $SOURCE_DIR ..."
+      (cd "$SOURCE_DIR" && "$node_bin" apps/desktop/scripts/stage-office-engine.mjs --platform linux-x64)
     fi
     [ -f "$SOURCE_DIR/apps/desktop/out/web/server.cjs" ] || die "build did not produce apps/desktop/out/web/server.cjs"
     rm -rf "$app_dir"
@@ -606,7 +615,7 @@ install_native() {
     echo "Downloading $url ..."
     if ! curl -fsSL "$url" -o "$download_dir/$TARBALL_NAME"; then
       rm -rf "$download_dir"
-      die "download failed: $url (use --source-dir for a local checkout, or check --release-tag)"
+      die "download failed: $url (use --mode docker for the prebuilt multi-arch image, --source-dir for a local checkout, or check --release-tag)"
     fi
 
     local verified=0

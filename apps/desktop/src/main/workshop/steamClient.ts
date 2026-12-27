@@ -210,6 +210,10 @@ export function getSteamClient(appId: number = STEAM_APP_ID): SteamClient | null
     )
     return null
   }
+  if (process.env.FATIAO_RUNTIME === 'web') {
+    lastInitError = 'Steam is not available in Linux WebUI runtime'
+    return null
+  }
   if (cached) return cached
   // Same app id after a failure → keep the negative cache (callers force a
   // fresh attempt through retrySteamInitIfFailed()). A DIFFERENT app id is a

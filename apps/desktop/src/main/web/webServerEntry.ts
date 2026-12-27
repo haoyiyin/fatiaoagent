@@ -98,6 +98,7 @@ async function main(): Promise<void> {
     process.env.FATIAO_DATA_ROOT?.trim() || join(homedir(), '.config', 'Fatiao')
   mkdirSync(dataRoot, { recursive: true })
   process.env.FATIAO_DATA_ROOT = dataRoot
+  process.env.FATIAO_RUNTIME = 'web'
   initNodeSafeStorage(dataRoot)
   shim.configureElectronRuntimeShim({
     dataRoot,

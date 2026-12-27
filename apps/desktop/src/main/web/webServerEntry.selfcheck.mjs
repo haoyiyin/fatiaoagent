@@ -33,6 +33,7 @@ const repoRoot = resolve(here, '../../../../..')
 const desktopRoot = resolve(repoRoot, 'apps/desktop')
 const serverEntry = resolve(desktopRoot, 'out/web/server.cjs')
 const buildScript = resolve(desktopRoot, 'scripts/build-web-server.mjs')
+const serverEntrySource = readFileSync(resolve(here, 'webServerEntry.ts'), 'utf8')
 
 let checks = 0
 let failed = 0
@@ -125,6 +126,10 @@ try {
   }
 
   const info = JSON.parse(readFileSync(readyFile, 'utf8'))
+  check(
+    'webServerEntry.ts marks FATIAO_RUNTIME as web before host boot',
+    /process\.env\.FATIAO_RUNTIME\s*=\s*['"]web['"]/.test(serverEntrySource),
+  )
   const base = info.url
   const port = info.port
   const tokenFile = join(dataRoot, '.web-token')
@@ -335,7 +340,15 @@ try {
       rejectWs(new Error(`unexpected WS response ${res.statusCode}`))
     })
   })
-  check('6 WS /api/events connects cleanly with cookie (HTTP 101)', wsClient.readyState === 1)
+  check(
+    '6 WS /api/events connects cleanly with cookie (HTTP 101)',
+    wsClient.readyState === 1,
+  )
+  check(
+    'no steamclient.so dlopen spam in live server log',
+    !childLog.includes('steamclient.so'),
+    childLog.includes('steamclient.so') ? childLog.slice(-1000) : '',
+  )
   try {
     wsClient.close()
   } catch {
