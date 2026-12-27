@@ -134,6 +134,8 @@ export interface CdpWebContentsOptions {
   navigationTimeoutMs?: number
   session?: CdpSession
   partition?: string
+  javascript?: boolean
+  onActivity?: () => void
 }
 
 export interface CdpDebugger {
@@ -149,6 +151,9 @@ export interface CdpDebugger {
 
 type NavigationWaiter = {
   url: string
+  gen: number
+  loaderId?: string
+  frameId?: string
   resolve: () => void
   reject: (err: Error) => void
   timer: ReturnType<typeof setTimeout>
@@ -315,6 +320,12 @@ export class CdpWebContents extends EventEmitter {
   private attached = false
   private readonly debugEvents = new EventEmitter()
   private navWaiter: NavigationWaiter | null = null
+  private navGeneration = 0
+  private mainFrameId: string | null = null
+  private readonly docRequests = new Map<string, { frameId?: string; loaderId?: string }>()
+  private readonly javascriptEnabled: boolean
+  private readonly onActivity?: () => void
+  private activeOperations = 0
 
   private historyEntries: HistoryEntry[] = []
   private historyIndex = -1
@@ -351,6 +362,8 @@ export class CdpWebContents extends EventEmitter {
     this.viewportWidth = Math.max(1, Math.round(options.width ?? 1280))
     this.viewportHeight = Math.max(1, Math.round(options.height ?? 800))
     this.navigationTimeoutMs = options.navigationTimeoutMs ?? 30_000
+    this.javascriptEnabled = options.javascript !== false
+    this.onActivity = options.onActivity
 
     this.navigationHistory = {
       canGoBack: () => this.historyIndex > 0,
@@ -384,8 +397,10 @@ export class CdpWebContents extends EventEmitter {
         params?: Record<string, unknown>,
       ): Promise<any> => {
         if (this.destroyed) throw new TypeError('Object has been destroyed')
-        const target = await this.ensureTarget()
-        return await this.manager.send(method, params ?? {}, target.sessionId)
+        return await this.runActivity(async () => {
+          const target = await this.ensureTarget()
+          return await this.manager.send(method, params ?? {}, target.sessionId)
+        })
       },
       on: (event: string, listener: (...args: any[]) => void): CdpDebugger => {
         this.debugEvents.on(event, listener)
@@ -407,6 +422,21 @@ export class CdpWebContents extends EventEmitter {
   }
 
   // ── Target lifecycle ────────────────────────────────────────────────────
+
+  hasActiveOperation(): boolean {
+    return this.activeOperations > 0
+  }
+
+  private async runActivity<T>(fn: () => Promise<T>): Promise<T> {
+    this.activeOperations++
+    this.onActivity?.()
+    try {
+      return await fn()
+    } finally {
+      if (this.activeOperations > 0) this.activeOperations--
+      if (!this.destroyed) this.onActivity?.()
+    }
+  }
 
   async ensureTarget(): Promise<PageTargetInfo> {
     if (this.destroyed) throw new TypeError('Object has been destroyed')
@@ -436,6 +466,7 @@ export class CdpWebContents extends EventEmitter {
       throw new TypeError('Object has been destroyed')
     }
     this.targetInfo = info
+    this.mainFrameId = info.targetId
     this.unsubscribeEvents = this.manager.onEvent(info.sessionId, (method, params) => {
       this.handleCdpEvent(method, params)
     })
@@ -459,6 +490,17 @@ export class CdpWebContents extends EventEmitter {
       )
     } catch {
       /* older/fake CDP transports may not implement UA override */
+    }
+    if (!this.javascriptEnabled) {
+      try {
+        await this.manager.send(
+          'Emulation.setScriptExecutionDisabled',
+          { value: true },
+          info.sessionId,
+        )
+      } catch {
+        /* best-effort Electron webPreferences.javascript:false parity */
+      }
     }
     return info
   }
@@ -512,7 +554,7 @@ export class CdpWebContents extends EventEmitter {
 
   // ── Navigation ──────────────────────────────────────────────────────────
 
-  private createNavWaiter(url: string): { promise: Promise<void>; waiter: NavigationWaiter } {
+  private createNavWaiter(url: string, gen: number): { promise: Promise<void>; waiter: NavigationWaiter } {
     let waiter!: NavigationWaiter
     const promise = new Promise<void>((resolveNav, rejectNav) => {
       const timer = setTimeout(() => {
@@ -528,6 +570,7 @@ export class CdpWebContents extends EventEmitter {
       timer.unref?.()
       waiter = {
         url,
+        gen,
         resolve: () => {
           if (waiter.settled) return
           waiter.settled = true
@@ -559,28 +602,42 @@ export class CdpWebContents extends EventEmitter {
   }
 
   async loadURL(url: string): Promise<void> {
-    if (this.destroyed) throw new TypeError('Object has been destroyed')
-    const target = await this.ensureTarget()
+    const gen = ++this.navGeneration
     this.clearNavWaiterForNewNavigation()
-    const { promise, waiter } = this.createNavWaiter(url)
-    this.navWaiter = waiter
-    // Mark handled up front so a synchronous navigation failure never surfaces as unhandled.
-    void promise.catch(() => undefined)
-    this.loading = true
-    this.emit('did-start-loading')
-    try {
-      const res = await this.manager.send('Page.navigate', { url }, target.sessionId)
-      if (res?.errorText) {
-        this.failLoad(url, String(res.errorText), true)
+    await this.runActivity(async () => {
+      const target = await this.ensureTarget()
+      if (this.destroyed) throw new TypeError('Object has been destroyed')
+      if (gen !== this.navGeneration) {
+        throw makeNavigationError('net::ERR_ABORTED', url)
       }
-      await promise
-      if (!this.currentUrl && !this.destroyed) this.currentUrl = url
-      await this.syncNavigationHistory()
-      if (!this.title) await this.fetchTitleFallback()
-    } catch (err) {
-      if (this.navWaiter === waiter) this.navWaiter = null
-      throw err
-    }
+      const { promise, waiter } = this.createNavWaiter(url, gen)
+      this.navWaiter = waiter
+      // Mark handled up front so a synchronous navigation failure never surfaces as unhandled.
+      void promise.catch(() => undefined)
+      this.loading = true
+      this.emit('did-start-loading')
+      try {
+        const res = await this.manager.send('Page.navigate', { url }, target.sessionId)
+        if (res?.frameId) {
+          this.mainFrameId = String(res.frameId)
+          waiter.frameId = String(res.frameId)
+        }
+        if (res?.loaderId) waiter.loaderId = String(res.loaderId)
+        if (gen !== this.navGeneration) {
+          throw makeNavigationError('net::ERR_ABORTED', url)
+        }
+        if (res?.errorText) {
+          this.failLoad(url, String(res.errorText), true)
+        }
+        await promise
+        if (!this.currentUrl && !this.destroyed) this.currentUrl = url
+        await this.syncNavigationHistory()
+        if (!this.title) await this.fetchTitleFallback()
+      } catch (err) {
+        if (this.navWaiter === waiter) this.navWaiter = null
+        throw err
+      }
+    })
   }
 
   async loadFile(filePath: string): Promise<void> {
@@ -588,26 +645,36 @@ export class CdpWebContents extends EventEmitter {
   }
 
   async reload(): Promise<void> {
-    if (this.destroyed) throw new TypeError('Object has been destroyed')
-    const target = await this.ensureTarget()
+    const navUrl = this.currentUrl || 'about:blank'
+    const gen = ++this.navGeneration
     this.clearNavWaiterForNewNavigation()
-    const { promise, waiter } = this.createNavWaiter(this.currentUrl || 'about:blank')
-    this.navWaiter = waiter
-    void promise.catch(() => undefined)
-    this.loading = true
-    this.emit('did-start-loading')
-    try {
-      const res = await this.manager.send('Page.reload', { ignoreCache: true }, target.sessionId)
-      if (res?.errorText) {
-        this.failLoad(this.currentUrl, String(res.errorText), true)
+    await this.runActivity(async () => {
+      const target = await this.ensureTarget()
+      if (this.destroyed) throw new TypeError('Object has been destroyed')
+      if (gen !== this.navGeneration) {
+        throw makeNavigationError('net::ERR_ABORTED', navUrl)
       }
-      await promise
-      await this.syncNavigationHistory()
-      if (!this.title) await this.fetchTitleFallback()
-    } catch (err) {
-      if (this.navWaiter === waiter) this.navWaiter = null
-      throw err
-    }
+      const { promise, waiter } = this.createNavWaiter(navUrl, gen)
+      this.navWaiter = waiter
+      void promise.catch(() => undefined)
+      this.loading = true
+      this.emit('did-start-loading')
+      try {
+        const res = await this.manager.send('Page.reload', { ignoreCache: true }, target.sessionId)
+        if (gen !== this.navGeneration) {
+          throw makeNavigationError('net::ERR_ABORTED', navUrl)
+        }
+        if (res?.errorText) {
+          this.failLoad(navUrl, String(res.errorText), true)
+        }
+        await promise
+        await this.syncNavigationHistory()
+        if (!this.title) await this.fetchTitleFallback()
+      } catch (err) {
+        if (this.navWaiter === waiter) this.navWaiter = null
+        throw err
+      }
+    })
   }
 
   stop(): void {
@@ -675,9 +742,29 @@ export class CdpWebContents extends EventEmitter {
       }
     }
     switch (method) {
+      case 'Network.requestWillBeSent': {
+        if (!params?.type || params.type === 'Document') {
+          const requestId = params?.requestId != null ? String(params.requestId) : ''
+          if (requestId) {
+            if (this.docRequests.size >= 64) {
+              const oldest = this.docRequests.keys().next().value
+              if (oldest !== undefined) this.docRequests.delete(oldest)
+            }
+            const info: { frameId?: string; loaderId?: string } = {}
+            if (params?.frameId != null) info.frameId = String(params.frameId)
+            if (params?.loaderId != null) info.loaderId = String(params.loaderId)
+            this.docRequests.set(requestId, info)
+          }
+        }
+        return
+      }
       case 'Page.frameNavigated': {
         const frame = params?.frame
         if (frame && !frame.parentId) {
+          if (frame.id) this.mainFrameId = String(frame.id)
+          if (frame.loaderId && this.navWaiter && !this.navWaiter.loaderId) {
+            this.navWaiter.loaderId = String(frame.loaderId)
+          }
           const url = String(frame.url ?? '')
           this.currentUrl = url
           const event = { preventDefault(): void {}, defaultPrevented: false, url }
@@ -716,7 +803,31 @@ export class CdpWebContents extends EventEmitter {
       case 'Network.loadingFailed': {
         const type = params?.type
         if (type && type !== 'Document') return
+        const requestId = params?.requestId != null ? String(params.requestId) : ''
+        const reqInfo = requestId ? this.docRequests.get(requestId) : undefined
+        if (requestId) this.docRequests.delete(requestId)
+        if (reqInfo?.frameId && this.mainFrameId && reqInfo.frameId !== this.mainFrameId) {
+          return
+        }
+        const failedLoaderId = params?.loaderId
+          ? String(params.loaderId)
+          : reqInfo?.loaderId
+        if (
+          this.navWaiter?.loaderId &&
+          failedLoaderId &&
+          failedLoaderId !== this.navWaiter.loaderId
+        ) {
+          return
+        }
         const errorText = String(params?.errorText ?? 'net::ERR_FAILED')
+        if (
+          params?.canceled === true &&
+          /ERR_ABORTED/i.test(errorText) &&
+          this.navWaiter &&
+          !this.navWaiter.loaderId
+        ) {
+          return
+        }
         const url = this.navWaiter?.url || this.currentUrl
         this.failLoad(url, errorText, true)
         return
@@ -900,29 +1011,33 @@ export class CdpWebContents extends EventEmitter {
 
   async executeJavaScript(code: string, _userGesture?: boolean): Promise<any> {
     if (this.destroyed) throw new TypeError('Object has been destroyed')
-    const target = await this.ensureTarget()
-    const res = await this.manager.send(
-      'Runtime.evaluate',
-      { expression: code, awaitPromise: true, returnByValue: true },
-      target.sessionId,
-    )
-    if (res?.exceptionDetails) {
-      const msg =
-        res.exceptionDetails?.exception?.description ??
-        res.exceptionDetails?.text ??
-        JSON.stringify(res.exceptionDetails)
-      throw new Error(`Runtime.evaluate failed: ${msg}`)
-    }
-    return res?.result?.value
+    return await this.runActivity(async () => {
+      const target = await this.ensureTarget()
+      const res = await this.manager.send(
+        'Runtime.evaluate',
+        { expression: code, awaitPromise: true, returnByValue: true },
+        target.sessionId,
+      )
+      if (res?.exceptionDetails) {
+        const msg =
+          res.exceptionDetails?.exception?.description ??
+          res.exceptionDetails?.text ??
+          JSON.stringify(res.exceptionDetails)
+        throw new Error(`Runtime.evaluate failed: ${msg}`)
+      }
+      return res?.result?.value
+    })
   }
 
   async printToPDF(options: Record<string, unknown> = {}): Promise<Buffer> {
     if (this.destroyed) throw new TypeError('Object has been destroyed')
-    const target = await this.ensureTarget()
-    const params = convertPrintToPDFOptions(options)
-    const res = await this.manager.send('Page.printToPDF', params, target.sessionId)
-    const data = typeof res?.data === 'string' ? res.data : ''
-    return Buffer.from(data, 'base64')
+    return await this.runActivity(async () => {
+      const target = await this.ensureTarget()
+      const params = convertPrintToPDFOptions(options)
+      const res = await this.manager.send('Page.printToPDF', params, target.sessionId)
+      const data = typeof res?.data === 'string' ? res.data : ''
+      return Buffer.from(data, 'base64')
+    })
   }
 
   async capturePage(rect?: {
@@ -932,20 +1047,22 @@ export class CdpWebContents extends EventEmitter {
     height: number
   }): Promise<VirtualNativeImage> {
     if (this.destroyed) throw new TypeError('Object has been destroyed')
-    const target = await this.ensureTarget()
-    const params: Record<string, unknown> = { format: 'png' }
-    if (rect) {
-      params.clip = {
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
-        scale: 1,
+    return await this.runActivity(async () => {
+      const target = await this.ensureTarget()
+      const params: Record<string, unknown> = { format: 'png' }
+      if (rect) {
+        params.clip = {
+          x: rect.x,
+          y: rect.y,
+          width: rect.width,
+          height: rect.height,
+          scale: 1,
+        }
       }
-    }
-    const res = await this.manager.send('Page.captureScreenshot', params, target.sessionId)
-    const data = typeof res?.data === 'string' ? res.data : ''
-    return createFromBuffer(Buffer.from(data, 'base64'))
+      const res = await this.manager.send('Page.captureScreenshot', params, target.sessionId)
+      const data = typeof res?.data === 'string' ? res.data : ''
+      return createFromBuffer(Buffer.from(data, 'base64'))
+    })
   }
 
   close(): Promise<void> {

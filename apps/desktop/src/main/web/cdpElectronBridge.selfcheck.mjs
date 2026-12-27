@@ -92,6 +92,10 @@ const state = {
   nextSession: 1,
   history: [{ id: 1, url: 'about:blank', title: 'about' }],
   currentUrl: 'about:blank',
+  interceptSend: null,
+  manualNavigate: false,
+  nextNavigateLoaderId: null,
+  lastNavigate: null,
 }
 
 class FakeChild extends EventEmitter {
@@ -141,6 +145,10 @@ class FakeWs extends EventEmitter {
   send(data, cb) {
     const msg = JSON.parse(String(data))
     state.calls.push(msg)
+    if (typeof state.interceptSend === 'function' && state.interceptSend(msg, this)) {
+      if (typeof cb === 'function') setImmediate(() => cb())
+      return
+    }
     let result = {}
     if (msg.method === 'Target.createBrowserContext') {
       result = { browserContextId: `ctx-${state.nextContext++}` }
@@ -152,15 +160,21 @@ class FakeWs extends EventEmitter {
       const url = String(msg.params?.url ?? '')
       state.currentUrl = url
       state.history.push({ id: state.history.length + 1, url, title: 'Test Page' })
-      result = { frameId: 'main-frame' }
+      const loaderId = state.nextNavigateLoaderId || 'loader-1'
+      state.nextNavigateLoaderId = null
+      result = { frameId: 'main-frame', loaderId }
       this.reply(msg.id, result)
-      if (msg.sessionId) {
-        this.emitEvent(
-          'Page.frameNavigated',
-          { frame: { id: 'main-frame', url, loaderId: 'loader-1' } },
-          msg.sessionId,
-        )
-        this.emitEvent('Page.loadEventFired', { timestamp: Date.now() }, msg.sessionId)
+      if (state.manualNavigate) {
+        state.lastNavigate = { url, ws: this, sessionId: msg.sessionId, loaderId }
+      } else {
+        if (msg.sessionId) {
+          this.emitEvent(
+            'Page.frameNavigated',
+            { frame: { id: 'main-frame', url, loaderId } },
+            msg.sessionId,
+          )
+          this.emitEvent('Page.loadEventFired', { timestamp: Date.now() }, msg.sessionId)
+        }
       }
       if (typeof cb === 'function') setImmediate(() => cb())
       return
@@ -567,6 +581,215 @@ try {
     state.calls.some((c) => c.method === 'Network.clearBrowserCache'),
     'clearCache forwards Network.clearBrowserCache',
   )
+
+  // ── regression: concurrent navigation race & stale loadingFailed ─────────
+  state.interceptSend = null
+  state.manualNavigate = false
+  state.nextNavigateLoaderId = null
+  state.lastNavigate = null
+  let interceptedCreate = null
+  state.interceptSend = (msg, ws) => {
+    if (msg.method === 'Target.createTarget') {
+      interceptedCreate = { msg, ws }
+      state.interceptSend = null
+      return true
+    }
+    return false
+  }
+  const raceWin = bridge.createOffscreenBrowserWindow({
+    show: false,
+    webPreferences: { partition: 'fatiao-race', javascript: true },
+    idleDestroyMs: 60_000,
+  })
+  const urlA = 'https://race.example/a'
+  const urlB = 'https://race.example/b'
+  state.manualNavigate = true
+  state.nextNavigateLoaderId = 'loader-b'
+  let raceASettled = false
+  let raceBSettled = false
+  const pAOutcome = raceWin.loadURL(urlA).then(
+    () => {
+      raceASettled = true
+      return { ok: true }
+    },
+    (err) => {
+      raceASettled = true
+      return { ok: false, err }
+    },
+  )
+  const pBOutcome = raceWin.loadURL(urlB).then(
+    () => {
+      raceBSettled = true
+      return { ok: true }
+    },
+    (err) => {
+      raceBSettled = true
+      return { ok: false, err }
+    },
+  )
+  await waitFor(() => Boolean(interceptedCreate), 1000, 'Target.createTarget intercepted')
+  check(!raceASettled && !raceBSettled, 'both navigations wait on pending ensureTarget')
+  const raceTargetId = `target-${state.nextTarget++}`
+  interceptedCreate.ws.reply(interceptedCreate.msg.id, { targetId: raceTargetId })
+  const outcomeA = await pAOutcome
+  check(outcomeA.ok === false, 'superseded loadURL rejects')
+  check(
+    outcomeA.err && outcomeA.err.code === -3 && /ERR_ABORTED/.test(String(outcomeA.err.message)),
+    'superseded loadURL rejects with net::ERR_ABORTED',
+  )
+  await waitFor(
+    () =>
+      state.calls.some((c) => c.method === 'Page.navigate' && c.params?.url === urlB) &&
+      state.lastNavigate?.url === urlB,
+    1000,
+    'urlB Page.navigate dispatched',
+  )
+  check(
+    !state.calls.some((c) => c.method === 'Page.navigate' && c.params?.url === urlA),
+    'superseded urlA never sends stale Page.navigate',
+  )
+  const raceNav = state.lastNavigate
+  raceNav.ws.emitEvent(
+    'Network.loadingFailed',
+    {
+      requestId: 'race-stale-doc',
+      type: 'Document',
+      loaderId: 'loader-a',
+      canceled: true,
+      errorText: 'net::ERR_ABORTED',
+    },
+    raceNav.sessionId,
+  )
+  await new Promise((r) => setTimeout(r, 20))
+  check(!raceBSettled, 'stale mismatched loadingFailed does not abort current navigation')
+  raceNav.ws.emitEvent(
+    'Page.frameNavigated',
+    { frame: { id: 'main-frame', url: urlB, loaderId: 'loader-b' } },
+    raceNav.sessionId,
+  )
+  raceNav.ws.emitEvent('Page.loadEventFired', { timestamp: Date.now() }, raceNav.sessionId)
+  const outcomeB = await pBOutcome
+  check(outcomeB.ok === true, 'current urlB load completes after stale failure ignored')
+  state.manualNavigate = false
+  await raceWin.destroy()
+
+  // ── regression: subframe loadingFailed must not abort top-level load ────
+  state.manualNavigate = true
+  state.nextNavigateLoaderId = 'loader-top'
+  state.lastNavigate = null
+  const subWin = bridge.createOffscreenBrowserWindow({
+    show: false,
+    webPreferences: { partition: 'fatiao-subframe', javascript: true },
+    idleDestroyMs: 60_000,
+  })
+  let subFailed = false
+  let subSettled = false
+  subWin.webContents.on('did-fail-load', () => {
+    subFailed = true
+  })
+  const pSubOutcome = subWin.loadURL('https://sub.example/top').then(
+    () => {
+      subSettled = true
+      return { ok: true }
+    },
+    (err) => {
+      subSettled = true
+      return { ok: false, err }
+    },
+  )
+  await waitFor(
+    () => state.lastNavigate?.url === 'https://sub.example/top',
+    1000,
+    'subframe test top navigation dispatched',
+  )
+  const subNav = state.lastNavigate
+  subNav.ws.emitEvent(
+    'Network.requestWillBeSent',
+    {
+      requestId: 'subframe-doc',
+      type: 'Document',
+      frameId: 'child-frame',
+      loaderId: 'loader-child',
+    },
+    subNav.sessionId,
+  )
+  subNav.ws.emitEvent(
+    'Network.loadingFailed',
+    {
+      requestId: 'subframe-doc',
+      type: 'Document',
+      frameId: 'child-frame',
+      loaderId: 'loader-child',
+      errorText: 'net::ERR_FAILED',
+    },
+    subNav.sessionId,
+  )
+  await new Promise((r) => setTimeout(r, 20))
+  check(!subSettled && !subFailed, 'subframe loadingFailed does not abort top-level navigation')
+  subNav.ws.emitEvent(
+    'Page.frameNavigated',
+    { frame: { id: 'main-frame', url: 'https://sub.example/top', loaderId: 'loader-top' } },
+    subNav.sessionId,
+  )
+  subNav.ws.emitEvent('Page.loadEventFired', { timestamp: Date.now() }, subNav.sessionId)
+  const subOutcome = await pSubOutcome
+  check(subOutcome.ok === true && !subFailed, 'top-level load completes despite subframe failure')
+  state.manualNavigate = false
+  await subWin.destroy()
+
+  // ── regression: webPreferences.javascript:false parity ──────────────────
+  const jsOffWin = bridge.createOffscreenBrowserWindow({
+    show: false,
+    webPreferences: { partition: 'fatiao-js-off', javascript: false },
+    idleDestroyMs: 60_000,
+  })
+  const jsOffTarget = await jsOffWin.webContents.ensureTarget()
+  check(
+    state.calls.some(
+      (c) =>
+        c.method === 'Emulation.setScriptExecutionDisabled' &&
+        c.params?.value === true &&
+        c.sessionId === jsOffTarget.sessionId,
+    ),
+    'javascript:false sends Emulation.setScriptExecutionDisabled value:true',
+  )
+  await jsOffWin.destroy()
+
+  // ── regression: idle offscreen window auto-destroy + Chromium reap ──────
+  const idleBridge = createCdpElectronBridge({
+    binaryPath: fakeBin,
+    idleMs: 200,
+    spawnFn,
+    wsFactory,
+    startupTimeoutMs: 2000,
+    requestTimeoutMs: 2000,
+  })
+  const idleWin = idleBridge.createOffscreenBrowserWindow({
+    show: false,
+    webPreferences: { partition: 'fatiao-idle' },
+  })
+  let idleDestroyedEvents = 0
+  let idleClosedEvents = 0
+  idleWin.webContents.on('destroyed', () => {
+    idleDestroyedEvents++
+  })
+  idleWin.on('closed', () => {
+    idleClosedEvents++
+  })
+  const idleTarget = await idleWin.webContents.ensureTarget()
+  check(idleBridge.getChromiumStatus().activeTargets === 1, 'idle test target active initially')
+  await waitFor(() => idleWin.isDestroyed(), 2000, 'idle window auto-destroy')
+  check(idleDestroyedEvents === 1, 'idle auto-destroy emits webContents destroyed')
+  check(idleClosedEvents === 1, 'idle auto-destroy emits window closed')
+  await waitFor(() => !idleBridge.getChromiumStatus().running, 3000, 'Chromium idle reap')
+  check(idleBridge.getChromiumStatus().activeTargets === 0, 'idle auto-destroy closes CDP target')
+  check(
+    state.calls.some(
+      (c) => c.method === 'Target.closeTarget' && c.params?.targetId === idleTarget.targetId,
+    ),
+    'idle auto-destroy sends Target.closeTarget',
+  )
+  await idleBridge.shutdown()
 
   check(bridge.getChromiumStatus().running, 'bridge reports running Chromium')
   check(bridge.getChromiumStatus().activeTargets >= 2, 'bridge reports active targets')

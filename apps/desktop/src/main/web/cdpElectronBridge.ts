@@ -54,6 +54,7 @@ type WindowOptions = {
   height?: number
   webPreferences?: WebPreferences
   session?: unknown
+  idleDestroyMs?: number
   [key: string]: unknown
 }
 
@@ -84,6 +85,8 @@ export class CdpBrowserWindow extends EventEmitter {
   private minimized = false
   private maximized = false
   private fullScreen = false
+  private readonly idleDestroyMs: number
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     manager: ChromiumManager,
@@ -94,14 +97,28 @@ export class CdpBrowserWindow extends EventEmitter {
     const width = optionDimension(options.width, 800)
     const height = optionDimension(options.height, 600)
     this.bounds = { x: 0, y: 0, width, height }
-    this.webContents = new CdpWebContents(manager, session, { width, height })
+    const rawIdle = options.idleDestroyMs
+    this.idleDestroyMs =
+      typeof rawIdle === 'number' && Number.isFinite(rawIdle)
+        ? rawIdle
+        : Number(process.env.FATIAO_CHROMIUM_IDLE_MS) || 300_000
+    const webPreferences =
+      (options.webPreferences as Record<string, unknown> | undefined) ?? undefined
+    this.webContents = new CdpWebContents(manager, session, {
+      width,
+      height,
+      javascript: webPreferences?.javascript !== false,
+      onActivity: () => this.touchActivity(),
+    })
     this.webContents.on('destroyed', () => {
+      this.clearIdleTimer()
       if (!this.destroyed) {
         this.destroyed = true
         this.visible = false
         this.emit('closed')
       }
     })
+    this.touchActivity()
     this.contentView = {
       addChildView: (view: unknown) => {
         if (!this.children.includes(view)) this.children.push(view)
@@ -113,12 +130,47 @@ export class CdpBrowserWindow extends EventEmitter {
     }
   }
 
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = null
+    }
+  }
+
+  private touchActivity(): void {
+    if (this.destroyed) return
+    this.clearIdleTimer()
+    if (!(this.idleDestroyMs > 0)) return
+    const delay = Math.max(100, Math.floor(this.idleDestroyMs / 2))
+    const timer = setTimeout(() => {
+      if (this.idleTimer === timer) this.idleTimer = null
+      if (this.destroyed) return
+      if (this.webContents.isLoading() || this.webContents.hasActiveOperation()) {
+        this.touchActivity()
+        return
+      }
+      void this.destroy()
+    }, delay)
+    timer.unref?.()
+    this.idleTimer = timer
+  }
+
   async loadURL(url: string): Promise<void> {
-    return await this.webContents.loadURL(url)
+    this.touchActivity()
+    try {
+      return await this.webContents.loadURL(url)
+    } finally {
+      this.touchActivity()
+    }
   }
 
   async loadFile(filePath: string): Promise<void> {
-    return await this.webContents.loadFile(filePath)
+    this.touchActivity()
+    try {
+      return await this.webContents.loadFile(filePath)
+    } finally {
+      this.touchActivity()
+    }
   }
 
   setContentSize(width: number, height: number): void {
@@ -238,6 +290,7 @@ export class CdpBrowserWindow extends EventEmitter {
 
   destroy(): Promise<void> {
     if (this.destroyed) return Promise.resolve()
+    this.clearIdleTimer()
     this.destroyed = true
     this.visible = false
     this.children.length = 0
@@ -316,9 +369,18 @@ export function createCdpElectronBridge(
     return getSession('default')
   }
 
+  const defaultIdleDestroyMs =
+    typeof opts.idleMs === 'number' && Number.isFinite(opts.idleMs)
+      ? opts.idleMs
+      : Number(process.env.FATIAO_CHROMIUM_IDLE_MS) || 300_000
+
   const createOffscreenBrowserWindow = (options: Record<string, unknown> = {}): CdpBrowserWindow => {
     const o = options as WindowOptions
-    return new CdpBrowserWindow(manager, sessionForOptions(o), o)
+    const windowOptions: WindowOptions = {
+      ...o,
+      idleDestroyMs: o.idleDestroyMs ?? defaultIdleDestroyMs,
+    }
+    return new CdpBrowserWindow(manager, sessionForOptions(o), windowOptions)
   }
 
   const createWebContentsView = (options: Record<string, unknown> = {}): CdpWebContentsView => {

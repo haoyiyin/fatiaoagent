@@ -18,6 +18,7 @@ ENV PNPM_HOME=/root/.local/share/pnpm \
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       python3 \
+      build-essential \
       ca-certificates \
       git \
       curl \

@@ -204,6 +204,11 @@ try {
   check(dockerfile.includes('build:web-server'), 'Dockerfile must build out/web/server.cjs via build:web-server')
   check(dockerfile.includes('stage-office-engine.mjs --platform linux-x64'), 'Dockerfile must stage Linux office wasm engine')
   check(dockerfile.includes('pnpm prune --prod'), 'Dockerfile must prune dev-only dependencies')
+  const stages = dockerfile.split(/^FROM\s+/m)
+  const builderStage = stages.find((stage) => /AS\s+builder\b/i.test(stage.split('\n')[0])) || ''
+  const runtimeStage = stages.find((stage) => /AS\s+runtime\b/i.test(stage.split('\n')[0])) || ''
+  check(builderStage.includes('build-essential'), 'Dockerfile builder stage must install build-essential for node-gyp native rebuilds')
+  check(!runtimeStage.includes('build-essential'), 'Dockerfile runtime stage must not install build-essential')
   check(dockerfile.includes('chromium'), 'Dockerfile runtime must install chromium')
   check(dockerfile.includes('fonts-noto-cjk'), 'Dockerfile runtime must install fonts-noto-cjk')
   check(dockerfile.includes('fonts-liberation'), 'Dockerfile runtime must install fonts-liberation')
