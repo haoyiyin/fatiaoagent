@@ -537,6 +537,35 @@ install_native_systemd_or_background() {
   fi
 
   if [ "$use_systemd" -eq 1 ]; then
+    local unit_path
+    for unit_path in "$launcher" "$app_dir" "$env_file"; do
+      [ -n "$unit_path" ] || die "systemd unit requires a non-empty path"
+      case "$unit_path" in
+        *"'"*|*'"'*|*\\*)
+          die "unsupported path character for systemd unit (single quote, double quote, or backslash): $unit_path"
+          ;;
+      esac
+      case "$unit_path" in
+        *[[:cntrl:]]*)
+          die "unsupported control character in systemd path: $unit_path"
+          ;;
+      esac
+      case "$unit_path" in
+        [[:space:]]*|*[[:space:]])
+          die "unsupported leading or trailing whitespace in systemd path: $unit_path"
+          ;;
+      esac
+    done
+
+    # EnvironmentFile=/WorkingDirectory= accept a single path value, not shell
+    # quoting: keep spaces literal and only double % so systemd does not expand
+    # it as a unit specifier. ExecStart= is a command line, so quote the
+    # executable to keep spaces in argv[0] and double % inside the quotes too.
+    local unit_env_file="${env_file//%/%%}"
+    local unit_app_dir="${app_dir//%/%%}"
+    local unit_launcher="${launcher//%/%%}"
+    local unit_exec_start="\"${unit_launcher}\" foreground"
+
     if [ "$IS_ROOT" -eq 1 ]; then
       local unit_dir="/etc/systemd/system"
       local unit_file="$unit_dir/fatiao-agent.service"
@@ -549,9 +578,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-EnvironmentFile=$env_file
-ExecStart=$launcher foreground
-WorkingDirectory=$app_dir
+EnvironmentFile=$unit_env_file
+ExecStart=$unit_exec_start
+WorkingDirectory=$unit_app_dir
 Restart=on-failure
 RestartSec=3
 
@@ -577,9 +606,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-EnvironmentFile=$env_file
-ExecStart=$launcher foreground
-WorkingDirectory=$app_dir
+EnvironmentFile=$unit_env_file
+ExecStart=$unit_exec_start
+WorkingDirectory=$unit_app_dir
 Restart=on-failure
 RestartSec=3
 
