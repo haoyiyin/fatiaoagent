@@ -9,10 +9,13 @@
  * never calls — no electron, no Steam init, no steamworks.js load here.
  */
 import { registerHooks } from 'node:module'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 import { pathToFileURL } from 'node:url'
 import { join as joinPath } from 'node:path'
 import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, readdirSync, readFileSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+
+installTsHooks()
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
