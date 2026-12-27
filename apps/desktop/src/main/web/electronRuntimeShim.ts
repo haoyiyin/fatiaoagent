@@ -18,6 +18,7 @@ import {
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import {
   decryptString as nodeDecryptString,
   encryptString as nodeEncryptString,
@@ -95,8 +96,22 @@ export function setElectronRuntimeDataRoot(dataRoot: string): void {
   appPaths.logs = join(resolved, 'logs')
 }
 
-export function configureElectronRuntimeShim(opts: { dataRoot?: string }): void {
+const runtimeShimConfig = {
+  appPath: process.cwd(),
+  isPackaged: process.env.FATIAO_WEB_PACKAGED === '1',
+  version: '3.6.6',
+}
+
+export function configureElectronRuntimeShim(opts: {
+  dataRoot?: string
+  appPath?: string
+  isPackaged?: boolean
+  version?: string
+}): void {
   if (typeof opts.dataRoot === 'string' && opts.dataRoot.length > 0) setElectronRuntimeDataRoot(opts.dataRoot)
+  if (typeof opts.appPath === 'string' && opts.appPath.length > 0) runtimeShimConfig.appPath = opts.appPath
+  if (typeof opts.isPackaged === 'boolean') runtimeShimConfig.isPackaged = opts.isPackaged
+  if (typeof opts.version === 'string' && opts.version.length > 0) runtimeShimConfig.version = opts.version
 }
 
 /* -------------------------------------------------------------------------- */
@@ -574,6 +589,9 @@ export const ipcMain = {
     if (typeof channel === 'string') ipcOnListeners.delete(channel)
     else ipcOnListeners.clear()
   },
+  hasHandler(channel: string): boolean {
+    return ipcHandleHandlers.has(channel) || (ipcOnListeners.get(channel)?.size ?? 0) > 0
+  },
   listenerCount(channel: string): number {
     const set = ipcOnListeners.get(channel)
     return set ? set.size : 0
@@ -621,6 +639,7 @@ export class VirtualWebContents extends EventEmitter {
     this.windowOpenHandler = handler
   }
 
+  setBackgroundThrottling(_v: boolean): void {}
   setAudioMuted(_muted?: boolean): void {}
   isAudioMuted(): boolean {
     return true
@@ -642,10 +661,24 @@ export class VirtualWebContents extends EventEmitter {
   executeJavaScript<T = unknown>(_code: string, _userGesture?: boolean): Promise<T> {
     return Promise.resolve(undefined as T)
   }
-  loadURL(_url: string): Promise<void> {
+  private scheduleVirtualLoadEvents(): void {
+    const isMain = this.id === 1 || (virtualMainWindowRef?.webContents as unknown) === this
+    const timer = setTimeout(() => {
+      this.emit('did-finish-load')
+      if (isMain && virtualMainWindowRef) virtualMainWindowRef.emit('ready-to-show')
+    }, 10)
+    timer.unref?.()
+  }
+  loadURL(url: string): Promise<void> {
+    this.url = String(url ?? '')
+    this.mainFrame.url = this.url
+    this.scheduleVirtualLoadEvents()
     return Promise.resolve()
   }
-  loadFile(_file: string): Promise<void> {
+  loadFile(file: string): Promise<void> {
+    this.url = pathToFileURL(file).href
+    this.mainFrame.url = this.url
+    this.scheduleVirtualLoadEvents()
     return Promise.resolve()
   }
   getTitle(): string {
@@ -697,7 +730,14 @@ export class BrowserWindow extends EventEmitter {
 
   constructor(opts?: Record<string, unknown>) {
     super()
-    if (opts?.__fatiaoVirtualMain === true && virtualMainWindowRef) {
+    const webPreferences =
+      opts?.webPreferences && typeof opts.webPreferences === 'object'
+        ? (opts.webPreferences as Record<string, unknown>)
+        : undefined
+    if (
+      virtualMainWindowRef &&
+      (opts?.__fatiaoVirtualMain === true || typeof webPreferences?.preload === 'string')
+    ) {
       return virtualMainWindowRef as unknown as BrowserWindow
     }
     if (opts?.__fatiaoCreateVirtual === true) {
@@ -774,10 +814,16 @@ export class BrowserWindow extends EventEmitter {
   getBounds(): { x: number; y: number; width: number; height: number } {
     return { x: 0, y: 0, width: 1280, height: 800 }
   }
+  getNormalBounds(): { x: number; y: number; width: number; height: number } {
+    return this.getBounds()
+  }
   getContentBounds(): { x: number; y: number; width: number; height: number } {
     return this.getBounds()
   }
   getSize(): [number, number] {
+    return [1280, 800]
+  }
+  getContentSize(): [number, number] {
     return [1280, 800]
   }
   getPosition(): [number, number] {
@@ -791,6 +837,8 @@ export class BrowserWindow extends EventEmitter {
   }
   setBounds(_bounds?: unknown): void {}
   setSize(_width?: number, _height?: number): void {}
+  setContentSize(_w: number, _h: number): void {}
+  setMinimumSize(_w: number, _h: number): void {}
   setPosition(_x?: number, _y?: number): void {}
   center(): void {}
   setMenu(_menu?: unknown): void {}
@@ -839,11 +887,11 @@ export class BrowserWindow extends EventEmitter {
   destroy(): void {
     this.emit('closed')
   }
-  loadURL(_url: string): Promise<void> {
-    return Promise.resolve()
+  loadURL(url: string): Promise<void> {
+    return this.webContents.loadURL(url)
   }
-  loadFile(_file: string): Promise<void> {
-    return Promise.resolve()
+  loadFile(file: string): Promise<void> {
+    return this.webContents.loadFile(file)
   }
 }
 
@@ -984,26 +1032,60 @@ class SessionStub extends EventEmitter {
   }
 }
 
+function ensureSessionSurface(raw: unknown): unknown {
+  if (!raw || (typeof raw !== 'object' && typeof raw !== 'function')) return raw
+  const target = raw as Record<string, unknown>
+  try {
+    if (typeof target.setPermissionRequestHandler !== 'function') {
+      target.setPermissionRequestHandler = (_handler?: unknown): void => {}
+    }
+    if (typeof target.setPermissionCheckHandler !== 'function') {
+      target.setPermissionCheckHandler = (_handler?: unknown): void => {}
+    }
+    if (typeof target.clearCache !== 'function') {
+      target.clearCache = (): Promise<void> => Promise.resolve()
+    }
+    if (typeof target.clearStorageData !== 'function') {
+      target.clearStorageData = (): Promise<void> => Promise.resolve()
+    }
+    if (typeof target.setProxy !== 'function') {
+      target.setProxy = (): Promise<void> => Promise.resolve()
+    }
+    let webRequest = target.webRequest
+    if (!webRequest || typeof webRequest !== 'object') {
+      webRequest = {}
+      target.webRequest = webRequest
+    }
+    const wr = webRequest as Record<string, unknown>
+    for (const name of ['onBeforeRequest', 'onBeforeSendHeaders', 'onHeadersReceived']) {
+      if (typeof wr[name] !== 'function') wr[name] = (): void => {}
+    }
+  } catch {
+    // Non-extensible host objects keep their own surface.
+  }
+  return raw
+}
+
 const sessionStubs = new Map<string, SessionStub>()
 let defaultSessionStub: SessionStub | null = null
 
 export const session = {
   get defaultSession(): unknown {
     const bridge = getCdpBridge()
-    if (bridge) return bridge.getDefaultSession()
+    if (bridge) return ensureSessionSurface(bridge.getDefaultSession())
     if (!defaultSessionStub) defaultSessionStub = new SessionStub('default')
-    return defaultSessionStub
+    return ensureSessionSurface(defaultSessionStub)
   },
   fromPartition(partition: string): unknown {
     const bridge = getCdpBridge()
-    if (bridge) return bridge.fromPartition(partition)
+    if (bridge) return ensureSessionSurface(bridge.fromPartition(partition))
     const key = String(partition ?? '')
     let stub = sessionStubs.get(key)
     if (!stub) {
       stub = new SessionStub(key)
       sessionStubs.set(key, stub)
     }
-    return stub
+    return ensureSessionSurface(stub)
   },
   fromPath(path: string): unknown {
     return session.fromPartition(`path:${path}`)
@@ -1054,7 +1136,9 @@ export const nativeImage = {
 /* -------------------------------------------------------------------------- */
 
 class AppShim extends EventEmitter {
-  readonly isPackaged = false
+  get isPackaged(): boolean {
+    return runtimeShimConfig.isPackaged
+  }
   readonly dock = undefined
   readonly commandLine = {
     appendSwitch(_name: string, _value?: string): void {},
@@ -1079,7 +1163,7 @@ class AppShim extends EventEmitter {
   }
 
   getVersion(): string {
-    return '3.6.6'
+    return runtimeShimConfig.version
   }
 
   getName(): string {
@@ -1099,8 +1183,10 @@ class AppShim extends EventEmitter {
   }
 
   getAppPath(): string {
-    return process.cwd()
+    return runtimeShimConfig.appPath
   }
+
+  relaunch(_opts?: unknown): void {}
 
   requestSingleInstanceLock(): boolean {
     return true

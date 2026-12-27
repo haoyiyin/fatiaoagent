@@ -252,28 +252,37 @@ function isWithin(root: string, target: string): boolean {
   return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))
 }
 
-function mapLoopbackViewerUrl(raw: string): string {
+function mapLoopbackViewerUrl(
+  raw: string,
+  onDiscoveredPort?: (port: number) => void,
+): string {
   const match = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d{1,5})(\/.*)?$/i.exec(raw)
   if (!match) return raw
   const port = Number(match[1])
   if (!Number.isInteger(port) || port < 1 || port > 65535) return raw
+  onDiscoveredPort?.(port)
   return `/api/proxy/vd/${port}${match[2] ?? '/'}`
 }
 
-function rewriteViewerUrls(value: unknown, seen = new WeakSet<object>()): unknown {
+function rewriteViewerUrls(
+  value: unknown,
+  onDiscoveredPort?: (port: number) => void,
+  seen = new WeakSet<object>(),
+): unknown {
   if (!value || typeof value !== 'object') return value
   if (seen.has(value)) return value
   seen.add(value)
   if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) value[i] = rewriteViewerUrls(value[i], seen)
+    for (let i = 0; i < value.length; i++)
+      value[i] = rewriteViewerUrls(value[i], onDiscoveredPort, seen)
     return value
   }
   const obj = value as Record<string, unknown>
   for (const key of Object.keys(obj)) {
     if (key === 'viewerUrl' && typeof obj[key] === 'string') {
-      obj[key] = mapLoopbackViewerUrl(obj[key] as string)
+      obj[key] = mapLoopbackViewerUrl(obj[key] as string, onDiscoveredPort)
     } else if (obj[key] && typeof obj[key] === 'object') {
-      obj[key] = rewriteViewerUrls(obj[key], seen)
+      obj[key] = rewriteViewerUrls(obj[key], onDiscoveredPort, seen)
     }
   }
   return value
@@ -336,7 +345,9 @@ function isProxyPortAllowed(
   config: WebServerConfig,
   kind: 'workspace' | 'vd',
   port: number,
+  discoveredVdPorts?: Set<number>,
 ): boolean {
+  if (kind === 'vd' && discoveredVdPorts?.has(port) === true) return true
   const checker = kind === 'workspace' ? config.isAllowedWorkspacePort : config.isAllowedVdPort
   if (typeof checker !== 'function') return false
   try {
@@ -458,6 +469,7 @@ export async function startWebServer(config: WebServerConfig): Promise<RunningWe
   const startedAt = Date.now()
   const eventClients = new Set<WsClientLike>()
   const proxyUpstreams = new Set<WsClientLike>()
+  const discoveredVdPorts = new Set<number>()
   let boundPort = config.port
   let closing = false
 
@@ -676,7 +688,7 @@ export async function startWebServer(config: WebServerConfig): Promise<RunningWe
         rejectUpgrade(socket, 400, 'Bad Request')
         return
       }
-      if (!isProxyPortAllowed(config, route.kind, route.port)) {
+      if (!isProxyPortAllowed(config, route.kind, route.port, discoveredVdPorts)) {
         rejectUpgrade(socket, 403, 'Forbidden')
         return
       }
@@ -789,7 +801,7 @@ export async function startWebServer(config: WebServerConfig): Promise<RunningWe
       if (outcome.ok) {
         const result =
           channel.startsWith('desktopView:container') && outcome.result && typeof outcome.result === 'object'
-            ? rewriteViewerUrls(outcome.result)
+            ? rewriteViewerUrls(outcome.result, (port) => discoveredVdPorts.add(port))
             : outcome.result
         sendJson(
           res,
@@ -1072,7 +1084,7 @@ export async function startWebServer(config: WebServerConfig): Promise<RunningWe
       if (!requireAuth(req, res, config.auth)) return
       const route = parseProxyRoute(pathname)
       if (!route) throw new HttpError(400, 'Invalid proxy route')
-      if (!isProxyPortAllowed(config, route.kind, route.port)) {
+      if (!isProxyPortAllowed(config, route.kind, route.port, discoveredVdPorts)) {
         sendError(res, 403, 'Proxy port is not allowlisted')
         return
       }
