@@ -69,6 +69,7 @@ export interface WebServerConfig {
   isAllowedWorkspacePort?: (port: number) => boolean
   isAllowedVdPort?: (port: number) => boolean
   isAllowedOAuthCallbackPort?: (port: number) => boolean
+  rpcKeepaliveIntervalMs?: number
 }
 
 export interface RunningWebServer {
@@ -89,6 +90,19 @@ const MAX_UPLOAD_JSON_BYTES = 150 * 1024 * 1024
 const MAX_SMALL_JSON_BYTES = 64 * 1024
 const WS_OPEN = 1
 const WS_CONNECTING = 0
+const RPC_ID_RE = /^[A-Za-z0-9_-]{8,128}$/
+const MAX_RPC_JOBS = 256
+const RPC_RESULT_TTL_MS = 5 * 60_000
+const DEFAULT_RPC_KEEPALIVE_INTERVAL_MS = 12_000
+const MIN_RPC_KEEPALIVE_INTERVAL_MS = 25
+
+type EncodedRpcPayload =
+  | { ok: true; result: unknown; downloads: unknown }
+  | { ok: false; error: string }
+
+type RpcJobEntry =
+  | { status: 'pending'; promise: Promise<EncodedRpcPayload> }
+  | { status: 'done'; encodedPayload: EncodedRpcPayload; settledAt: number }
 
 class HttpError extends Error {
   status: number
@@ -473,6 +487,101 @@ export async function startWebServer(config: WebServerConfig): Promise<RunningWe
   const discoveredVdPorts = new Set<number>()
   let boundPort = config.port
   let closing = false
+  const rpcKeepaliveIntervalMs = Math.max(
+    MIN_RPC_KEEPALIVE_INTERVAL_MS,
+    typeof config.rpcKeepaliveIntervalMs === 'number' &&
+      Number.isFinite(config.rpcKeepaliveIntervalMs)
+      ? config.rpcKeepaliveIntervalMs
+      : DEFAULT_RPC_KEEPALIVE_INTERVAL_MS,
+  )
+  const rpcJobs = new Map<string, RpcJobEntry>()
+  const rpcKeepaliveTimers = new Set<NodeJS.Timeout>()
+
+  function pruneExpiredRpcJobs(now = Date.now()): void {
+    for (const [id, entry] of rpcJobs) {
+      if (entry.status === 'done' && now - entry.settledAt > RPC_RESULT_TTL_MS) {
+        rpcJobs.delete(id)
+      }
+    }
+  }
+
+  function evictRpcJobsIfNeeded(): void {
+    pruneExpiredRpcJobs()
+    while (rpcJobs.size >= MAX_RPC_JOBS) {
+      let oldestSettledId: string | null = null
+      let oldestSettledAt = Number.POSITIVE_INFINITY
+      for (const [id, entry] of rpcJobs) {
+        if (entry.status === 'done' && entry.settledAt < oldestSettledAt) {
+          oldestSettledAt = entry.settledAt
+          oldestSettledId = id
+        }
+      }
+      if (oldestSettledId !== null) {
+        rpcJobs.delete(oldestSettledId)
+        continue
+      }
+      const oldestId = rpcJobs.keys().next().value
+      if (oldestId === undefined) break
+      rpcJobs.delete(oldestId)
+    }
+  }
+
+  async function executeRpcEncoded(
+    channel: string,
+    args: unknown[],
+  ): Promise<EncodedRpcPayload> {
+    const outcome = await invokeIpcChannel(channel, args)
+    if (outcome.ok) {
+      const result =
+        channel.startsWith('desktopView:container') &&
+        outcome.result &&
+        typeof outcome.result === 'object'
+          ? rewriteViewerUrls(outcome.result, (port) => discoveredVdPorts.add(port))
+          : outcome.result
+      return encodeRpcValue({
+        ok: true,
+        result,
+        downloads: outcome.downloads,
+      }) as EncodedRpcPayload
+    }
+    return encodeRpcValue({ ok: false, error: outcome.error }) as EncodedRpcPayload
+  }
+
+  function getOrStartRpcJob(
+    rpcId: string | null,
+    channel: string,
+    args: unknown[],
+  ): RpcJobEntry {
+    if (rpcId) {
+      pruneExpiredRpcJobs()
+      const existing = rpcJobs.get(rpcId)
+      if (existing) return existing
+      evictRpcJobsIfNeeded()
+    }
+    let pendingEntry: RpcJobEntry | null = null
+    const promise = executeRpcEncoded(channel, args).then(
+      (encodedPayload) => {
+        const doneEntry: RpcJobEntry = {
+          status: 'done',
+          encodedPayload,
+          settledAt: Date.now(),
+        }
+        if (rpcId && pendingEntry && rpcJobs.get(rpcId) === pendingEntry) {
+          rpcJobs.set(rpcId, doneEntry)
+        }
+        return encodedPayload
+      },
+      (err: unknown) => {
+        if (rpcId && pendingEntry && rpcJobs.get(rpcId) === pendingEntry) {
+          rpcJobs.delete(rpcId)
+        }
+        throw err
+      },
+    )
+    pendingEntry = { status: 'pending', promise }
+    if (rpcId) rpcJobs.set(rpcId, pendingEntry)
+    return pendingEntry
+  }
 
   const wss = new wsModule.WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024 })
 
@@ -798,20 +907,95 @@ export async function startWebServer(config: WebServerConfig): Promise<RunningWe
       const argsRaw = body.args === undefined ? [] : body.args
       if (!Array.isArray(argsRaw)) throw new HttpError(400, 'RPC args must be an array')
       const args = decodeRpcValue(argsRaw) as unknown[]
-      const outcome = await invokeIpcChannel(channel, args)
-      if (outcome.ok) {
-        const result =
-          channel.startsWith('desktopView:container') && outcome.result && typeof outcome.result === 'object'
-            ? rewriteViewerUrls(outcome.result, (port) => discoveredVdPorts.add(port))
-            : outcome.result
-        sendJson(
-          res,
-          200,
-          encodeRpcValue({ ok: true, result, downloads: outcome.downloads }),
-        )
-      } else {
-        sendJson(res, 200, encodeRpcValue({ ok: false, error: outcome.error }))
+      const rpcId =
+        typeof body.rpcId === 'string' && RPC_ID_RE.test(body.rpcId)
+          ? body.rpcId
+          : null
+      const entry = getOrStartRpcJob(rpcId, channel, args)
+      if (entry.status === 'done') {
+        sendJson(res, 200, entry.encodedPayload)
+        return
       }
+      if (!res.headersSent) {
+        setBaseHeaders(res)
+        res.setHeader('Cache-Control', 'no-store')
+        res.setHeader('X-Accel-Buffering', 'no')
+      }
+      let keepaliveTimer: NodeJS.Timeout | null = null
+      const stopKeepalive = (): void => {
+        if (keepaliveTimer !== null) {
+          clearInterval(keepaliveTimer)
+          rpcKeepaliveTimers.delete(keepaliveTimer)
+          keepaliveTimer = null
+        }
+      }
+      const onReqClose = (): void => {
+        if (!req.complete || req.aborted) stopKeepalive()
+      }
+      const onResClose = (): void => {
+        stopKeepalive()
+      }
+      req.on('close', onReqClose)
+      res.on('close', onResClose)
+      keepaliveTimer = setInterval(() => {
+        if (res.writableEnded || res.destroyed) return
+        if (!res.headersSent) {
+          res.statusCode = 200
+          res.setHeader('Content-Type', 'application/json; charset=utf-8')
+          res.setHeader('Cache-Control', 'no-store')
+          res.setHeader('X-Accel-Buffering', 'no')
+          res.flushHeaders?.()
+        }
+        if (res.writableEnded || res.destroyed) return
+        try {
+          res.write(' ')
+        } catch {
+          stopKeepalive()
+        }
+      }, rpcKeepaliveIntervalMs)
+      keepaliveTimer.unref?.()
+      rpcKeepaliveTimers.add(keepaliveTimer)
+      try {
+        const encodedPayload = await entry.promise
+        stopKeepalive()
+        if (res.writableEnded || res.destroyed) return
+        if (res.headersSent) {
+          res.write(JSON.stringify(encodedPayload))
+          res.end()
+        } else {
+          sendJson(res, 200, encodedPayload)
+        }
+      } finally {
+        stopKeepalive()
+        req.off('close', onReqClose)
+        res.off('close', onResClose)
+      }
+      return
+    }
+
+    if (pathname.startsWith('/api/rpc/result/') && method === 'GET') {
+      if (!requireAuth(req, res, config.auth)) return
+      let rpcId: string
+      try {
+        rpcId = decodeURIComponent(pathname.slice('/api/rpc/result/'.length))
+      } catch {
+        throw new HttpError(400, 'Invalid rpcId')
+      }
+      if (!RPC_ID_RE.test(rpcId)) {
+        sendError(res, 400, 'Invalid rpcId')
+        return
+      }
+      pruneExpiredRpcJobs()
+      const entry = rpcJobs.get(rpcId)
+      if (!entry) {
+        sendError(res, 404, 'RPC result not found')
+        return
+      }
+      if (entry.status === 'pending') {
+        sendJson(res, 200, { ok: true, status: 'pending' })
+        return
+      }
+      sendJson(res, 200, { ok: true, status: 'done', payload: entry.encodedPayload })
       return
     }
 
@@ -1129,6 +1313,8 @@ export async function startWebServer(config: WebServerConfig): Promise<RunningWe
       sendError(res, 500, 'Internal server error')
     })
   })
+  server.requestTimeout = 0
+  server.headersTimeout = 60_000
 
   server.on('upgrade', (req, socket, head) => {
     void handleUpgrade(req, socket as Duplex, head).catch(() => {
@@ -1163,6 +1349,9 @@ export async function startWebServer(config: WebServerConfig): Promise<RunningWe
     if (closing) return
     closing = true
     clearInterval(keepalive)
+    for (const timer of rpcKeepaliveTimers) clearInterval(timer)
+    rpcKeepaliveTimers.clear()
+    rpcJobs.clear()
     cancelAllPendingDialogs()
     setEventBroadcaster(null)
     setDialogRequestHandler(null)

@@ -214,6 +214,17 @@ try {
     writeFileSync(picked.filePath, Buffer.from('save-bytes-123'))
     return { wrote: true, filePath: picked.filePath }
   })
+  let slowHandlerCalls = 0
+  ipcMain.handle('test:slow', async (_event, delayMs) => {
+    slowHandlerCalls += 1
+    const callNumber = slowHandlerCalls
+    await new Promise((resolveDelay) =>
+      setTimeout(resolveDelay, typeof delayMs === 'number' ? delayMs : 120),
+    )
+    const picked = await dialog.showSaveDialog({ defaultPath: 'slow-report.txt' })
+    if (!picked.canceled) writeFileSync(picked.filePath, Buffer.from(`slow-${callNumber}`))
+    return { slow: true, call: callNumber, bytes: new Uint8Array([4, 5, 6]) }
+  })
   ipcMain.on('test:on', (_event, value) => {
     onChannelValue = value
     return value
@@ -236,6 +247,7 @@ try {
     isAllowedWorkspacePort: (port) => port === workspacePort,
     isAllowedVdPort: (port) => port === vdPort,
     isAllowedOAuthCallbackPort: (port) => port === oauthPort,
+    rpcKeepaliveIntervalMs: 30,
   })
   const base = mainServer.url
 
@@ -247,7 +259,7 @@ try {
       headers['content-type'] = 'application/json'
       body = JSON.stringify(opts.json)
     }
-    return fetch(`${base}${path}`, { method: opts.method || 'GET', headers, body, redirect: 'manual' })
+    return fetch(`${base}${path}`, { method: opts.method || 'GET', headers, body, redirect: 'manual', signal: opts.signal })
   }
 
   // 1. health + unauthenticated RPC
@@ -455,6 +467,79 @@ try {
       json: { callbackUrl: `http://127.0.0.1:${disallowedOauthPort}/cb` },
     })
     check('7 OAuth relay rejects non-allowlisted callback port', relayDisallowed.status === 403)
+  }
+
+  // 8. long-running RPC keepalive + reconnect-safe result recovery
+  {
+    check('8 server.requestTimeout disabled and headersTimeout bounded', mainServer.server.requestTimeout === 0 && mainServer.server.headersTimeout === 60_000, JSON.stringify({ requestTimeout: mainServer.server.requestTimeout, headersTimeout: mainServer.server.headersTimeout }))
+
+    const slowId = 'slow-keepalive-01'
+    const slowBefore = slowHandlerCalls
+    const slowRes = await call('/api/rpc', { method: 'POST', cookie, json: { channel: 'test:slow', args: [140], rpcId: slowId } })
+    const slowText = await slowRes.text()
+    let slowJson = null
+    try {
+      slowJson = JSON.parse(slowText)
+    } catch {}
+    check('8 slow POST /api/rpc streams leading whitespace keepalive and still parses as JSON', slowRes.status === 200 && slowText.startsWith(' ') && slowText.trimStart().startsWith('{') && slowJson && slowJson.ok === true && slowJson.result.slow === true, JSON.stringify(slowText.slice(0, 40)))
+    check('8 slow POST /api/rpc carries no-store / X-Accel-Buffering headers', slowRes.headers.get('cache-control') === 'no-store' && slowRes.headers.get('x-accel-buffering') === 'no', JSON.stringify({ cacheControl: slowRes.headers.get('cache-control'), xAccel: slowRes.headers.get('x-accel-buffering') }))
+    check('8 slow POST invoked underlying handler once', slowHandlerCalls - slowBefore === 1)
+
+    const noAuthResult = await call(`/api/rpc/result/${slowId}`)
+    check('8 GET /api/rpc/result requires auth', noAuthResult.status === 401)
+    const invalidResult = await call('/api/rpc/result/bad', { cookie })
+    check('8 GET /api/rpc/result rejects invalid rpcId with 400', invalidResult.status === 400)
+    const missingResult = await call('/api/rpc/result/missing-rpc-0001', { cookie })
+    const missingJson = await missingResult.json()
+    check('8 GET /api/rpc/result returns 404 for unknown id', missingResult.status === 404 && missingJson.ok === false)
+
+    const doneResult = await call(`/api/rpc/result/${slowId}`, { cookie })
+    const doneJson = await doneResult.json()
+    const doneDecoded = doneJson.ok === true && doneJson.status === 'done' ? decodeRpcValue(doneJson.payload) : null
+    const doneBytes = doneDecoded && doneDecoded.result && doneDecoded.result.bytes
+    check('8 GET /api/rpc/result returns done payload with downloads + binary', doneResult.status === 200 && doneJson.ok === true && doneJson.status === 'done' && doneDecoded.ok === true && Array.isArray(doneDecoded.downloads) && doneDecoded.downloads.length === 1 && doneDecoded.downloads[0].fileName === 'slow-report.txt' && doneBytes instanceof Uint8Array && JSON.stringify([...doneBytes]) === JSON.stringify([4, 5, 6]), JSON.stringify({ doneJson, doneDecoded }))
+
+    const pendingId = 'slow-pending-01'
+    const pendingPost = call('/api/rpc', { method: 'POST', cookie, json: { channel: 'test:slow', args: [180], rpcId: pendingId } }).then(async (r) => ({ status: r.status, json: await r.json() }))
+    await new Promise((resolveWait) => setTimeout(resolveWait, 50))
+    const pendingResult = await call(`/api/rpc/result/${pendingId}`, { cookie })
+    const pendingJson = await pendingResult.json()
+    check('8 GET /api/rpc/result reports pending while in-flight', pendingResult.status === 200 && pendingJson.ok === true && pendingJson.status === 'pending', JSON.stringify(pendingJson))
+    const pendingDone = await pendingPost
+    check('8 in-flight POST resolves normally after keepalive', pendingDone.status === 200 && pendingDone.json.ok === true && pendingDone.json.result.slow === true)
+    const pendingDoneResult = await call(`/api/rpc/result/${pendingId}`, { cookie })
+    const pendingDoneJson = await pendingDoneResult.json()
+    check('8 GET /api/rpc/result flips to done after completion', pendingDoneJson.ok === true && pendingDoneJson.status === 'done' && pendingDoneJson.payload && pendingDoneJson.payload.ok === true)
+
+    const abortId = 'slow-abort-0001'
+    const ac = new AbortController()
+    const abortedPost = call('/api/rpc', { method: 'POST', cookie, json: { channel: 'test:slow', args: [160], rpcId: abortId }, signal: ac.signal }).catch(() => null)
+    await new Promise((resolveWait) => setTimeout(resolveWait, 40))
+    ac.abort()
+    await abortedPost
+    let abortOutcome = null
+    const abortDeadline = Date.now() + 2000
+    while (Date.now() < abortDeadline) {
+      const poll = await call(`/api/rpc/result/${abortId}`, { cookie })
+      const pollJson = await poll.json()
+      if (pollJson && pollJson.status === 'done') {
+        abortOutcome = pollJson
+        break
+      }
+      await new Promise((resolveWait) => setTimeout(resolveWait, 20))
+    }
+    const abortDecoded = abortOutcome && abortOutcome.payload ? decodeRpcValue(abortOutcome.payload) : null
+    check('8 aborted POST result is recoverable via GET /api/rpc/result/:id', Boolean(abortOutcome) && abortOutcome.ok === true && abortOutcome.status === 'done' && abortDecoded && abortDecoded.ok === true && abortDecoded.result.slow === true && Array.isArray(abortDecoded.downloads) && abortDecoded.downloads.length === 1 && abortDecoded.result.bytes instanceof Uint8Array)
+
+    const dedupId = 'slow-dedup-0001'
+    const dedupBefore = slowHandlerCalls
+    const [dedupA, dedupB] = await Promise.all([
+      call('/api/rpc', { method: 'POST', cookie, json: { channel: 'test:slow', args: [120], rpcId: dedupId } }).then(async (r) => ({ status: r.status, json: await r.json() })),
+      call('/api/rpc', { method: 'POST', cookie, json: { channel: 'test:slow', args: [120], rpcId: dedupId } }).then(async (r) => ({ status: r.status, json: await r.json() })),
+    ])
+    const dedupRetry = await call('/api/rpc', { method: 'POST', cookie, json: { channel: 'test:slow', args: [120], rpcId: dedupId } })
+    const dedupRetryJson = await dedupRetry.json()
+    check('8 duplicate POST /api/rpc with same rpcId executes handler once and deduplicates result', dedupA.status === 200 && dedupB.status === 200 && dedupA.json.ok === true && dedupB.json.ok === true && slowHandlerCalls - dedupBefore === 1 && dedupRetry.status === 200 && dedupRetryJson.ok === true && dedupRetryJson.result.call === dedupA.json.result.call, JSON.stringify({ calls: slowHandlerCalls - dedupBefore }))
   }
 
   // Static SPA + traversal guard
