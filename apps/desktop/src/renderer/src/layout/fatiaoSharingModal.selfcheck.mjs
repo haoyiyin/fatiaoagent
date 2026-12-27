@@ -2531,6 +2531,54 @@ try {
     textOf(byProp(lane2bUpdateTree, 'data-ft-version-gate-notice', '1')[0]) === '中文自定义提示',
     textOf(lane2bUpdateBanner[0]))
 
+  // ── WebUI runtime: browser clipboard + anchor download skip server IPC ──
+  console.log('\n[22] WebUI runtime skips server clipboard/download IPC')
+  globalThis.__fatiaoWebRuntime = true
+  try {
+    currentSnapshot = giftSnapshotBase
+    calls.length = 0; anchorClicks.length = 0; copiedTexts.length = 0
+    saveGiftCardImageHandler = async () => ({ ok: true, value: { saved: true } })
+    copyGiftCardImageHandler = async () => ({ ok: true, value: { copied: true } })
+    tree = await mount()
+    byProp(tree, 'data-ft-sharing-tab', 'giftCards')[0].props.onClick()
+    tree = render()
+    byProp(tree, 'data-ft-sharing-giftcard-image', 'gc-active')[0].props.onClick()
+    tree = render()
+
+    byProp(tree, 'data-ft-sharing-giftcard-modal-download', '1')[0].props.onClick()
+    await tick()
+    tree = render()
+    const webDownloadNotice = textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0])
+    const webDownloadOk =
+      anchorClicks.length === 1 &&
+      anchorClicks[0].href === fakePngDataUrl &&
+      anchorClicks[0].download === 'fatiaoai-giftcard-crimson.png' &&
+      !calls.some((c) => c.method === 'modelAuthSharingSaveGiftCardImage') &&
+      webDownloadNotice === t('en', 'oauth.sharing.giftCardImageSaved')
+
+    const webClipboardWrites = []
+    const nav = globalThis.navigator
+    nav.clipboard.write = async (items) => { webClipboardWrites.push(items) }
+    globalThis.ClipboardItem = class FakeClipboardItem { constructor(items) { this.items = items } }
+    calls.length = 0
+    byProp(tree, 'data-ft-sharing-giftcard-modal-share-image', '1')[0].props.onClick()
+    await tick()
+    tree = render()
+    const webCopyNotice = textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0])
+    const webCopyOk =
+      webClipboardWrites.length === 1 &&
+      !calls.some((c) => c.method === 'modelAuthSharingCopyGiftCardImage') &&
+      webCopyNotice === t('en', 'oauth.sharing.giftCardImageCopied')
+
+    check('WebUI runtime download uses anchor and copy uses browser clipboard without server IPC',
+      webDownloadOk && webCopyOk,
+      JSON.stringify({ webDownloadOk, webCopyOk, anchorClicks, calls, webClipboardWrites: webClipboardWrites.length, webDownloadNotice, webCopyNotice }))
+  } finally {
+    delete globalThis.__fatiaoWebRuntime
+    delete globalThis.ClipboardItem
+    delete globalThis.navigator.clipboard.write
+  }
+
   delete globalThis.document
   // closed modal renders nothing
   check('closed modal renders nothing', render(props({ open: false })).length === 0)

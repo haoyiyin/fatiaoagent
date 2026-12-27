@@ -502,6 +502,13 @@ function readCanvasPngDataUrl(canvas: HTMLCanvasElement): string {
   return ''
 }
 
+function isWebUiRuntime(): boolean {
+  const g = globalThis as { __fatiaoWebRuntime?: unknown }
+  if (g.__fatiaoWebRuntime === true) return true
+  if (typeof document !== 'undefined' && document.documentElement?.dataset?.runtime === 'web') return true
+  return false
+}
+
 function triggerAnchorDownload(dataUrl: string, fileName: string): boolean {
   if (typeof document === 'undefined' || typeof document.createElement !== 'function') return false
   try {
@@ -1466,6 +1473,10 @@ export function FatiaoSharingModal({
       return
     }
     const fileName = giftCardFileName(faceId)
+    if (isWebUiRuntime() && triggerAnchorDownload(dataUrl, fileName)) {
+      notifyImageAction(t(locale, 'oauth.sharing.giftCardImageSaved'))
+      return
+    }
     if (typeof window.api?.modelAuthSharingSaveGiftCardImage === 'function') {
       try {
         const raw = await window.api?.modelAuthSharingSaveGiftCardImage?.({
@@ -1519,7 +1530,7 @@ export function FatiaoSharingModal({
       locale,
       hideAmount: options?.hideAmount === true,
     })
-    if (typeof window.api?.modelAuthSharingCopyGiftCardImage === 'function') {
+    if (!isWebUiRuntime() && typeof window.api?.modelAuthSharingCopyGiftCardImage === 'function') {
       try {
         const raw = await window.api?.modelAuthSharingCopyGiftCardImage?.({ pngBase64: dataUrl })
         const outer = asRecord(raw)
