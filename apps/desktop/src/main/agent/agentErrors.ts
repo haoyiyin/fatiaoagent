@@ -10,6 +10,7 @@ export type AgentErrorCode =
   | 'E_MODEL_BALANCE'
   | 'E_MODEL_DAILY_LIMIT'
   | 'E_MODEL_UNAVAILABLE'
+  | 'E_MODEL_ENDPOINT'
   | 'E_MODEL_NETWORK'
   | 'E_MODEL_ERROR'
   | 'E_CONTEXT_OVERFLOW'
@@ -37,6 +38,7 @@ const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
   // 用尽（充值无用），也不是限流，更不是超时。以前这类 503 落到 E_MODEL_ERROR
   // （「模型响应超时或调用失败」），把人引向网络/密钥方向。
   E_MODEL_UNAVAILABLE: '当前模型暂无可用供给。请切换到其他模型，或稍后重试。',
+  E_MODEL_ENDPOINT: '模型服务地址不正确。请检查服务地址，或联系管理员。',
   E_MODEL_NETWORK: '无法连接模型服务。请检查网络后重试。',
   E_MODEL_ERROR: '模型响应超时或调用失败。请稍后重试；若持续失败，可在「设置 → 模型」更换模型。',
   // Sandboxed worker died before it produced a single frame for this run (see
@@ -276,6 +278,9 @@ export function classifyAgentError(
     )
   ) {
     return { code: 'E_MODEL_UNAVAILABLE', message: FRIENDLY_ZH.E_MODEL_UNAVAILABLE }
+  }
+  if (/(?<![A-Za-z0-9_])E_(?:OAUTH_HOST_FORBIDDEN|API_HOST_REQUIRED)(?![A-Za-z0-9_])/.test(msg)) {
+    return { code: 'E_MODEL_ENDPOINT', message: FRIENDLY_ZH.E_MODEL_ENDPOINT }
   }
   if (
     /\b401\b|\b403\b|Unauthorized|invalid.?api.?key|Incorrect API key|authentication|鉴权失败/i.test(

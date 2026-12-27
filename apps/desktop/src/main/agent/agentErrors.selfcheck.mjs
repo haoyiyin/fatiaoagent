@@ -501,6 +501,91 @@ const errRetrySrc = readFileSync(join(here, '..', '..', 'renderer', 'src', 'chat
 const retryBlock = errRetrySrc.slice(errRetrySrc.indexOf('export const RETRYABLE_CODES'), errRetrySrc.indexOf('const RETRYABLE'))
 check(!retryBlock.includes("'E_MODEL_DAILY_LIMIT'"), 'E_MODEL_DAILY_LIMIT is NOT in RETRYABLE_CODES')
 
+// ── Explicit OAuth/API host errors → E_MODEL_ENDPOINT (not bad key) ──
+// A 403 carrying a bounded, explicit E_OAUTH_HOST_FORBIDDEN / E_API_HOST_REQUIRED
+// code means the configured service address is wrong, never that the key is bad.
+const ENDPOINT_ZH = '模型服务地址不正确。请检查服务地址，或联系管理员。'
+const endpointCopy = (src.match(/E_MODEL_ENDPOINT:\s*\n?\s*'([^']*)'/) || [])[1] ?? ''
+check(/\|\s*'E_MODEL_ENDPOINT'/.test(src), 'AgentErrorCode union declares E_MODEL_ENDPOINT')
+check(endpointCopy === ENDPOINT_ZH, 'FRIENDLY_ZH.E_MODEL_ENDPOINT copy matches the spec')
+check(fnBody.includes("code: 'E_MODEL_ENDPOINT'"), 'classifyAgentError returns E_MODEL_ENDPOINT')
+check(
+  fnBody.indexOf("code: 'E_MODEL_ENDPOINT'") > fnBody.indexOf("code: 'E_MODEL_UNAVAILABLE'") &&
+    fnBody.indexOf("code: 'E_MODEL_ENDPOINT'") < fnBody.indexOf("code: 'E_MODEL_AUTH'"),
+  'endpoint rule sits AFTER balance/rate/unavailable and BEFORE generic auth',
+)
+{
+  const oauthHostMsg =
+    '403 E_OAUTH_HOST_FORBIDDEN: Desktop OAuth requests must use https://fatiaoai.com/oauth/v1'
+  const wrappedOauth =
+    '403 {"error":{"code":"E_OAUTH_HOST_FORBIDDEN","message":"Desktop OAuth requests must use https://fatiaoai.com/oauth/v1"}}'
+  const wrappedApiHost =
+    '403 {"error":{"code":"E_API_HOST_REQUIRED","message":"API host is required"}}'
+  const samples = [
+    [oauthHostMsg, 'real QA 403 E_OAUTH_HOST_FORBIDDEN'],
+    [wrappedOauth, 'wrapped JSON 403 E_OAUTH_HOST_FORBIDDEN'],
+    ['E_OAUTH_HOST_FORBIDDEN', 'bare E_OAUTH_HOST_FORBIDDEN'],
+    [wrappedApiHost, 'wrapped JSON 403 E_API_HOST_REQUIRED'],
+    ['E_API_HOST_REQUIRED', 'bare E_API_HOST_REQUIRED'],
+    ['401 {"error":{"code":"E_OAUTH_HOST_FORBIDDEN"}}', 'wrapped 401 E_OAUTH_HOST_FORBIDDEN'],
+  ]
+  for (const [sample, label] of samples) {
+    const verdict = classifyAgentError(sample)
+    check(verdict.code === 'E_MODEL_ENDPOINT', `${label} → E_MODEL_ENDPOINT (got ${verdict.code})`)
+    check(verdict.message === ENDPOINT_ZH, `${label} surfaces exact FRIENDLY_ZH copy`)
+    check(verdict.code !== 'E_MODEL_AUTH', `${label} is never E_MODEL_AUTH`)
+    check(
+      !verdict.message.includes('E_OAUTH_HOST_FORBIDDEN') &&
+        !verdict.message.includes('E_API_HOST_REQUIRED') &&
+        !verdict.message.includes('fatiaoai.com') &&
+        !verdict.message.includes(oauthHostMsg),
+      `${label} never echoes raw error text`,
+    )
+  }
+  // 402/429/unavailable controls keep their own codes (and win by ordering).
+  check(
+    classifyAgentError('402: {"error":{"message":"Insufficient Balance"}}').code === 'E_MODEL_BALANCE',
+    '402 balance control stays E_MODEL_BALANCE',
+  )
+  check(
+    classifyAgentError(
+      '402 {"error":{"code":"E_OAUTH_HOST_FORBIDDEN","message":"Insufficient Balance"}}',
+    ).code === 'E_MODEL_BALANCE',
+    '402 + endpoint code stays E_MODEL_BALANCE (endpoint rule is after balance)',
+  )
+  check(
+    classifyAgentError('429 too many requests').code === 'E_MODEL_RATE',
+    '429 rate control stays E_MODEL_RATE',
+  )
+  check(
+    classifyAgentError(
+      '429 {"error":{"code":"E_OAUTH_HOST_FORBIDDEN","message":"too many requests"}}',
+    ).code === 'E_MODEL_RATE',
+    '429 + endpoint code stays E_MODEL_RATE (endpoint rule is after rate)',
+  )
+  check(
+    classifyAgentError('503 {"error":{"code":"E_API_HOST_REQUIRED","message":"no eligible provider capacity"}}').code ===
+      'E_MODEL_UNAVAILABLE',
+    '503 + endpoint code stays E_MODEL_UNAVAILABLE (endpoint rule is after unavailable)',
+  )
+  // Unrelated / partial codes are NOT endpoint errors; 403/401 remain generic auth.
+  const authControls = [
+    ['403 Forbidden', 'plain 403 Forbidden'],
+    ['401 Unauthorized: invalid api key', 'plain 401 invalid api key'],
+    ['403 {"error":{"code":"E_OTHER_HOST_FORBIDDEN"}}', 'unrelated E_OTHER_HOST_FORBIDDEN'],
+    ['403 {"error":{"code":"E_OAUTH_HOST_FORBIDDEN_EXTRA"}}', 'suffix partial E_OAUTH_HOST_FORBIDDEN_EXTRA'],
+    ['403 {"error":{"code":"XE_OAUTH_HOST_FORBIDDEN"}}', 'prefix partial XE_OAUTH_HOST_FORBIDDEN'],
+    ['403 {"error":{"code":"E_OAUTH_HOST_FORBIDDE"}}', 'truncated partial E_OAUTH_HOST_FORBIDDE'],
+    ['403 {"error":{"code":"E_API_HOST_REQUIRED_EXTRA"}}', 'suffix partial E_API_HOST_REQUIRED_EXTRA'],
+    ['403 {"error":{"code":"XE_API_HOST_REQUIRED"}}', 'prefix partial XE_API_HOST_REQUIRED'],
+  ]
+  for (const [sample, label] of authControls) {
+    const verdict = classifyAgentError(sample)
+    check(verdict.code === 'E_MODEL_AUTH', `${label} → E_MODEL_AUTH, never E_MODEL_ENDPOINT (got ${verdict.code})`)
+    check(verdict.message !== ENDPOINT_ZH, `${label} never surfaces endpoint copy`)
+  }
+}
+
 console.log(
   failures === 0
     ? '\nPASS: agentErrors wrapped rate-limit/402 classify before auth; true auth unchanged.'
