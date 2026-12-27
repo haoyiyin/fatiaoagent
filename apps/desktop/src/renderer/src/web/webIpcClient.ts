@@ -743,25 +743,17 @@ function unauthorizedError(): Error {
   return err
 }
 
-async function callWebRpc(channel: string, args: unknown[]): Promise<unknown> {
-  const body = encodeWebRpcValue({ channel, args })
-  const res = await fetch('/api/rpc', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  if (res.status === 401) {
-    markUnauthorized()
-    throw unauthorizedError()
-  }
-  if (!res.ok) throw new Error(`Web RPC HTTP ${res.status}`)
-  let payload: WebRpcPayload
+export function createRpcId(): string {
   try {
-    payload = (await res.json()) as WebRpcPayload
+    const uuid = globalThis.crypto?.randomUUID?.()
+    if (typeof uuid === 'string' && uuid.length > 0) return uuid
   } catch {
-    throw new Error('Invalid web RPC response')
+    /* fall back below when crypto.randomUUID is unavailable */
   }
+  return `rpc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+}
+
+function finalizeWebRpcPayload(payload: WebRpcPayload): unknown {
   if (!payload || typeof payload !== 'object' || payload.ok !== true) {
     const message =
       payload && typeof payload.error === 'string'
@@ -780,6 +772,190 @@ async function callWebRpc(channel: string, args: unknown[]): Promise<unknown> {
     }
   }
   return decodeWebRpcValue(payload.result)
+}
+
+interface WebRpcPollConfig {
+  initialDelayMs: number
+  maxDelayMs: number
+  maxWaitMs: number
+}
+
+const DEFAULT_WEB_RPC_POLL_CONFIG: WebRpcPollConfig = {
+  initialDelayMs: 500,
+  maxDelayMs: 2000,
+  maxWaitMs: 15 * 60_000,
+}
+
+let webRpcPollConfig: WebRpcPollConfig = { ...DEFAULT_WEB_RPC_POLL_CONFIG }
+
+export function setWebRpcPollConfigForTest(
+  opts?: {
+    initialDelayMs?: number
+    maxDelayMs?: number
+    maxWaitMs?: number
+  } | null,
+): void {
+  if (!opts) {
+    webRpcPollConfig = { ...DEFAULT_WEB_RPC_POLL_CONFIG }
+    return
+  }
+  webRpcPollConfig = {
+    initialDelayMs:
+      typeof opts.initialDelayMs === 'number' && opts.initialDelayMs >= 0
+        ? opts.initialDelayMs
+        : DEFAULT_WEB_RPC_POLL_CONFIG.initialDelayMs,
+    maxDelayMs:
+      typeof opts.maxDelayMs === 'number' && opts.maxDelayMs >= 0
+        ? opts.maxDelayMs
+        : DEFAULT_WEB_RPC_POLL_CONFIG.maxDelayMs,
+    maxWaitMs:
+      typeof opts.maxWaitMs === 'number' && opts.maxWaitMs >= 0
+        ? opts.maxWaitMs
+        : DEFAULT_WEB_RPC_POLL_CONFIG.maxWaitMs,
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolveSleep) => setTimeout(resolveSleep, ms))
+}
+
+function nextPollDelay(delayMs: number, maxDelayMs: number): number {
+  return Math.min(maxDelayMs, Math.max(delayMs + 1, Math.round(delayMs * 1.5)))
+}
+
+function isTransientProxyStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504
+}
+
+const MAX_CONSECUTIVE_POLL_TRANSIENT_ERRORS = 5
+
+async function recoverWebRpcResult(
+  rpcId: string,
+  originalError: unknown,
+): Promise<unknown> {
+  const config = webRpcPollConfig
+  const maxDelayMs = Math.max(0, config.maxDelayMs)
+  const deadline = Date.now() + Math.max(0, config.maxWaitMs)
+  let delayMs = Math.max(0, config.initialDelayMs)
+  let transientFailures = 0
+
+  const countTransientFailure = (): void => {
+    transientFailures += 1
+    if (transientFailures > MAX_CONSECUTIVE_POLL_TRANSIENT_ERRORS) {
+      throw originalError
+    }
+    delayMs = nextPollDelay(delayMs, maxDelayMs)
+  }
+
+  while (true) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) throw originalError
+    await sleep(Math.min(delayMs, remaining))
+    if (Date.now() >= deadline) throw originalError
+
+    let res: Response
+    try {
+      res = await fetch(`/api/rpc/result/${encodeURIComponent(rpcId)}`, {
+        method: 'GET',
+        credentials: 'same-origin',
+      })
+    } catch {
+      countTransientFailure()
+      continue
+    }
+
+    if (res.status === 401) {
+      markUnauthorized()
+      throw unauthorizedError()
+    }
+    if (res.status === 404) throw originalError
+    if (isTransientProxyStatus(res.status)) {
+      countTransientFailure()
+      continue
+    }
+    if (!res.ok) throw new Error(`Web RPC HTTP ${res.status}`)
+
+    let data: {
+      ok?: unknown
+      status?: unknown
+      payload?: unknown
+      error?: unknown
+    }
+    try {
+      data = (await res.json()) as {
+        ok?: unknown
+        status?: unknown
+        payload?: unknown
+        error?: unknown
+      }
+    } catch {
+      countTransientFailure()
+      continue
+    }
+
+    if (!data || typeof data !== 'object' || data.ok !== true) {
+      const message =
+        data && typeof data.error === 'string'
+          ? data.error
+          : 'Web RPC failed'
+      throw new Error(message)
+    }
+    if (data.status === 'done') {
+      return finalizeWebRpcPayload(data.payload as WebRpcPayload)
+    }
+    if (data.status === 'pending') {
+      transientFailures = 0
+      delayMs = nextPollDelay(delayMs, maxDelayMs)
+      continue
+    }
+    throw new Error('Invalid web RPC result response')
+  }
+}
+
+async function callWebRpc(channel: string, args: unknown[]): Promise<unknown> {
+  const rpcId = createRpcId()
+  const body = encodeWebRpcValue({ channel, args, rpcId })
+  let res: Response
+  try {
+    res = await fetch('/api/rpc', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  } catch (err) {
+    return recoverWebRpcResult(rpcId, err)
+  }
+  if (res.status === 401) {
+    markUnauthorized()
+    throw unauthorizedError()
+  }
+  if (isTransientProxyStatus(res.status)) {
+    return recoverWebRpcResult(
+      rpcId,
+      new Error(`Web RPC HTTP ${res.status}`),
+    )
+  }
+  if (!res.ok) throw new Error(`Web RPC HTTP ${res.status}`)
+  let rawText: string
+  try {
+    rawText = await res.text()
+  } catch (err) {
+    return recoverWebRpcResult(rpcId, err)
+  }
+  if (rawText.trim().length === 0) {
+    return recoverWebRpcResult(
+      rpcId,
+      new Error('Web RPC stream closed before completion'),
+    )
+  }
+  let payload: WebRpcPayload
+  try {
+    payload = JSON.parse(rawText) as WebRpcPayload
+  } catch {
+    throw new Error('Invalid web RPC response')
+  }
+  return finalizeWebRpcPayload(payload)
 }
 
 async function invokeClipboardRead(args: unknown[]): Promise<unknown> {

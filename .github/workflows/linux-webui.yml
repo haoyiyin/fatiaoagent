@@ -15,6 +15,7 @@ on:
     paths:
       - 'apps/desktop/src/main/web/**'
       - 'apps/desktop/src/renderer/src/web/**'
+      - 'apps/desktop/src/main/workshop/steamClient.ts'
       - 'deploy/linux/**'
       - '.github/workflows/linux-webui.yml'
 
@@ -199,7 +200,6 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build Docker image (load for smoke test)
-        if: steps.publish.outputs.push != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -210,13 +210,18 @@ jobs:
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
           cache-to: type=gha,scope=docker-${{ matrix.arch }},mode=max
 
-      - name: Smoke test container (/api/health + Chromium)
-        if: steps.publish.outputs.push != 'true'
+      - name: Smoke test docker-compose deployment (/api/health + auth + RPC + Chromium)
+        env:
+          FATIAO_IMAGE: fatiao-agent-linux:ci-${{ matrix.arch }}
+          FATIAO_WEB_BIND: 127.0.0.1
+          FATIAO_WEB_PORT: '18790'
+          FATIAO_WEB_TOKEN: ci-compose-smoke-token-1234567890
         run: |
           set -euo pipefail
-          docker run -d --name fatiao-smoke --init --shm-size=512m \
-            -p 127.0.0.1:18790:18790 "fatiao-agent-linux:ci-${{ matrix.arch }}"
-          trap 'docker rm -f fatiao-smoke >/dev/null 2>&1 || true' EXIT
+          compose=(docker compose -f deploy/linux/docker-compose.yml)
+          cleanup() { rm -f "${cookie_jar:-}" "${login_headers:-}"; "${compose[@]}" down -v >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          "${compose[@]}" up -d --no-build
           health=""
           for _ in $(seq 1 45); do
             if health="$(curl -fsS http://127.0.0.1:18790/api/health 2>/dev/null)"; then
@@ -225,11 +230,11 @@ jobs:
             sleep 1
           done
           if [ -z "$health" ]; then
-            echo "Container did not become healthy in 45s" >&2
-            docker logs fatiao-smoke >&2 || true
+            echo "Compose stack did not become healthy in 45s" >&2
+            "${compose[@]}" logs >&2 || true
             exit 1
           fi
-          docker exec -e HEALTH_JSON="$health" fatiao-smoke node -e '
+          "${compose[@]}" exec -T -e HEALTH_JSON="$health" fatiao-agent node -e '
             const h = JSON.parse(process.env.HEALTH_JSON)
             if (h.ok !== true) throw new Error("health.ok !== true")
             if (h.runtime !== "web") throw new Error("health.runtime !== web")
@@ -237,8 +242,64 @@ jobs:
             if (h.chromium?.running !== false) throw new Error("chromium.running !== false")
             console.log("health OK:", JSON.stringify(h))
           '
-          docker exec fatiao-smoke uname -m
-          docker exec fatiao-smoke /usr/bin/chromium --version
+          unauth_status="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -X POST http://127.0.0.1:18790/api/rpc \
+            -H 'content-type: application/json' \
+            --data '{"channel":"settings:get","args":[]}')"
+          if [ "$unauth_status" != "401" ]; then
+            echo "Unauthenticated /api/rpc returned $unauth_status (expected 401)" >&2
+            exit 1
+          fi
+          cookie_jar="$(mktemp)"
+          login_headers="$(mktemp)"
+          login_status="$(curl -sS -o /dev/null -D "$login_headers" -c "$cookie_jar" -w '%{http_code}' \
+            -X POST http://127.0.0.1:18790/api/auth/login \
+            -H 'content-type: application/json' \
+            --data "{\"token\":\"${FATIAO_WEB_TOKEN}\"}")"
+          if [ "$login_status" != "200" ]; then
+            echo "POST /api/auth/login returned $login_status (expected 200)" >&2
+            cat "$login_headers" >&2 || true
+            exit 1
+          fi
+          if ! grep -qi '^set-cookie:.*fatiao_session=' "$login_headers"; then
+            echo "Login response did not set fatiao_session= cookie" >&2
+            cat "$login_headers" >&2 || true
+            exit 1
+          fi
+          rpc() {
+            curl -fsS -b "$cookie_jar" \
+              -X POST http://127.0.0.1:18790/api/rpc \
+              -H 'content-type: application/json' \
+              --data "{\"channel\":\"$1\",\"args\":[]}"
+          }
+          channels_json="$(rpc channels:catalog)"
+          skills_json="$(rpc skills:list)"
+          "${compose[@]}" exec -T -e CHANNELS_JSON="$channels_json" -e SKILLS_JSON="$skills_json" fatiao-agent node -e '
+            const parse = (name, raw) => {
+              try { return JSON.parse(raw) } catch (err) { throw new Error(`${name} not JSON: ${err.message}`) }
+            }
+            const channels = parse("channels:catalog", process.env.CHANNELS_JSON)
+            const rows = channels?.result?.value ?? channels?.result
+            if (!Array.isArray(rows)) throw new Error("channels:catalog result is not an array")
+            const names = rows.map((r) => (typeof r === "string" ? r : r?.channel))
+            for (const wanted of ["qq", "telegram", "wechat"]) {
+              if (!names.includes(wanted)) throw new Error(`channels:catalog missing ${wanted}: ${JSON.stringify(names)}`)
+            }
+            const skills = parse("skills:list", process.env.SKILLS_JSON)
+            if (skills.ok !== true || skills.result?.ok !== true) {
+              throw new Error("skills:list did not return ok:true: " + process.env.SKILLS_JSON.slice(0, 300))
+            }
+            console.log("RPC OK: channels", names.join(","))
+          '
+          "${compose[@]}" exec -T fatiao-agent uname -m
+          "${compose[@]}" exec -T fatiao-agent /usr/bin/chromium --version
+          "${compose[@]}" exec -T fatiao-agent test -f /app/apps/desktop/resources/office/linux-x64/receipt.json
+          logs="$("${compose[@]}" logs 2>&1 || true)"
+          if printf '%s\n' "$logs" | grep -q 'steamclient.so'; then
+            echo "Compose logs contain steamclient.so dlopen noise" >&2
+            printf '%s\n' "$logs" | grep -n 'steamclient.so' >&2 || true
+            exit 1
+          fi
 
       - name: Build and push Docker image by digest
         id: build_push

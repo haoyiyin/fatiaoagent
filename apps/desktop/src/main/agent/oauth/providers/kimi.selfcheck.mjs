@@ -5,7 +5,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { createKimiOAuthAdapter, KIMI_OPENAI_COMPAT } from './kimi.ts'
+import { createKimiOAuthAdapter, KIMI_OPENAI_COMPAT, KIMI_THINKING_LEVEL_MAP, normalizeKimiChatRequestBody } from './kimi.ts'
 import { mergeOAuthProviderModels } from '../modelOverrides.ts'
 import { resolveThinkingRequest } from '../../thinkingLevel.ts'
 import { setOAuthCredentialStore } from '../storeRef.ts'
@@ -1052,5 +1052,114 @@ await test('kimi selfcheck: reasoning resolution combines with KIMI_OPENAI_COMPA
   }
 })
 
+
+// === Kimi thinkingLevelMap.off=null + chat body normalization ===
+await test('kimi selfcheck: thinkingLevelMap.off=null on fallback and discovered reasoning models, medium still resolves', async () => {
+  assert.strictEqual(KIMI_THINKING_LEVEL_MAP.off, null)
+  assert.ok(Object.isFrozen(KIMI_THINKING_LEVEL_MAP))
+  const adapter = createKimiOAuthAdapter({ dataRoot: '' })
+  const cred = { type: 'oauth', access: 'tok', region: 'global' }
+  const realFetch = globalThis.fetch
+  try {
+    globalThis.fetch = async () => new Response('internal error', { status: 500 })
+    const fallbackModels = await adapter.listModels({ dataRoot: '' }, cred)
+    assert.ok(fallbackModels.length >= 2)
+    for (const model of fallbackModels.filter((m) => m.reasoning === true)) {
+      assert.strictEqual(model.thinkingLevelMap?.off, null, `fallback ${model.id} must declare thinkingLevelMap.off=null`)
+      assert.deepStrictEqual(resolveThinkingRequest(model, 'medium'), { reasoning: 'medium' }, `fallback ${model.id} medium resolves`)
+    }
+
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      data: [
+        { id: 'k3.1-pro', name: 'K3.1 Pro', supports_reasoning: true },
+        { id: 'k3.2-flash', name: 'K3.2 Flash', reasoning: true },
+        { id: 'plain-chat', name: 'Plain', reasoning: false },
+      ],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    const discovered = await adapter.listModels({ dataRoot: '' }, cred)
+    for (const model of discovered.filter((m) => m.reasoning === true)) {
+      assert.strictEqual(model.thinkingLevelMap?.off, null, `discovered ${model.id} must declare thinkingLevelMap.off=null`)
+      assert.deepStrictEqual(resolveThinkingRequest(model, 'medium'), { reasoning: 'medium' }, `discovered ${model.id} medium resolves`)
+    }
+    const plain = discovered.find((m) => m.id === 'plain-chat')
+    assert.ok(plain)
+    assert.strictEqual(plain.thinkingLevelMap, undefined, 'non-reasoning model keeps no thinkingLevelMap')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+await test('kimi selfcheck: normalizeKimiChatRequestBody strips developer/store/reasoning_effort/max_completion_tokens/disabled thinking', () => {
+  const enc = new TextEncoder()
+  const dec = new TextDecoder()
+  const raw = enc.encode(JSON.stringify({
+    model: 'k3.2-flash',
+    messages: [
+      { role: 'developer', content: 'sys' },
+      { role: 'user', content: 'hi' },
+    ],
+    store: true,
+    reasoning_effort: 'high',
+    max_completion_tokens: 128,
+    thinking: { type: 'disabled' },
+    temperature: 0.3,
+  }))
+  const normalized = JSON.parse(dec.decode(normalizeKimiChatRequestBody(raw)))
+  assert.strictEqual(normalized.messages[0].role, 'system')
+  assert.strictEqual(normalized.messages[1].role, 'user')
+  assert.strictEqual(normalized.max_tokens, 128)
+  assert.strictEqual('max_completion_tokens' in normalized, false)
+  assert.strictEqual('store' in normalized, false)
+  assert.strictEqual('reasoning_effort' in normalized, false)
+  assert.strictEqual('thinking' in normalized, false)
+  assert.strictEqual(normalized.temperature, 0.3)
+
+  const bothTokens = JSON.parse(dec.decode(normalizeKimiChatRequestBody(enc.encode(JSON.stringify({
+    max_tokens: 10,
+    max_completion_tokens: 20,
+    messages: [],
+  })))))
+  assert.strictEqual(bothTokens.max_tokens, 10)
+  assert.strictEqual('max_completion_tokens' in bothTokens, false)
+
+  const unchanged = enc.encode(JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }))
+  assert.strictEqual(normalizeKimiChatRequestBody(unchanged), unchanged, 'unchanged body returns original bytes')
+  const invalid = enc.encode('{not json')
+  assert.strictEqual(normalizeKimiChatRequestBody(invalid), invalid, 'invalid JSON returns original bytes')
+})
+
+await test('kimi selfcheck: forwardRequest normalizes chat/completions body before upstream fetch', async () => {
+  const realFetch = globalThis.fetch
+  let capturedBody = ''
+  globalThis.fetch = async (_url, init) => {
+    capturedBody = Buffer.from(init.body).toString('utf8')
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  try {
+    const adapter = createKimiOAuthAdapter({ dataRoot: '' })
+    const cred = { type: 'oauth', access: 'tok', region: 'global' }
+    const reqBody = new TextEncoder().encode(JSON.stringify({
+      model: 'k3.2-flash',
+      messages: [{ role: 'developer', content: 'sys' }, { role: 'user', content: 'hi' }],
+      store: true,
+      reasoning_effort: 'high',
+      max_completion_tokens: 64,
+      thinking: { type: 'disabled' },
+    }))
+    await adapter.forwardRequest(
+      { dataRoot: '', signal: new AbortController().signal, getCredential: async () => cred, forceRefresh: async () => cred, onResponse: async () => {} },
+      { method: 'POST', path: '/v1/chat/completions', search: '', headers: { 'content-type': 'application/json' }, body: reqBody },
+    )
+    const sent = JSON.parse(capturedBody)
+    assert.strictEqual(sent.messages[0].role, 'system')
+    assert.strictEqual(sent.max_tokens, 64)
+    assert.strictEqual('max_completion_tokens' in sent, false)
+    assert.strictEqual('store' in sent, false)
+    assert.strictEqual('reasoning_effort' in sent, false)
+    assert.strictEqual('thinking' in sent, false)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

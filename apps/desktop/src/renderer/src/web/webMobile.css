@@ -140,7 +140,7 @@ html[data-runtime="web"] .ft-web-host-overlay {
   position: fixed;
   inset-block-start: 0;
   inset-inline: 0;
-  z-index: 90;
+  z-index: 75;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -151,6 +151,7 @@ html[data-runtime="web"] .ft-web-host-overlay {
 html[data-runtime="web"] .ft-web-reconnect-bar {
   pointer-events: auto;
   align-self: center;
+  margin-top: calc(6px + env(safe-area-inset-top));
   padding: 6px 14px;
   font-size: 12px;
   color: var(--ft-warn);
@@ -160,10 +161,17 @@ html[data-runtime="web"] .ft-web-reconnect-bar {
 }
 
 html[data-runtime="web"] .ft-web-link-notices {
+  position: fixed;
+  inset-block-end: calc(12px + env(safe-area-inset-bottom));
+  inset-inline-end: 12px;
+  z-index: 75;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding-inline: 8px;
+  gap: 6px;
+  width: min(440px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  padding-inline: 0;
+  pointer-events: none;
 }
 
 html[data-runtime="web"] .ft-web-link-bar {
@@ -465,6 +473,14 @@ html[data-runtime="web"] .ft-mobile-topbar-actions {
     inset: 0;
     z-index: 80;
     background: var(--ft-scrim);
+    backdrop-filter: blur(2px);
+  }
+
+  html[data-runtime="web"] .ft-web-link-notices {
+    inset-inline: 8px;
+    width: auto;
+    max-width: calc(100vw - 16px);
+    inset-block-end: calc(8px + env(safe-area-inset-bottom));
   }
 
   html[data-runtime="web"] .ft-mobile-nav-drawer {

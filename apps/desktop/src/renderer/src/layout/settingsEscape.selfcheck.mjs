@@ -261,9 +261,11 @@ check('LeftSidebarProps declares onCloseSettings as optional', () => {
   assert.match(propsBlock, /onCloseSettings\?: \(\) => void/, 'onCloseSettings must be optional (?:) — a sidebar rendered without it must still compile and still open Settings')
   assert.equal(/^\s*onCloseSettings: \(\) => void$/m.test(propsBlock), false, 'onCloseSettings must not be required')
 })
-check('shell passes onCloseSettings={closeSettings} exactly once', () => {
+check('shell passes onCloseSettings={closeSettings} at every LeftSidebar site', () => {
+  const sidebarSites = shell.match(/<LeftSidebar\b/g) ?? []
   const passed = shell.match(/onCloseSettings=\{closeSettings\}/g) ?? []
-  assert.equal(passed.length, 1, `expected 1 onCloseSettings={closeSettings} site, found ${passed.length}`)
+  assert.ok(sidebarSites.length >= 1, `expected at least 1 <LeftSidebar site in AppShell, found ${sidebarSites.length}`)
+  assert.equal(passed.length, sidebarSites.length, `expected ${sidebarSites.length} onCloseSettings={closeSettings} site(s) matching <LeftSidebar count, found ${passed.length}`)
 })
 check('shell keeps the settings entry path through enterSettings', () =>
   assert.match(shell, /if \(v === 'settings'\) \{\s*enterSettings\('general'\)/))

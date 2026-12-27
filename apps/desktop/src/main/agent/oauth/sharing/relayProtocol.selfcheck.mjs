@@ -7,7 +7,7 @@
  * run: node --import tsx apps/desktop/src/main/agent/oauth/sharing/relayProtocol.selfcheck.mjs
  */
 import assert from 'node:assert/strict'
-import { executeRelayDispatch, RelayDispatchError, MAX_RELAY_RESPONSE_BYTES, translateToResponses, translateOpenAIToAnthropic, translateAnthropicToOpenAI, sanitizeRelayError } from './relayProtocol.ts'
+import { executeRelayDispatch, RelayDispatchError, MAX_RELAY_RESPONSE_BYTES, translateToResponses, translateOpenAIToAnthropic, translateAnthropicToOpenAI, sanitizeRelayError, applyOpenAICompatToBody } from './relayProtocol.ts'
 import { cacheThinkingSignature, lookupThinkingSignature, clearThinkingSignatureCache } from './relayProtocol.ts'
 
 let n = 0
@@ -21,12 +21,13 @@ function sseRes(frames, status = 200) {
 }
 function jsonRes(obj, status = 200) { return new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } }) }
 
-async function run({ vendor, nativeApi, stream, body, responder, catalogModelId = 'cat-model', upstreamModelId = 'up-1' }) {
+async function run({ vendor, nativeApi, stream, body, responder, catalogModelId = 'cat-model', upstreamModelId = 'up-1', upstreamCompat }) {
   const chunks = []
   let seenPath = '', seenBody = null
   const result = await executeRelayDispatch({
     vendor, nativeApi, catalogModelId, upstreamModelId,
     requestBody: body, signal: new AbortController().signal,
+    upstreamCompat,
     getCredential: async () => ({ access: 'tok' }),
     callAdapter: async ({ path, body: b }) => { seenPath = path; seenBody = JSON.parse(new TextDecoder().decode(b)); return responder(path, seenBody) },
     onChunk: (f) => chunks.push(f),
@@ -1147,4 +1148,97 @@ for (const bodyText of ['insufficient_balance', 'account_suspended', 'subscripti
   ok(err.message.includes('ECONNRESET'), 'RelayDispatchError message preserves cause code')
 }
 
+
+// ── OpenAI-compat normalization for relay upstream adapters (Kimi/FatiaoAI) ──
+const kimiRelayCompat = {
+  supportsDeveloperRole: false,
+  supportsStore: false,
+  supportsReasoningEffort: false,
+  maxTokensField: 'max_tokens',
+  thinkingFormat: 'deepseek',
+}
+{
+  const original = {
+    messages: [
+      { role: 'developer', content: 'sys' },
+      { role: 'user', content: 'hi' },
+      null,
+      'raw',
+    ],
+    store: true,
+    reasoning_effort: 'high',
+    max_completion_tokens: 321,
+    thinking: { type: 'disabled' },
+    temperature: 0.2,
+  }
+  const out = applyOpenAICompatToBody(original, kimiRelayCompat)
+  eq(out.messages[0].role, 'system', 'developer role normalized to system')
+  deep(out.messages[0], { role: 'system', content: 'sys' })
+  eq(out.messages[1].role, 'user', 'non-developer message preserved')
+  eq(out.messages[2], null, 'null message entry preserved')
+  eq(out.messages[3], 'raw', 'primitive message entry preserved')
+  ok(!('store' in out), 'store stripped when unsupported')
+  ok(!('reasoning_effort' in out), 'reasoning_effort stripped when unsupported')
+  eq(out.max_tokens, 321, 'max_completion_tokens mapped to max_tokens')
+  ok(!('max_completion_tokens' in out), 'max_completion_tokens removed after mapping')
+  deep(out.thinking, { type: 'enabled' }, 'positive effort maps to deepseek thinking enabled')
+  eq(out.temperature, 0.2, 'unrelated fields preserved')
+  eq(original.messages[0].role, 'developer', 'input body is not mutated')
+  eq(original.store, true, 'input body store is not mutated')
+
+  const sameRef = applyOpenAICompatToBody(original)
+  ok(sameRef === original, 'omitted compat returns original body untouched')
+  const disabledOnly = applyOpenAICompatToBody({ messages: [], thinking: { type: 'disabled' } }, kimiRelayCompat)
+  ok(!('thinking' in disabledOnly), 'disabled thinking is never emitted')
+  const nonPositive = applyOpenAICompatToBody({ messages: [], reasoning_effort: 'none' }, kimiRelayCompat)
+  ok(!('thinking' in nonPositive), 'non-positive effort does not enable thinking')
+  ok(!('reasoning_effort' in nonPositive), 'non-positive effort is stripped')
+  const keepMaxTokens = applyOpenAICompatToBody({ messages: [], max_tokens: 10, max_completion_tokens: 20 }, kimiRelayCompat)
+  eq(keepMaxTokens.max_tokens, 10, 'existing max_tokens wins')
+  ok(!('max_completion_tokens' in keepMaxTokens), 'max_completion_tokens still removed')
+}
+const kimiRelayBody = {
+  model: 'cat-model',
+  messages: [
+    { role: 'developer', content: 'sys' },
+    { role: 'user', content: 'hi' },
+  ],
+  store: true,
+  reasoning_effort: 'high',
+  max_completion_tokens: 256,
+  stream: false,
+}
+{
+  const compatRun = await run({
+    vendor: 'openai', nativeApi: 'openai-completions', stream: false,
+    body: kimiRelayBody, upstreamCompat: kimiRelayCompat,
+    responder: () => jsonRes({ choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }),
+  })
+  eq(compatRun.seenBody.messages[0].role, 'system', 'executeRelayDispatch rewrites developer role')
+  eq(compatRun.seenBody.max_tokens, 256, 'executeRelayDispatch maps max_completion_tokens')
+  ok(!('max_completion_tokens' in compatRun.seenBody), 'executeRelayDispatch drops max_completion_tokens')
+  ok(!('store' in compatRun.seenBody), 'executeRelayDispatch drops store')
+  ok(!('reasoning_effort' in compatRun.seenBody), 'executeRelayDispatch drops reasoning_effort')
+  deep(compatRun.seenBody.thinking, { type: 'enabled' }, 'executeRelayDispatch maps effort to thinking enabled')
+
+  const plainRun = await run({
+    vendor: 'openai', nativeApi: 'openai-completions', stream: false,
+    body: kimiRelayBody,
+    responder: () => jsonRes({ choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }),
+  })
+  eq(plainRun.seenBody.messages[0].role, 'developer', 'omitted upstreamCompat leaves developer role untouched')
+  eq(plainRun.seenBody.store, true, 'omitted upstreamCompat leaves store untouched')
+  eq(plainRun.seenBody.reasoning_effort, 'high', 'omitted upstreamCompat leaves reasoning_effort untouched')
+  eq(plainRun.seenBody.max_completion_tokens, 256, 'omitted upstreamCompat leaves max_completion_tokens untouched')
+  ok(!('max_tokens' in plainRun.seenBody), 'omitted upstreamCompat does not add max_tokens')
+  ok(plainRun.seenBody.thinking === undefined, 'omitted upstreamCompat does not add thinking')
+
+  const anthCompatRun = await run({
+    vendor: 'anthropic', nativeApi: 'openai-completions', stream: false,
+    body: { ...anthReq, output_config: { effort: 'high' } }, upstreamCompat: kimiRelayCompat,
+    responder: () => jsonRes({ choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }),
+  })
+  ok(!('reasoning_effort' in anthCompatRun.seenBody), 'anthropic->openai-completions compat drops reasoning_effort')
+  deep(anthCompatRun.seenBody.thinking, { type: 'enabled' }, 'anthropic->openai-completions compat maps effort to thinking enabled')
+}
 console.log(`relayProtocol.selfcheck: ${n} assertions passed`)

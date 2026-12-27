@@ -478,6 +478,31 @@ easier.
   waiting a full poll interval (`agent/oauth/runtimePolicy.selfcheck.mjs`); and `heatmapMonthMarks()`
   (`renderer/src/chat/heatmapModel.ts`) must exclude future days (`day.ts > todayMs`) and suppress
   the week-0 fallback when week 1 already carries a month start (`chat/heatmapModel.selfcheck.mjs`).
+- **Linux WebUI pure-Node transport, overlays, clipboard, and Steam guard stay proxy-safe and headless-safe.**
+  `src/main/web/httpServer.ts` disables `server.requestTimeout = 0`, streams RFC-8259 leading-whitespace
+  keepalives (`X-Accel-Buffering: no`) on slow `/api/rpc` calls, and exposes an authenticated
+  `GET /api/rpc/result/:id` job cache so `src/renderer/src/web/webIpcClient.ts` recovers from
+  reverse-proxy `502`/`504` or mid-keepalive stream drops without re-running side-effectful IPC
+  (`web/httpServer.selfcheck.mjs`, `web/webRpcResilience.selfcheck.mjs`). `.ft-web-host-overlay`
+  keeps its `z-index` strictly below `.ft-mobile-drawer-backdrop`/`.ft-mobile-nav-drawer` with
+  bottom-docked `.ft-web-link-notices` (`web/webUi.selfcheck.mjs`), client-rendered canvas
+  copy/download flows (`layout/FatiaoSharingModal.tsx`) bypass the no-op server
+  `clipboard.writeImage()` shim in WebUI mode (`layout/fatiaoSharingModal.selfcheck.mjs`),
+  `webServerEntry.ts` sets `FATIAO_RUNTIME=web` so `workshop/steamClient.ts` never `dlopen`s
+  `steamclient.so`, and `deploy/linux/install.sh --source-dir` exports
+  `ELECTRON_SKIP_BINARY_DOWNLOAD=1` and stages `linux-x64` office wasm
+  (`deploy/linux/deploy.selfcheck.mjs`).
+- **OpenAI-completions relays and Kimi OAuth normalize incompatible fields and omit disabled thinking.**
+  `agent/oauth/sharing/relayProtocol.ts#applyOpenAICompatToBody` (wired via
+  `SharingManagerDeps.getAdapterCompat` in `agent/oauth/index.ts`) and
+  `agent/oauth/providers/kimi.ts#normalizeKimiChatRequestBody` rewrite `role: 'developer'` →
+  `'system'`, map `max_completion_tokens` → `max_tokens`, and strip `store`, `reasoning_effort`, and
+  `thinking: { type: 'disabled' }` for non-standard `openai-completions` adapters; `kimi.ts` sets
+  `thinkingLevelMap: { off: null }` so `completeSimple` (e.g. `followUps.ts`) does not emit
+  `thinking: { type: 'disabled' }`, and `providers/fatiaoai.ts` pins
+  `FATIAOAI_OPENAI_COMPAT = { supportsDeveloperRole: false }` across its multi-upstream gateway
+  (`sharing/relayProtocol.selfcheck.mjs`, `providers/kimi.selfcheck.mjs`,
+  `providers/fatiaoai.selfcheck.mjs`).
 
 ### Anti-patterns
 
@@ -529,6 +554,9 @@ function sanitizeRelayError(err: unknown) { return sanitizeOAuthError(err instan
 // CORRECT: walk err.cause (depth 3, WeakSet cycle guard), keep code + message details, and redact credentials across the whole formatted string
 sanitizeRelayError(new TypeError('fetch failed', { cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) }))
 // → "fetch failed (ECONNRESET: socket hang up)"
+
+// WRONG: default requestTimeout / no job cache for long WebUI RPCs (reverse proxy 502/504 drops side-effectful IPC), a WebUI server clipboard shim relied on for canvas copy, or forwarding non-standard developer/max_completion_tokens/disabled-thinking fields to Kimi/OpenAI-compat relays
+// CORRECT: server.requestTimeout = 0 + keepalive streaming + authenticated /api/rpc/result/:id recovery, client-side canvas copy/download in WebUI, FATIAO_RUNTIME=web Steam guard, and applyOpenAICompatToBody/normalizeKimiChatRequestBody normalizing roles/tokens + omitting disabled thinking
 ```
 
 ## 9. Writing a selfcheck

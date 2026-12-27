@@ -337,6 +337,57 @@ try {
     eq(candidateLoop[1].trim(), 'SHA256SUMS-linux.txt SHA256SUMS SHA256SUMS.txt', 'install.sh must try checksum candidates in order')
   }
 
+  // Native --source-dir build must not download Electron and must stage the
+  // arch-independent Linux office wasm engine before linking the runtime.
+  check(
+    installText.includes('export ELECTRON_SKIP_BINARY_DOWNLOAD=1'),
+    'install.sh --source-dir build must export ELECTRON_SKIP_BINARY_DOWNLOAD=1'
+  )
+  check(
+    /export NODE_OPTIONS=.*max-old-space-size=4096/.test(installText),
+    'install.sh --source-dir build must set NODE_OPTIONS with a 4096 MB heap'
+  )
+  check(
+    installText.includes('stage-office-engine.mjs --platform linux-x64'),
+    'install.sh --source-dir must stage the Linux office wasm engine'
+  )
+  check(
+    installText.includes('apps/desktop/resources/office/linux-x64/receipt.json'),
+    'install.sh must stage office engine when linux-x64 receipt.json is missing'
+  )
+  check(
+    installText.includes('echo "  Bind:  ${BIND}:${PORT} (put an HTTPS reverse proxy in front for remote access)"'),
+    'install.sh access summary must warn about HTTPS reverse proxy for wildcard binds'
+  )
+
+  // Docker CI must exercise the shipped multi-arch docker-compose deployment on
+  // both amd64 and arm64 before publishing, including auth-gated RPC + office.
+  check(
+    workflow.includes('docker compose -f deploy/linux/docker-compose.yml'),
+    'workflow must run the real deploy/linux/docker-compose.yml deployment'
+  )
+  check(
+    workflow.includes('up -d --no-build'),
+    'workflow compose smoke test must start the loaded CI image with --no-build'
+  )
+  check(workflow.includes('/api/auth/login'), 'workflow compose smoke test must verify /api/auth/login')
+  check(workflow.includes('fatiao_session='), 'workflow compose smoke test must verify the session cookie')
+  check(workflow.includes('/api/rpc'), 'workflow compose smoke test must verify /api/rpc')
+  check(workflow.includes('channels:catalog'), 'workflow compose smoke test must verify channels:catalog')
+  check(workflow.includes('skills:list'), 'workflow compose smoke test must verify skills:list')
+  check(workflow.includes('receipt.json'), 'workflow compose smoke test must verify the staged Linux office receipt')
+  check(workflow.includes('steamclient.so'), 'workflow compose smoke test must reject steamclient.so dlopen noise')
+  check(
+    workflow.includes('"${compose[@]}" exec -T -e HEALTH_JSON="$health" fatiao-agent node -e') &&
+      workflow.includes('"${compose[@]}" exec -T -e CHANNELS_JSON="$channels_json" -e SKILLS_JSON="$skills_json" fatiao-agent node -e') &&
+      !workflow.includes('HEALTH_JSON="$health" node -e'),
+    'workflow compose smoke test must run exec -T ... fatiao-agent node -e, not bare host node -e'
+  )
+  check(
+    !workflow.includes("if: steps.publish.outputs.push != 'true'"),
+    'workflow load build + compose smoke test must run unconditionally before publish'
+  )
+
   // -------------------------------------------------------------------------
   // 7. README bilingual + operator coverage
   // -------------------------------------------------------------------------

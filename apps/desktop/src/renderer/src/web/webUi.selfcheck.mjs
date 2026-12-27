@@ -453,6 +453,34 @@ await check('(5f) stray oauth relay FAB removed and mobile drawer uses row rail 
   assert.equal(/\.ft-mobile-nav-drawer \.ft-bot-rail\s*\{[^}]*width:\s*52px/s.test(oldSnippet), false)
 })
 
+await check('(5g) host overlay z-index stays below mobile drawer/backdrop and notices dock to bottom', () => {
+  const ruleBody = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const re = new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`, 'm')
+    return re.exec(cssRaw)?.[1] ?? ''
+  }
+  const zIndexOf = (body) => {
+    const m = /z-index\s*:\s*(\d+)/.exec(body)
+    return m ? Number(m[1]) : NaN
+  }
+  const overlayBody = ruleBody('html[data-runtime="web"] .ft-web-host-overlay')
+  const drawerBody = ruleBody('html[data-runtime="web"] .ft-mobile-nav-drawer')
+  const backdropBody = ruleBody('html[data-runtime="web"] .ft-mobile-drawer-backdrop')
+  const overlayZ = zIndexOf(overlayBody)
+  const drawerZ = zIndexOf(drawerBody)
+  const backdropZ = zIndexOf(backdropBody)
+  assert.equal(Number.isFinite(overlayZ), true, 'host overlay z-index missing')
+  assert.equal(Number.isFinite(drawerZ), true, 'mobile drawer z-index missing')
+  assert.equal(Number.isFinite(backdropZ), true, 'mobile drawer backdrop z-index missing')
+  assert.ok(overlayZ < drawerZ, `overlay z-index ${overlayZ} must stay below drawer ${drawerZ}`)
+  assert.ok(overlayZ < backdropZ, `overlay z-index ${overlayZ} must stay below backdrop ${backdropZ}`)
+  const noticesBody = ruleBody('html[data-runtime="web"] .ft-web-link-notices')
+  assert.match(noticesBody, /inset-block-end\s*:\s*calc\(/, 'link notices must dock to bottom via inset-block-end')
+  // Negative controls: old top overlay z-index and missing bottom docking are rejected.
+  assert.equal(90 < drawerZ, false)
+  assert.equal(/inset-block-end\s*:/.test('.ft-web-link-notices { padding-inline: 8px; }'), false)
+})
+
 // ── 6. WebUI bootstrap + shell wiring ──────────────────────────────────────
 const desktopRoot = resolve(here, '..', '..', '..', '..')
 const rendererSrc = resolve(here, '..')

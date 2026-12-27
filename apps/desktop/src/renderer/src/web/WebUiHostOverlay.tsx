@@ -74,7 +74,16 @@ function WebUiHostOverlayInner(): JSX.Element {
   useEffect(() => {
     const offConnection = onWebConnectionChange(setConnection)
     const offLink = onWebLinkNotice((notice) => {
-      setNotices((prev) => [...prev.slice(-4), notice])
+      setNotices((prev) => {
+        let next = prev.filter((item) => item.url !== notice.url)
+        if (notice.kind === 'external' && hasLoopbackRedirectUri(notice.url)) {
+          next = next.filter(
+            (item) =>
+              !(item.kind === 'external' && hasLoopbackRedirectUri(item.url)),
+          )
+        }
+        return [...next, notice].slice(-3)
+      })
     })
     const offDialog = onWebDialogRequest((request) => {
       setDialogs((prev) => [...prev, request])
@@ -142,6 +151,12 @@ function WebUiHostOverlayInner(): JSX.Element {
     void relayOAuthCallback(url).then((res) => {
       setRelayBusy(false)
       if (res.ok) {
+        setNotices((prev) =>
+          prev.filter(
+            (item) =>
+              !(item.kind === 'external' && hasLoopbackRedirectUri(item.url)),
+          ),
+        )
         setRelayResult({
           ok: true,
           message: zh
