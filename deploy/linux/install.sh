@@ -609,23 +609,22 @@ install_native() {
       die "download failed: $url (use --source-dir for a local checkout, or check --release-tag)"
     fi
 
-    local sums_name=""
-    if curl -fsSL "${RELEASES_BASE}/SHA256SUMS.txt" -o "$download_dir/SHA256SUMS" 2>/dev/null; then
-      sums_name="SHA256SUMS.txt"
-    elif curl -fsSL "${RELEASES_BASE}/SHA256SUMS" -o "$download_dir/SHA256SUMS" 2>/dev/null; then
-      sums_name="SHA256SUMS"
-    fi
-    if [ -n "$sums_name" ]; then
-      if grep -E "[ *]${TARBALL_NAME}\$" "$download_dir/SHA256SUMS" > "$download_dir/expected.sum"; then
+    local verified=0
+    for candidate in SHA256SUMS-linux.txt SHA256SUMS SHA256SUMS.txt; do
+      if ! curl -fsSL "${RELEASES_BASE}/${candidate}" -o "$download_dir/${candidate}" 2>/dev/null; then
+        continue
+      fi
+      if grep -E "[ *]${TARBALL_NAME}\$" "$download_dir/${candidate}" > "$download_dir/expected.sum"; then
         if ! (cd "$download_dir" && sha256sum -c expected.sum); then
           rm -rf "$download_dir"
           die "SHA256 verification failed for $TARBALL_NAME"
         fi
-      else
-        echo "WARNING: $TARBALL_NAME not listed in $sums_name; skipping checksum verification" >&2
+        verified=1
+        break
       fi
-    else
-      echo "WARNING: SHA256SUMS.txt / SHA256SUMS not available at ${RELEASES_BASE}; skipping checksum verification" >&2
+    done
+    if [ "$verified" -ne 1 ]; then
+      echo "WARNING: ${TARBALL_NAME} not listed in SHA256SUMS-linux.txt, SHA256SUMS, or SHA256SUMS.txt at ${RELEASES_BASE}; skipping checksum verification" >&2
     fi
 
     if ! tar -xzf "$download_dir/$TARBALL_NAME" -C "$download_dir"; then

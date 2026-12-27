@@ -310,12 +310,32 @@ try {
   check(workflow.includes('fatiao-agent-linux-'), 'workflow must build fatiao-agent-linux-* tarball names')
   check(workflow.includes('SHA256SUMS'), 'workflow tarball job must generate SHA256SUMS')
   check(workflow.includes('actions/upload-artifact@v4'), 'workflow must upload tarball artifacts')
-  check(workflow.includes('docker/setup-qemu-action@v3'), 'workflow docker job must set up QEMU')
+  check(!workflow.includes('docker/setup-qemu-action@v3'), 'workflow docker job must not use QEMU emulation')
+  check(workflow.includes('platform: linux/amd64'), 'workflow docker matrix must include linux/amd64')
+  check(workflow.includes('platform: linux/arm64'), 'workflow docker matrix must include linux/arm64')
+  check(workflow.includes('runner: ubuntu-latest'), 'workflow docker amd64 must run on ubuntu-latest')
+  check(workflow.includes('runner: ubuntu-24.04-arm'), 'workflow docker arm64 must run natively on ubuntu-24.04-arm')
   check(workflow.includes('docker/setup-buildx-action@v3'), 'workflow docker job must set up Buildx')
-  check(workflow.includes('platforms: linux/amd64,linux/arm64'), 'workflow must build both linux/amd64 and linux/arm64 Docker images')
-  check(workflow.includes('ghcr.io/${{ github.repository_owner }}/fatiaoagent-linux'), 'workflow must tag GHCR image')
+  check(workflow.includes('fatiao-agent-linux:ci-'), 'workflow docker job must load native image for smoke test')
+  check(workflow.includes('/api/health'), 'workflow docker smoke test must check /api/health')
+  check(workflow.includes('/usr/bin/chromium --version'), 'workflow docker smoke test must check chromium')
+  check(workflow.includes('merge-docker-manifest:'), 'workflow must define merge-docker-manifest job')
+  check(workflow.includes('docker buildx imagetools create'), 'manifest job must create multi-arch manifest via imagetools')
+  check(workflow.includes('fatiaoagent-linux'), 'workflow must tag GHCR fatiaoagent-linux image')
+  check(workflow.includes('publish-tarballs:'), 'workflow must define publish-tarballs job')
+  check(workflow.includes('SHA256SUMS-linux.txt'), 'publish-tarballs must publish SHA256SUMS-linux.txt')
+  check(workflow.includes('gh release upload'), 'publish-tarballs must upload via gh release upload')
+  check(workflow.includes('fatiao-agent-linux-*.tar.gz'), 'publish-tarballs must collect fatiao-agent-linux-*.tar.gz')
   check(workflow.includes('needs: test-webui'), 'docker job must depend on test-webui')
   check(workflow.includes('deploy/linux/Dockerfile'), 'workflow docker job must use deploy/linux/Dockerfile')
+
+  // Checksum candidate order in install.sh
+  const installText = read('deploy/linux/install.sh')
+  const candidateLoop = installText.match(/for candidate in (SHA256SUMS[^;]+); do/)
+  check(Boolean(candidateLoop), 'install.sh must iterate checksum candidates')
+  if (candidateLoop) {
+    eq(candidateLoop[1].trim(), 'SHA256SUMS-linux.txt SHA256SUMS SHA256SUMS.txt', 'install.sh must try checksum candidates in order')
+  }
 
   // -------------------------------------------------------------------------
   // 7. README bilingual + operator coverage
