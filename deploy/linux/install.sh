@@ -125,6 +125,8 @@ dry_run_plan() {
   echo "[dry-run] url: $(web_url "/")"
   echo "[dry-run] health_url: $(web_url "/api/health")"
   if [ "$MODE" = "docker" ]; then
+    local quoted_install_dir
+    printf -v quoted_install_dir '%q' "$INSTALL_DIR"
     local image="${FATIAO_IMAGE:-ghcr.io/haoyiyin/fatiaoagent-linux:latest}"
     if [ -n "$SOURCE_DIR" ]; then
       image="${FATIAO_IMAGE:-fatiao-agent-linux:local}"
@@ -143,10 +145,10 @@ dry_run_plan() {
     fi
     echo "  write $INSTALL_DIR/.env (mode 0600)"
     if [ -n "$SOURCE_DIR" ]; then
-      echo "  (cd $INSTALL_DIR && ${COMPOSE_CMD[*]} -f docker-compose.yml up -d --build)"
+      echo "  (cd ${quoted_install_dir} && ${COMPOSE_CMD[*]} -f docker-compose.yml up -d --build)"
     else
-      echo "  (cd $INSTALL_DIR && ${COMPOSE_CMD[*]} -f docker-compose.yml pull)"
-      echo "  (cd $INSTALL_DIR && ${COMPOSE_CMD[*]} -f docker-compose.yml up -d)"
+      echo "  (cd ${quoted_install_dir} && ${COMPOSE_CMD[*]} -f docker-compose.yml pull)"
+      echo "  (cd ${quoted_install_dir} && ${COMPOSE_CMD[*]} -f docker-compose.yml up -d)"
     fi
     echo "  curl --noproxy '*' -fsS $(web_url "/api/health")  # poll up to 45s"
   else
@@ -220,8 +222,10 @@ print_access_summary() {
     echo "  Bind:  $(format_host "$BIND" bind):${PORT} (put an HTTPS reverse proxy in front for remote access)"
   fi
   if [ "$MODE" = "docker" ]; then
+    local quoted_install_dir
+    printf -v quoted_install_dir '%q' "$INSTALL_DIR"
     echo "  Compose file: $INSTALL_DIR/docker-compose.yml"
-    echo "  Logs:  (cd $INSTALL_DIR && ${COMPOSE_CMD[*]} -f docker-compose.yml logs -f)"
+    echo "  Logs:  (cd ${quoted_install_dir} && ${COMPOSE_CMD[*]} -f docker-compose.yml logs -f)"
   else
     echo "  Launcher: $INSTALL_DIR/bin/fatiao-agent-web"
     echo "  Logs:  $DATA_DIR/logs/webui.log"
@@ -246,7 +250,7 @@ write_docker_compose() {
     echo "    shm_size: 512m"
     echo "    restart: unless-stopped"
     echo "    ports:"
-    echo "      - \"\${FATIAO_WEB_BIND:-$(format_host "$BIND" bind)}:\${FATIAO_WEB_PORT:-$PORT}:18790\""
+    echo "      - \"\${FATIAO_WEB_BIND:-127.0.0.1}:\${FATIAO_WEB_PORT:-18790}:18790\""
     echo "    environment:"
     echo "      FATIAO_DATA_ROOT: /data"
     echo "      FATIAO_WEB_HOST: 0.0.0.0"
@@ -299,8 +303,10 @@ install_docker() {
   echo "Configured Fatiao Agent (Docker mode) in $INSTALL_DIR"
 
   if [ "$NO_START" -eq 1 ]; then
+    local quoted_install_dir
+    printf -v quoted_install_dir '%q' "$INSTALL_DIR"
     echo "Skipping start (--no-start)."
-    echo "Start manually with: (cd $INSTALL_DIR && ${COMPOSE_CMD[*]} -f docker-compose.yml up -d)"
+    echo "Start manually with: (cd ${quoted_install_dir} && ${COMPOSE_CMD[*]} -f docker-compose.yml up -d)"
     print_access_summary configured
     return 0
   fi
@@ -723,7 +729,7 @@ install_native() {
       fi
     else
       echo "Service mode: managed background process (no systemd detected)"
-      start_cmd="$launcher start"
+      printf -v start_cmd '%q start' "$launcher"
     fi
     echo "Skipping start (--no-start)."
     echo "Start manually with: $start_cmd"
@@ -821,6 +827,7 @@ main() {
     ''|*[!0-9]*) die "invalid --port: $PORT" ;;
   esac
   [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "invalid --port: $PORT (1-65535)"
+  BIND="$(normalize_host "$BIND")"
   [ -n "$BIND" ] || die "--bind must not be empty"
   [ -n "$RELEASE_TAG" ] || die "--release-tag must not be empty"
 

@@ -68,6 +68,11 @@ try {
   const shBin = findBin('sh') || 'sh'
   const installScript = join(HERE, 'install.sh')
   const entrypointScript = join(HERE, 'entrypoint.sh')
+  const shellQuote = (value) => {
+    const quoted = run(bashBin, ['-c', 'printf "%q" "$1"', '_', value])
+    if (quoted.status !== 0) throw new Error(`failed to shell-quote ${value}: ${quoted.stderr}`)
+    return quoted.stdout
+  }
 
   // -------------------------------------------------------------------------
   // 1. Shell syntax gates
@@ -558,6 +563,12 @@ try {
     return dir
   }
 
+  const fakeNativeEnv = (overrides) => {
+    const env = { ...process.env, ...overrides }
+    delete env.FATIAO_CHROMIUM_PATH
+    return env
+  }
+
   const fakeSource = join(scratch, 'fake-source')
   mkdirSync(join(fakeSource, 'apps/desktop/out/web'), { recursive: true })
   writeFileSync(join(fakeSource, 'apps/desktop/out/web/server.cjs'), '// fixture\n')
@@ -620,11 +631,15 @@ try {
     'docker --no-start must keep the generated token available in output'
   )
   check(dockerEnv.includes('FATIAO_WEB_BIND=[::1]'), 'docker .env must bracket an IPv6 bind')
+  check(dockerEnv.includes('FATIAO_WEB_PORT=19329'), 'docker .env must persist the selected port')
   const dockerCompose = readFileSync(join(dockerNoStartDir, 'docker-compose.yml'), 'utf8')
   check(
-    dockerCompose.includes('${FATIAO_WEB_BIND:-[::1]}') &&
-      dockerCompose.includes(':${FATIAO_WEB_PORT:-19329}:18790'),
-    'generated compose must bracket IPv6 host port mapping'
+    dockerCompose.includes('${FATIAO_WEB_BIND:-127.0.0.1}:${FATIAO_WEB_PORT:-18790}:18790'),
+    'generated compose ports must retain literal safe defaults when .env is absent'
+  )
+  check(
+    !dockerCompose.includes('[::1]') && !dockerCompose.includes('19329'),
+    'generated compose YAML must not inject the selected bind or port defaults'
   )
   check(dockerCompose.includes("--noproxy '*'"), 'generated compose healthcheck must use curl --noproxy')
   const dockerCalls = existsSync(dockerLog) ? readFileSync(dockerLog, 'utf8') : ''
@@ -658,12 +673,11 @@ try {
       '19330'
     ],
     {
-      env: {
-        ...process.env,
+      env: fakeNativeEnv({
         PATH: nativeBgBin,
         HOME: nativeBgHome,
         XDG_CONFIG_HOME: join(nativeBgHome, '.config')
-      }
+      })
     }
   )
   eq(nativeBg.status, 0, `native background --no-start failed: ${nativeBg.stderr}`)
@@ -694,6 +708,202 @@ try {
   check(
     !existsSync(join(nativeBgDir, 'run/fatiao-agent-web.pid')),
     'native --no-start must not start a background process'
+  )
+
+  // Native --no-start with bracketed IPv6: BIND is normalized once before it is
+  // persisted as FATIAO_WEB_HOST (Node cannot listen on a bracketed host).
+  const nativeBracketBin = makeFakeBin('native-bracket-bin')
+  const nativeBracketHome = join(scratch, 'native-bracket-home')
+  mkdirSync(nativeBracketHome, { recursive: true })
+  const nativeBracketDir = join(scratch, 'native-bracket-install')
+  const nativeBracketData = join(scratch, 'native-bracket-data')
+  const nativeBracket = run(
+    bashBin,
+    [
+      installScript,
+      '--mode',
+      'native',
+      '--no-start',
+      '--source-dir',
+      fakeSource,
+      '--dir',
+      nativeBracketDir,
+      '--data-dir',
+      nativeBracketData,
+      '--bind',
+      '[::1]',
+      '--port',
+      '19334'
+    ],
+    {
+      env: fakeNativeEnv({
+        PATH: nativeBracketBin,
+        HOME: nativeBracketHome,
+        XDG_CONFIG_HOME: join(nativeBracketHome, '.config')
+      })
+    }
+  )
+  eq(nativeBracket.status, 0, `native bracketed IPv6 --no-start failed: ${nativeBracket.stderr}`)
+  check(
+    nativeBracket.stdout.includes('http://[::1]:19334/'),
+    'native --bind [::1] access summary must keep the bracketed IPv6 URL'
+  )
+  const nativeBracketEnv = readFileSync(join(nativeBracketDir, 'env'), 'utf8')
+  check(
+    nativeBracketEnv.includes("FATIAO_WEB_HOST='::1'"),
+    'native --bind [::1] must persist the unbracketed IPv6 host for Node'
+  )
+  check(
+    !nativeBracketEnv.includes("FATIAO_WEB_HOST='[::1]'"),
+    'native env must not persist a bracketed FATIAO_WEB_HOST'
+  )
+  check(
+    !existsSync(join(nativeBracketDir, 'run/fatiao-agent-web.pid')),
+    'native bracketed IPv6 --no-start must not start a background process'
+  )
+
+  for (const emptyBind of ['', '[]']) {
+    const emptyBindDry = run(bashBin, [
+      installScript,
+      '--dry-run',
+      '--mode',
+      'native',
+      '--bind',
+      emptyBind,
+      '--dir',
+      join(scratch, 'empty-bind-install')
+    ])
+    check(emptyBindDry.status !== 0, `--bind ${JSON.stringify(emptyBind)} must be rejected`)
+    check(
+      `${emptyBindDry.stderr}${emptyBindDry.stdout}`.includes('--bind must not be empty'),
+      `--bind ${JSON.stringify(emptyBind)} must report an empty bind`
+    )
+  }
+
+  // Native --no-start with a space in the install path: the non-systemd
+  // launcher command must be shell-quoted with printf %q.
+  const nativeSpaceBin = makeFakeBin('native-space-bin')
+  const nativeSpaceHome = join(scratch, 'native-space-home')
+  mkdirSync(nativeSpaceHome, { recursive: true })
+  const nativeSpaceDir = join(scratch, 'native space install')
+  const nativeSpaceData = join(scratch, 'native space data')
+  const nativeSpace = run(
+    bashBin,
+    [
+      installScript,
+      '--mode',
+      'native',
+      '--no-start',
+      '--source-dir',
+      fakeSource,
+      '--dir',
+      nativeSpaceDir,
+      '--data-dir',
+      nativeSpaceData,
+      '--bind',
+      '[::1]',
+      '--port',
+      '19336'
+    ],
+    {
+      env: fakeNativeEnv({
+        PATH: nativeSpaceBin,
+        HOME: nativeSpaceHome,
+        XDG_CONFIG_HOME: join(nativeSpaceHome, '.config')
+      })
+    }
+  )
+  eq(nativeSpace.status, 0, `native space-path --no-start failed: ${nativeSpace.stderr}`)
+  const nativeSpaceLauncher = join(nativeSpaceDir, 'bin/fatiao-agent-web')
+  check(
+    nativeSpace.stdout.includes(`Start manually with: ${shellQuote(nativeSpaceLauncher)} start`),
+    'native --no-start launcher command must be shell-quoted for paths with spaces'
+  )
+  check(
+    !nativeSpace.stdout.includes(`Start manually with: ${nativeSpaceLauncher} start`),
+    'native --no-start must not print an unquoted launcher path with spaces'
+  )
+  const nativeSpaceStartLine = nativeSpace.stdout
+    .split('\n')
+    .find((line) => line.startsWith('Start manually with: '))
+  if (nativeSpaceStartLine) {
+    const nativeSpaceSyntax = run(bashBin, [
+      '-n',
+      '-c',
+      nativeSpaceStartLine.slice('Start manually with: '.length)
+    ])
+    eq(nativeSpaceSyntax.status, 0, 'native --no-start launcher command must be shell-parseable')
+  }
+
+  // Docker --no-start with spaces in the install path: printed cd commands
+  // must be shell-quoted with printf %q.
+  const dockerSpaceDir = join(scratch, 'docker nostart space')
+  const dockerSpaceData = join(scratch, 'docker nostart space data')
+  const dockerSpace = run(
+    bashBin,
+    [
+      installScript,
+      '--mode',
+      'docker',
+      '--no-start',
+      '--bind',
+      '[::1]',
+      '--port',
+      '19335',
+      '--dir',
+      dockerSpaceDir,
+      '--data-dir',
+      dockerSpaceData
+    ],
+    {
+      env: {
+        ...process.env,
+        PATH: `${dockerGuardDir}:${process.env.PATH || '/usr/bin:/bin'}`
+      }
+    }
+  )
+  eq(dockerSpace.status, 0, `docker space-path --no-start failed: ${dockerSpace.stderr}`)
+  const quotedDockerSpaceDir = shellQuote(dockerSpaceDir)
+  check(
+    dockerSpace.stdout.includes(`Start manually with: (cd ${quotedDockerSpaceDir} && docker compose -f docker-compose.yml up -d)`),
+    'docker --no-start must shell-quote cd paths with spaces'
+  )
+  check(
+    dockerSpace.stdout.includes(`Logs:  (cd ${quotedDockerSpaceDir} && docker compose -f docker-compose.yml logs -f)`),
+    'docker access summary must shell-quote cd paths with spaces'
+  )
+  check(
+    !dockerSpace.stdout.includes(`(cd ${dockerSpaceDir} &&`),
+    'docker --no-start must not print an unquoted cd path with spaces'
+  )
+  const dockerSpaceEnv = readFileSync(join(dockerSpaceDir, '.env'), 'utf8')
+  check(dockerSpaceEnv.includes('FATIAO_WEB_BIND=[::1]'), 'docker .env must bracket IPv6 for space paths')
+  const dockerSpaceCompose = readFileSync(join(dockerSpaceDir, 'docker-compose.yml'), 'utf8')
+  check(
+    dockerSpaceCompose.includes('${FATIAO_WEB_BIND:-127.0.0.1}:${FATIAO_WEB_PORT:-18790}:18790'),
+    'generated compose must keep literal safe defaults for bracketed IPv6 binds'
+  )
+
+  const dockerSpaceDryDir = join(scratch, 'docker dry space')
+  const dockerSpaceDry = run(bashBin, [
+    installScript,
+    '--dry-run',
+    '--mode',
+    'docker',
+    '--dir',
+    dockerSpaceDryDir,
+    '--data-dir',
+    join(scratch, 'docker dry space data')
+  ])
+  eq(dockerSpaceDry.status, 0, `docker space-path dry-run failed: ${dockerSpaceDry.stderr}`)
+  const quotedDockerSpaceDryDir = shellQuote(dockerSpaceDryDir)
+  check(
+    dockerSpaceDry.stdout.includes(`(cd ${quotedDockerSpaceDryDir} && docker compose -f docker-compose.yml pull)`),
+    'docker dry-run must shell-quote cd paths with spaces (pull)'
+  )
+  check(
+    dockerSpaceDry.stdout.includes(`(cd ${quotedDockerSpaceDryDir} && docker compose -f docker-compose.yml up -d)`),
+    'docker dry-run must shell-quote cd paths with spaces (up)'
   )
 
   // Native --no-start with systemd (temp patched copy): correct manager start command.
@@ -731,12 +941,11 @@ try {
         '19331'
       ],
       {
-        env: {
-          ...process.env,
+        env: fakeNativeEnv({
           PATH: fakebin,
           HOME: home,
           XDG_CONFIG_HOME: join(home, '.config')
-        }
+        })
       }
     )
     eq(res.status, 0, `${label} --no-start failed: ${res.stderr}`)
@@ -788,12 +997,11 @@ try {
       '19332'
     ],
     {
-      env: {
-        ...process.env,
+      env: fakeNativeEnv({
         PATH: nativeSkipBin,
         HOME: nativeSkipHome,
         XDG_CONFIG_HOME: join(nativeSkipHome, '.config')
-      }
+      })
     }
   )
   const pidFile = join(nativeSkipDir, 'run/fatiao-agent-web.pid')
