@@ -600,7 +600,7 @@ try {
       assert(fatiaoaiProvider !== undefined, 'bridge should expose fatiaoai-oauth')
       assert(deepseekProvider.displayName === 'DeepSeek', `deepseek displayName should be 'DeepSeek', got ${deepseekProvider.displayName}`)
       assert(minimaxProvider.displayName === 'MiniMax', `minimax displayName should be 'MiniMax', got ${minimaxProvider.displayName}`)
-      assert(fatiaoaiProvider.displayName === 'FatiaoAI', `fatiaoai displayName should be 'FatiaoAI', got ${fatiaoaiProvider.displayName}`)
+      assert(fatiaoaiProvider.displayName === 'Fatiao AI', `fatiaoai displayName should be 'Fatiao AI', got ${fatiaoaiProvider.displayName}`)
       assert(deepseekProvider.api === 'anthropic-messages', `deepseek api should be anthropic-messages, got ${deepseekProvider.api}`)
       assert(minimaxProvider.api === 'anthropic-messages', `minimax api should be anthropic-messages, got ${minimaxProvider.api}`)
       assert(fatiaoaiProvider.api === 'openai-completions', `fatiaoai api should be openai-completions, got ${fatiaoaiProvider.api}`)

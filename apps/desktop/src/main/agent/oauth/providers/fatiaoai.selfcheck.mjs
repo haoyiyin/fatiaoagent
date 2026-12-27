@@ -246,7 +246,7 @@ try {
 
   await test('adapter metadata matches the contract', () => {
     assert.equal(fatiaoAiOAuthAdapter.id, 'fatiaoai-oauth')
-    assert.equal(fatiaoAiOAuthAdapter.displayName, 'FatiaoAI')
+    assert.equal(fatiaoAiOAuthAdapter.displayName, 'Fatiao AI')
     assert.deepEqual([...fatiaoAiOAuthAdapter.authKinds], ['email_password'])
     assert.equal(fatiaoAiOAuthAdapter.quotaSupport, 'active')
     assert.equal(fatiaoAiOAuthAdapter.defaultApi, 'openai-completions')
