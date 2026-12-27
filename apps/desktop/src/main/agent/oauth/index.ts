@@ -292,6 +292,7 @@ function createSharingManagerForHost(): SharingManager {
       return merged.effectiveModels
     },
     getCredential: async (providerId) => _credStore?.read(providerId),
+    getAdapterCompat: (providerId) => getOAuthAdapter(providerId)?.defaultModelCompat as Record<string, unknown> | undefined,
     getLocalInFlightCount: (providerId) => _gateway?.getInFlightCount(providerId) ?? 0,
     callAdapter: async (providerId, args) => {
       const adapter = getOAuthAdapter(providerId)

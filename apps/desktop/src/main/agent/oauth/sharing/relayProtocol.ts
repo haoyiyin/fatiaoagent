@@ -697,6 +697,51 @@ function tryParseJson(s: string): Record<string, unknown> | null {
 
 // ── dispatch ──
 
+export type RelayUpstreamCompat = {
+  supportsDeveloperRole?: boolean
+  supportsStore?: boolean
+  supportsReasoningEffort?: boolean
+  maxTokensField?: 'max_tokens' | 'max_completion_tokens'
+  thinkingFormat?: string
+}
+
+export function applyOpenAICompatToBody(
+  body: Record<string, unknown>,
+  compat?: RelayUpstreamCompat,
+): Record<string, unknown> {
+  if (!compat) return body
+  const out: Record<string, unknown> = { ...body }
+  if (compat.supportsDeveloperRole === false && Array.isArray(out.messages)) {
+    out.messages = out.messages.map((entry) => {
+      if (typeof entry === 'object' && entry !== null && !Array.isArray(entry) && (entry as Record<string, unknown>).role === 'developer') {
+        return { ...(entry as Record<string, unknown>), role: 'system' }
+      }
+      return entry
+    })
+  }
+  if (compat.supportsStore === false) {
+    delete out.store
+  }
+  if (compat.supportsReasoningEffort === false) {
+    const effort = normalizeReasoningEffort(out.reasoning_effort)
+    delete out.reasoning_effort
+    const thinking = out.thinking
+    if (typeof thinking === 'object' && thinking !== null && !Array.isArray(thinking) && (thinking as Record<string, unknown>).type === 'disabled') {
+      delete out.thinking
+    }
+    if (compat.thinkingFormat === 'deepseek' && effort && out.thinking === undefined) {
+      out.thinking = { type: 'enabled' }
+    }
+  }
+  if (compat.maxTokensField === 'max_tokens') {
+    if (out.max_completion_tokens !== undefined) {
+      if (out.max_tokens === undefined) out.max_tokens = out.max_completion_tokens
+      delete out.max_completion_tokens
+    }
+  }
+  return out
+}
+
 export type RelayDispatchOptions = {
   vendor: RelayVendor
   nativeApi: NativeApi
@@ -721,6 +766,7 @@ export type RelayDispatchOptions = {
   onChunk?: (frameText: string) => void
   maxBytes?: number
   timeoutMs?: number
+  upstreamCompat?: RelayUpstreamCompat
 }
 
 export type RelayDispatchResult = {
@@ -742,7 +788,7 @@ function buildUpstreamBody(opts: RelayDispatchOptions, wantStream: boolean): Rec
   if (vendor === 'openai' && nativeApi === 'openai-completions') {
     const b: Record<string, unknown> = { ...requestBody, model: upstreamModelId, stream: wantStream }
     if (wantStream) b.stream_options = { ...(rec(requestBody.stream_options)), include_usage: true }
-    return b
+    return applyOpenAICompatToBody(b, opts.upstreamCompat)
   }
   if (vendor === 'anthropic' && nativeApi === 'anthropic-messages') {
     return { ...requestBody, model: upstreamModelId, stream: wantStream }
@@ -750,7 +796,7 @@ function buildUpstreamBody(opts: RelayDispatchOptions, wantStream: boolean): Rec
   if (vendor === 'anthropic' && nativeApi === 'openai-completions') {
     const b: Record<string, unknown> = { ...translateAnthropicToOpenAI(requestBody, upstreamModelId), stream: wantStream }
     if (wantStream) b.stream_options = { include_usage: true }
-    return b
+    return applyOpenAICompatToBody(b, opts.upstreamCompat)
   }
   if (vendor === 'openai') return { ...translateOpenAIToAnthropic(requestBody, upstreamModelId), stream: wantStream }
   return { ...translateAnthropicToOpenAI(requestBody, upstreamModelId), stream: wantStream }

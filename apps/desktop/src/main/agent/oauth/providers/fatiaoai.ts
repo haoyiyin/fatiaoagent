@@ -78,6 +78,8 @@ export const FATIAOAI_THINKING_LEVEL_MAP = Object.freeze({
   max: 'max',
 } as const)
 
+export const FATIAOAI_OPENAI_COMPAT = Object.freeze({ supportsDeveloperRole: false } as const)
+
 export const FATIAOAI_FALLBACK_MODELS: readonly OAuthModelDef[] = [
   {
     id: 'claude-sonnet-5-5',
@@ -85,6 +87,7 @@ export const FATIAOAI_FALLBACK_MODELS: readonly OAuthModelDef[] = [
     api: 'openai-completions',
     reasoning: true,
     thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP },
+    compat: { ...FATIAOAI_OPENAI_COMPAT },
     input: ['text', 'image'],
     contextWindow: 1_000_000,
     maxTokens: 128_000,
@@ -95,6 +98,7 @@ export const FATIAOAI_FALLBACK_MODELS: readonly OAuthModelDef[] = [
     api: 'openai-completions',
     reasoning: true,
     thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP },
+    compat: { ...FATIAOAI_OPENAI_COMPAT },
     input: ['text', 'image'],
     contextWindow: 1_050_000,
     maxTokens: 128_000,
@@ -105,6 +109,7 @@ export const FATIAOAI_FALLBACK_MODELS: readonly OAuthModelDef[] = [
     api: 'openai-completions',
     reasoning: true,
     thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP },
+    compat: { ...FATIAOAI_OPENAI_COMPAT },
     input: ['text', 'image'],
     contextWindow: 1_000_000,
     maxTokens: 393_216,
@@ -649,6 +654,7 @@ export function toFatiaoAiOAuthModels(items: readonly FatiaoAiPublicCatalogItem[
       api: 'openai-completions',
       reasoning,
       ...(reasoning ? { thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP } } : {}),
+      compat: { ...FATIAOAI_OPENAI_COMPAT },
       input: item.input ? [...item.input] : ['text'],
       contextWindow: item.contextWindow ?? 128000,
       maxTokens: item.maxTokens ?? 8192,
@@ -1046,6 +1052,7 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
     quotaSupport: 'active' as const,
     usageUrl: `${origin}/console`,
     defaultApi: 'openai-completions',
+    defaultModelCompat: { ...FATIAOAI_OPENAI_COMPAT },
 
     async login(ctx: OAuthLoginContext): Promise<void> {
       const method: string =
@@ -1441,6 +1448,7 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
           api: row.api,
           reasoning: row.reasoning,
           ...(row.reasoning ? { thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP } } : {}),
+          compat: { ...FATIAOAI_OPENAI_COMPAT },
           input: row.input,
           contextWindow: row.contextWindow,
           maxTokens: row.maxTokens,

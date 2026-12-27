@@ -68,6 +68,54 @@ export const KIMI_OPENAI_COMPAT = Object.freeze({
   requiresReasoningContentOnAssistantMessages: true,
 })
 
+export const KIMI_THINKING_LEVEL_MAP = Object.freeze({ off: null } as const)
+
+export function normalizeKimiChatRequestBody(body: Uint8Array): Uint8Array {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(body))
+  } catch {
+    return body
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return body
+  const obj = parsed as Record<string, unknown>
+  let changed = false
+  if (Array.isArray(obj.messages)) {
+    let messagesChanged = false
+    const messages = obj.messages.map((entry) => {
+      if (typeof entry === 'object' && entry !== null && !Array.isArray(entry) && (entry as Record<string, unknown>).role === 'developer') {
+        messagesChanged = true
+        return { ...(entry as Record<string, unknown>), role: 'system' }
+      }
+      return entry
+    })
+    if (messagesChanged) {
+      obj.messages = messages
+      changed = true
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(obj, 'max_completion_tokens')) {
+    if (obj.max_tokens === undefined) obj.max_tokens = obj.max_completion_tokens
+    delete obj.max_completion_tokens
+    changed = true
+  }
+  if (Object.prototype.hasOwnProperty.call(obj, 'store')) {
+    delete obj.store
+    changed = true
+  }
+  if (Object.prototype.hasOwnProperty.call(obj, 'reasoning_effort')) {
+    delete obj.reasoning_effort
+    changed = true
+  }
+  const thinking = obj.thinking
+  if (typeof thinking === 'object' && thinking !== null && !Array.isArray(thinking) && (thinking as Record<string, unknown>).type === 'disabled') {
+    delete obj.thinking
+    changed = true
+  }
+  if (!changed) return body
+  return new TextEncoder().encode(JSON.stringify(obj))
+}
+
 type DeviceAuthResponse = {
   device_code?: string
   user_code?: string
@@ -350,8 +398,8 @@ export function createKimiOAuthAdapter(opts?: {
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential) {
       const fallback = () => markFallbackModelList([
-        { id: 'kimi-for-coding', name: 'Kimi for Coding', api: 'openai-completions', reasoning: true, contextWindow: 256000, compat: { ...KIMI_OPENAI_COMPAT } },
-        { id: 'kimi-k2.5', name: 'Kimi k2.5', api: 'openai-completions', reasoning: true, contextWindow: 256000, compat: { ...KIMI_OPENAI_COMPAT } },
+        { id: 'kimi-for-coding', name: 'Kimi for Coding', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...KIMI_THINKING_LEVEL_MAP }, contextWindow: 256000, compat: { ...KIMI_OPENAI_COMPAT } },
+        { id: 'kimi-k2.5', name: 'Kimi k2.5', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...KIMI_THINKING_LEVEL_MAP }, contextWindow: 256000, compat: { ...KIMI_OPENAI_COMPAT } },
       ])
       const region = ((cred.region ?? cred.extra?.region) as Region) ?? 'mainland-cn'
       const baseUrl = BASE_URLS[region]
@@ -383,11 +431,13 @@ export function createKimiOAuthAdapter(opts?: {
           if (!rawId || seenKimi.has(rawId)) continue;
           seenKimi.add(rawId);
           const input = Array.isArray(m.input_modalities) ? m.input_modalities : (m.supports_vision === true || /k2\.5|vision|vl/i.test(rawId) ? ['text', 'image'] : ['text']);
+          const reasoning = typeof m.reasoning === 'boolean' ? m.reasoning : (m.supports_reasoning === true || m.thinking === true || /k2\.5|thinking|reason|coding/i.test(rawId));
           mapped.push({
             id: rawId,
             name: m.name || m.display_name || rawId || 'Unknown Model',
             api: 'openai-completions',
-            reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : (m.supports_reasoning === true || m.thinking === true || /k2\.5|thinking|reason|coding/i.test(rawId)),
+            reasoning,
+            ...(reasoning ? { thinkingLevelMap: { ...KIMI_THINKING_LEVEL_MAP } } : {}),
             input,
             contextWindow: m.context_window || m.context_length || m.max_input_tokens || 256000,
             maxTokens: m.max_output_tokens || 8192,
@@ -411,6 +461,10 @@ export function createKimiOAuthAdapter(opts?: {
         path = path.slice(3)
       }
       const url = `${baseUrl}${path}${req.search}`
+      const outgoingBody =
+        req.method.toUpperCase() === 'POST' && path.endsWith('/chat/completions') && req.body && req.body.byteLength > 0
+          ? normalizeKimiChatRequestBody(req.body)
+          : req.body
 
       const cliHeaders = kimiCommonHeaders(ctx.dataRoot)
       const cliHeaderNames = new Set(Object.keys(cliHeaders).map(k => k.toLowerCase()))
@@ -431,7 +485,7 @@ export function createKimiOAuthAdapter(opts?: {
       const resp = await fetch(url, {
         method: req.method,
         headers,
-        body: req.body && req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined,
+        body: outgoingBody && outgoingBody.byteLength > 0 ? (Buffer.from(outgoingBody) as unknown as BodyInit) : undefined,
         signal: ctx.signal,
         redirect: 'error',
       })

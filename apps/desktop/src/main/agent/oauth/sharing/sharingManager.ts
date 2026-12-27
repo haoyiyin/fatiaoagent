@@ -28,7 +28,7 @@ import {
 } from '../runtimePolicy'
 import { ELIGIBLE_PROVIDER_IDS, canonicalModelKey, isEligibleProviderId, matchAllSharableModels, modelsCanonicallyEqual, splitEffortSuffix } from './modelMatcher'
 import { buildReportedQuota, reportedQuotaSignature } from './quotaReport'
-import { executeRelayDispatch, RelayDispatchError } from './relayProtocol'
+import { executeRelayDispatch, RelayDispatchError, type RelayUpstreamCompat } from './relayProtocol'
 import {
   classifyUpstreamRejectionBody,
   evaluateSharingQuotaAvailability,
@@ -122,6 +122,7 @@ export type SharingManagerDeps = {
   listProviders: () => Promise<SharingProviderSource[]>
   listAdapterModels: (providerId: string) => Promise<OAuthModelDef[]>
   getCredential: (providerId: string) => Promise<unknown>
+  getAdapterCompat?: (providerId: string) => Record<string, unknown> | undefined
   callAdapter: (providerId: string, args: { path: string; body: Uint8Array; signal: AbortSignal; credential: unknown }) => Promise<Response>
   refreshCredentialOnce?: (providerId: string, used: unknown) => Promise<unknown>
   refreshFatiaoQuota?: () => Promise<void>
@@ -2729,6 +2730,7 @@ export class SharingManager {
         catalogModelId: mapping.catalogModelId,
         upstreamModelId: mapping.upstreamModelId,
         requestBody,
+        upstreamCompat: this.deps.getAdapterCompat?.(mapping.adapterId) as RelayUpstreamCompat | undefined,
         signal: controller.signal,
         timeoutMs: this.deps.requestTimeoutMs ?? 120_000,
         getCredential: () => this.deps.getCredential(mapping.adapterId),

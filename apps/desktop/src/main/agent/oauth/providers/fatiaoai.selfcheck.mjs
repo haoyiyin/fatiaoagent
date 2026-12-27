@@ -41,6 +41,7 @@ import {
   FATIAOAI_ORIGIN_ENV,
   FATIAOAI_FALLBACK_MODELS,
   FATIAOAI_THINKING_LEVEL_MAP,
+  FATIAOAI_OPENAI_COMPAT,
   FATIAOAI_FALLBACK_CATALOG_ITEMS,
   clearFatiaoAiPublicCatalogCache,
   extractFatiaoAiCatalogDiscount,
@@ -787,6 +788,7 @@ try {
       name: 'GPT-4o mini',
       api: 'openai-completions',
       reasoning: false,
+      compat: { ...FATIAOAI_OPENAI_COMPAT },
       input: ['text', 'image'],
       contextWindow: 128000,
       maxTokens: 16384,
@@ -1381,8 +1383,8 @@ try {
   await test('toFatiaoAiOAuthModels preserves id/name/reasoning/input/contextWindow/maxTokens and defaults', () => {
     const input = [{ id: 'a', name: 'A', reasoning: true, input: ['text', 'image'], contextWindow: 200000, maxTokens: 32000 }, { id: 'b', name: 'B' }]
     const models = toFatiaoAiOAuthModels(input)
-    assert.deepEqual(models[0], { id: 'a', name: 'A', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 200000, maxTokens: 32000 })
-    assert.deepEqual(models[1], { id: 'b', name: 'B', api: 'openai-completions', reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 8192 })
+    assert.deepEqual(models[0], { id: 'a', name: 'A', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP }, compat: { ...FATIAOAI_OPENAI_COMPAT }, input: ['text', 'image'], contextWindow: 200000, maxTokens: 32000 })
+    assert.deepEqual(models[1], { id: 'b', name: 'B', api: 'openai-completions', reasoning: false, compat: { ...FATIAOAI_OPENAI_COMPAT }, input: ['text'], contextWindow: 128000, maxTokens: 8192 })
     assert.notEqual(models[0].input, input[0].input, 'input must be copied')
     assert.notEqual(models[0].thinkingLevelMap, FATIAOAI_THINKING_LEVEL_MAP, 'thinkingLevelMap must be copied')
   })
@@ -2845,6 +2847,48 @@ try {
     )
   })
 
+
+  await test('FATIAOAI_OPENAI_COMPAT marks supportsDeveloperRole=false across adapter and all model lists', async () => {
+    assert.equal(FATIAOAI_OPENAI_COMPAT.supportsDeveloperRole, false)
+    assert.ok(Object.isFrozen(FATIAOAI_OPENAI_COMPAT))
+    const adapter = createFatiaoAiOAuthAdapter({
+      origin: 'http://127.0.0.1:9',
+      credentialStore: makeStore(),
+      fetchFn: async () => new Response(
+        JSON.stringify({ data: [{ id: 'live-model', name: 'Live', active: true }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    })
+    assert.equal(adapter.defaultModelCompat?.supportsDeveloperRole, false, 'createFatiaoAiOAuthAdapter adapter defaultModelCompat')
+    assert.equal(fatiaoAiOAuthAdapter.defaultModelCompat?.supportsDeveloperRole, false, 'singleton adapter defaultModelCompat')
+    for (const model of FATIAOAI_FALLBACK_MODELS) {
+      assert.equal(model.compat?.supportsDeveloperRole, false, `fallback ${model.id} compat`)
+    }
+    for (const model of toFatiaoAiOAuthModels([{ id: 'converted', name: 'Converted' }])) {
+      assert.equal(model.compat?.supportsDeveloperRole, false, `toFatiaoAiOAuthModels ${model.id} compat`)
+    }
+    const liveModels = await adapter.listModels(
+      { dataRoot: tempRoot, signal: new AbortController().signal },
+      oauthCred({ extra: { origin: 'http://127.0.0.1:9' } }),
+    )
+    assert.ok(liveModels.length > 0)
+    for (const model of liveModels) {
+      assert.equal(model.compat?.supportsDeveloperRole, false, `listModels live ${model.id} compat`)
+    }
+    const fallbackAdapter = createFatiaoAiOAuthAdapter({
+      origin: 'http://127.0.0.1:9',
+      credentialStore: makeStore(),
+      fetchFn: async () => { throw new Error('offline') },
+    })
+    const fallbackModels = await fallbackAdapter.listModels(
+      { dataRoot: tempRoot, signal: new AbortController().signal },
+      oauthCred({ extra: { origin: 'http://127.0.0.1:9' } }),
+    )
+    assert.ok(fallbackModels.length > 0)
+    for (const model of fallbackModels) {
+      assert.equal(model.compat?.supportsDeveloperRole, false, `listModels fallback ${model.id} compat`)
+    }
+  })
 } finally {
   for (const server of openServers) {
     await new Promise((resolve) => server.close(resolve))
