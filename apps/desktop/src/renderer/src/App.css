@@ -8863,6 +8863,14 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-sharing-error-inline {
   width: 100%;
 }
+.ft-sharing-subscription-hint {
+  flex: 1 1 100%;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ft-text);
+  overflow-wrap: anywhere;
+}
 .ft-sharing-limits-trigger {
   display: inline-flex;
   align-items: center;

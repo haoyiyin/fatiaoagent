@@ -261,6 +261,7 @@ const {
   parseUsdToUnits,
   pickVersionGateNotice,
   sharingMasterState,
+  sharingNeedsSubscription,
   sharingProviderState,
   truncateHexId,
   unitsToInputUsd,
@@ -395,6 +396,36 @@ try {
   const bareNorm = normalizeSharingSnapshot(baseSnapshot({ enabled: false, state: 'paused' }))
   check('bare paused snapshot normalizes to paused', bareNorm?.state === 'paused' && bareNorm?.enabled === false && sharingMasterState(bareNorm) === 'paused')
   check('sharingMasterState reads state then falls back to enabled', sharingMasterState(norm) === 'on' && sharingMasterState(normalizeSharingSnapshot({ ...baseSnapshot(), state: undefined, enabled: false })) === 'paused')
+
+  // Subscription hint derivation uses the normalized snapshot + eligible signed-in providers.
+  const emptyEnabledNorm = normalizeSharingSnapshot(baseSnapshot({ providers: [] }))
+  check('sharingNeedsSubscription true when master is on with zero providers', sharingNeedsSubscription(emptyEnabledNorm) === true, JSON.stringify(emptyEnabledNorm?.providers))
+  const disabledEmptyNorm = normalizeSharingSnapshot(baseSnapshot({ enabled: false, state: 'paused', providers: [] }))
+  check('sharingNeedsSubscription false when master is disabled with zero providers', sharingNeedsSubscription(disabledEmptyNorm) === false, JSON.stringify(disabledEmptyNorm?.state))
+  check('sharingNeedsSubscription false when snapshot is missing', sharingNeedsSubscription(null) === false && sharingNeedsSubscription(undefined) === false)
+  const signedOutEligibleNorm = normalizeSharingSnapshot(baseSnapshot({
+    providers: [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: false, state: 'on', paused: false, matchedModelCount: 2, matchedModels: ['m1', 'm2'] }],
+  }))
+  check('sharingNeedsSubscription true when the only eligible provider is signed out', sharingNeedsSubscription(signedOutEligibleNorm) === true, JSON.stringify(signedOutEligibleNorm?.providers))
+  const ineligibleSignedInNorm = normalizeSharingSnapshot(baseSnapshot({
+    providers: [
+      { providerId: 'nous-portal', displayName: 'Nous Portal', signedIn: true, state: 'on', paused: false, matchedModelCount: 2, matchedModels: ['m1', 'm2'] },
+      { providerId: 'github-copilot', displayName: 'GitHub Copilot', signedIn: true, state: 'on', paused: false, matchedModelCount: 1, matchedModels: ['m3'] },
+    ],
+  }))
+  check('sharingNeedsSubscription true when only ineligible providers are signed in', sharingNeedsSubscription(ineligibleSignedInNorm) === true, JSON.stringify(ineligibleSignedInNorm?.providers))
+  const pausedSignedInEligibleNorm = normalizeSharingSnapshot(baseSnapshot({
+    providers: [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, state: 'paused', paused: true, matchedModelCount: 0, matchedModels: [] }],
+  }))
+  check('sharingNeedsSubscription false for signed-in eligible paused provider with zero matched models', sharingNeedsSubscription(pausedSignedInEligibleNorm) === false, JSON.stringify(pausedSignedInEligibleNorm?.providers))
+  const coolingSignedInEligibleNorm = normalizeSharingSnapshot(baseSnapshot({
+    providers: [{ providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, state: 'cooling_down', paused: false, matchedModelCount: 0, matchedModels: [] }],
+  }))
+  check('sharingNeedsSubscription false for signed-in eligible cooling provider with zero matched models', sharingNeedsSubscription(coolingSignedInEligibleNorm) === false, JSON.stringify(coolingSignedInEligibleNorm?.providers))
+  const onSignedInEligibleNorm = normalizeSharingSnapshot(baseSnapshot({
+    providers: [{ providerId: 'google-antigravity-acp', displayName: 'Google Antigravity', signedIn: true, state: 'on', paused: false, matchedModelCount: 0, matchedModels: [] }],
+  }))
+  check('sharingNeedsSubscription false for signed-in eligible on provider with zero matched models', sharingNeedsSubscription(onSignedInEligibleNorm) === false, JSON.stringify(onSignedInEligibleNorm?.providers))
   check('provider state: google-antigravity-acp on', sharingProviderState(norm, 'google-antigravity-acp') === 'on')
   check('provider state: paused provider paused', sharingProviderState(norm, 'omp-pass') === 'paused')
   check('provider state: unknown provider follows master on', sharingProviderState(norm, 'deepseek-oauth') === 'on')

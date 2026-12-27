@@ -17,6 +17,7 @@ import {
   pickVersionGateNotice,
   sharingLimitBoundsForProvider,
   sharingMasterState,
+  sharingNeedsSubscription,
   sharingProviderState,
   type SharingProviderDisplayStateView,
 } from './FatiaoSharingModal'
@@ -1692,6 +1693,15 @@ export function OAuthProvidersSection(
             {t(locale, 'oauth.sharing.viewDetails')}
           </button>
           {sharingError && <span className="ft-oauth-error ft-sharing-error-inline" data-ft-sharing-error="1" role="alert">{sharingError}</span>}
+          {!sharingError && sharingNeedsSubscription(sharingStatus) && (
+            <span
+              className="ft-sharing-subscription-hint"
+              data-ft-sharing-needs-subscription="1"
+              role="status"
+            >
+              {t(locale, 'oauth.sharing.connectSubscriptionHint')}
+            </span>
+          )}
         </div>
       )}
       {fatiaoLoginOpen && (!fatiaoActiveConnected || fatiaoMode === 'steam_bind') && (
