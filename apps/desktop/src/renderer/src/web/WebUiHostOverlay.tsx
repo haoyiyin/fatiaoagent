@@ -41,6 +41,14 @@ function prefersZh(): boolean {
   return (navigator.language || 'en').toLowerCase().startsWith('zh')
 }
 
+/** True when an external URL is an OAuth authorize request with a loopback callback. */
+function hasLoopbackRedirectUri(url: string): boolean {
+  return (
+    /redirect_uri=https?%3A%2F%2F(?:127\.0\.0\.1|localhost)/i.test(url) ||
+    /redirect_uri=https?:\/\/(?:127\.0\.0\.1|localhost)/i.test(url)
+  )
+}
+
 export default function WebUiHostOverlay(): JSX.Element | null {
   if (!isWebRuntime()) return null
   return <WebUiHostOverlayInner />
@@ -191,6 +199,21 @@ function WebUiHostOverlayInner(): JSX.Element {
               >
                 {copiedId === notice.id ? <CheckOutlined /> : <CopyOutlined />}
               </button>
+              {notice.kind === 'external' && hasLoopbackRedirectUri(notice.url) ? (
+                <button
+                  type="button"
+                  className="ft-web-link-bar-btn"
+                  style={{ flex: '0 0 auto', width: 'auto', padding: '0 8px', fontSize: 12, whiteSpace: 'nowrap' }}
+                  aria-label={zh ? '粘贴回调链接' : 'Paste callback URL'}
+                  onClick={() => {
+                    setRelayUrl('')
+                    setRelayResult(null)
+                    setRelayOpen(true)
+                  }}
+                >
+                  {zh ? '粘贴回调链接' : 'Paste callback URL'}
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="ft-web-link-bar-btn"

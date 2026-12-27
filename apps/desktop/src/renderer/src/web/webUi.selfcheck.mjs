@@ -438,6 +438,59 @@ await check('(5e) webMobile.css carries required WebUI/mobile markers', () => {
   assert.ok(cssRaw.includes('.ft-output-overlay'), 'missing full-screen output overlay styles')
 })
 
+// ── 6. WebUI bootstrap + shell wiring ──────────────────────────────────────
+const desktopRoot = resolve(here, '..', '..', '..', '..')
+const rendererSrc = resolve(here, '..')
+const readSource = (p) => readFileSync(p, 'utf8')
+
+await check('(6a) electron.vite.config.ts registers virtual:fatiao-web-preload', () => {
+  const cfg = readSource(resolve(desktopRoot, 'electron.vite.config.ts'))
+  assert.ok(cfg.includes("'virtual:fatiao-web-preload'"), 'virtual module id missing from config')
+  assert.ok(cfg.includes('fatiaoWebPreloadPlugin'), 'plugin not registered')
+  assert.ok(cfg.includes('transformPreloadSourceForWeb'), 'preload transform not wired')
+})
+
+await check('(6b) index.html enables viewport-fit=cover', () => {
+  const html = readSource(resolve(rendererSrc, '..', 'index.html'))
+  assert.ok(html.includes('viewport-fit=cover'), 'viewport meta missing viewport-fit=cover')
+})
+
+await check('(6c) main.tsx mounts WebLoginGate/WebUiHostOverlay and lazy-loads virtual preload', () => {
+  const main = readSource(resolve(rendererSrc, 'main.tsx'))
+  assert.ok(main.includes('<WebLoginGate>'), 'main.tsx must mount WebLoginGate')
+  assert.ok(main.includes('<WebUiHostOverlay'), 'main.tsx must mount WebUiHostOverlay')
+  assert.ok(main.includes("await import('virtual:fatiao-web-preload')"), 'main.tsx must dynamically import the virtual preload module')
+  assert.ok(main.includes('markWebRuntime()'), 'main.tsx must mark web runtime before loading the shim')
+})
+
+await check('(6d) TitleBar.tsx hides desktop chrome in web runtime', () => {
+  const titlebar = readSource(resolve(rendererSrc, 'layout', 'TitleBar.tsx'))
+  assert.ok(titlebar.includes('isWebRuntime()'), 'TitleBar must check isWebRuntime()')
+  assert.match(titlebar, /if \(isWebRuntime\(\)\) return null/)
+})
+
+await check('(6e) AppShell.tsx integrates MobileNavBar and useViewportMode', () => {
+  const shell = readSource(resolve(rendererSrc, 'layout', 'AppShell.tsx'))
+  assert.ok(shell.includes('useViewportMode'), 'AppShell must use useViewportMode')
+  assert.ok(shell.includes('<MobileNavBar'), 'AppShell must render MobileNavBar')
+  assert.ok(shell.includes('ft-mobile-nav-drawer'), 'AppShell must render the mobile navigation drawer')
+  assert.ok(shell.includes("webMode ? '100dvh' : '100vh'"), 'AppShell must use 100dvh in web mode')
+})
+
+await check('(6f) DesktopViewPanel.tsx integrates createTouchInputMapper', () => {
+  const panel = readSource(resolve(rendererSrc, 'output', 'DesktopViewPanel.tsx'))
+  assert.ok(panel.includes('createTouchInputMapper'), 'DesktopViewPanel must use createTouchInputMapper')
+  assert.ok(panel.includes('onTouchStart={handleTouchStart}'), 'touch events must be wired on the surface')
+  assert.ok(panel.includes("touchAction: inControl ? 'none' : 'auto'"), 'surface must set touchAction')
+})
+
+await check('(6g) WorkspacePanel.tsx renders same-origin proxy iframe in web runtime', () => {
+  const panel = readSource(resolve(rendererSrc, 'output', 'WorkspacePanel.tsx'))
+  assert.ok(panel.includes('isWebRuntime'), 'WorkspacePanel must check isWebRuntime')
+  assert.ok(panel.includes('/api/proxy/workspace/'), 'WorkspacePanel must point the web iframe at the same-origin proxy')
+  assert.ok(panel.includes('<iframe'), 'WorkspacePanel must render an iframe in web runtime')
+})
+
 // ── Summary ────────────────────────────────────────────────────────────────
 
 console.log(`\nwebUi.selfcheck.mjs: ${passed} passed / ${failed} failed`)
