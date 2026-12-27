@@ -613,13 +613,17 @@ await check('(6i) index.html title and localized account/sharing brand use Fatia
   )
 })
 
+const hasEndpoint = (src) => {
+  const match = src.match(/const ERR_KEYS = new Set\(\[([\s\S]*?)\]\)/)
+  return Boolean(match && match[1].includes("'E_MODEL_ENDPOINT'"))
+}
+
 await check('(6j) E_MODEL_ENDPOINT and connectSubscriptionHint are registered and localized in all 9 locales', async () => {
   const bridge = readSource(resolve(rendererSrc, 'hooks', 'useAgentBridge.ts'))
-  const errKeysMatch = bridge.match(/const ERR_KEYS = new Set\(\[([\s\S]*?)\]\)/)
-  assert.ok(errKeysMatch, 'ERR_KEYS set must exist in useAgentBridge.ts')
-  assert.ok(errKeysMatch[1].includes("'E_MODEL_ENDPOINT'"), 'E_MODEL_ENDPOINT must be registered in ERR_KEYS')
-  // Negative control: the old set without the new code fails the same check.
-  assert.equal(/'E_MODEL_ENDPOINT'/.test("const ERR_KEYS = new Set(['E_MODEL_ERROR'])"), false)
+  const mutatedBridge = bridge.replace(/^\s*'E_MODEL_ENDPOINT',?\r?\n/m, '')
+  assert.notEqual(mutatedBridge, bridge, 'negative control must mutate useAgentBridge.ts by removing E_MODEL_ENDPOINT')
+  assert.equal(hasEndpoint(bridge), true, 'E_MODEL_ENDPOINT must be registered in ERR_KEYS')
+  assert.equal(hasEndpoint(mutatedBridge), false, 'ERR_KEYS check must reject E_MODEL_ENDPOINT when removed')
 
   const { BUILTIN_LOCALE_IDS, MESSAGE_KEYS, t } = await import('../i18n/i18n.ts')
   const locales = ['zh', 'en', 'zh-hant', 'ja', 'ko', 'ru', 'vi', 'ar', 'es']
