@@ -10,9 +10,10 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { createRequire } from 'node:module'
 import { createReadStream, mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { createGzip } from 'node:zlib'
 import { readdir, stat as statPromise } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { decodeRpcValue, encodeRpcValue } from './rpcCodec'
 import type { WebAuthController } from './webAuth'
@@ -1236,6 +1237,7 @@ async function serveStatic(
 
   let filePath = target
   let fileStat: ReturnType<typeof statSync> | null = null
+  let isAssetsPath = relative(root, target).split(sep).join('/').startsWith('assets/')
   try {
     const st = statSync(filePath)
     if (st.isFile()) fileStat = st
@@ -1246,6 +1248,7 @@ async function serveStatic(
   if (!fileStat) {
     // SPA fallback for every non-/api/ route (including hashed assets that no
     // longer exist after an update, matching Electron's loadFile behavior).
+    isAssetsPath = false
     filePath = join(root, 'index.html')
     try {
       const st = statSync(filePath)
@@ -1260,11 +1263,30 @@ async function serveStatic(
     return
   }
 
+  const contentType = contentTypeFor(filePath)
   setBaseHeaders(res)
   res.statusCode = 200
-  res.setHeader('Content-Type', contentTypeFor(filePath))
-  res.setHeader('Content-Length', String(fileStat.size))
-  if (basename(filePath) === 'index.html') res.setHeader('Cache-Control', 'no-cache')
+  res.setHeader('Content-Type', contentType)
+  if (isAssetsPath) {
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
+  } else {
+    res.setHeader('Cache-Control', 'no-cache')
+  }
+  const acceptEncoding = (getHeader(req, 'accept-encoding') ?? '').toLowerCase()
+  const compressible =
+    contentType.startsWith('text/') ||
+    contentType.includes('application/javascript') ||
+    contentType.includes('application/json') ||
+    contentType.includes('image/svg+xml') ||
+    contentType.includes('application/wasm')
+  const shouldGzip =
+    !headOnly && fileStat.size >= 1024 && acceptEncoding.includes('gzip') && compressible
+  if (shouldGzip) {
+    res.setHeader('Content-Encoding', 'gzip')
+    res.setHeader('Vary', 'Accept-Encoding')
+  } else {
+    res.setHeader('Content-Length', String(fileStat.size))
+  }
   if (headOnly) {
     res.end()
     return
@@ -1274,7 +1296,13 @@ async function serveStatic(
     if (!res.headersSent) sendError(res, 500, 'Failed to read file')
     else res.destroy()
   })
-  stream.pipe(res)
+  if (shouldGzip) {
+    const gzip = createGzip()
+    gzip.on('error', () => res.destroy())
+    stream.pipe(gzip).pipe(res)
+  } else {
+    stream.pipe(res)
+  }
   // Ensure the incoming request body (if any) is drained even for static GETs.
   req.resume()
 }

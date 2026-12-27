@@ -21,6 +21,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
+import { gunzipSync } from 'node:zlib'
 import { isTrustedSenderForEvent } from '../ipcSender.ts'
 import { initWebAuth } from './webAuth.ts'
 import { encodeRpcValue, decodeRpcValue } from './rpcCodec.ts'
@@ -120,7 +121,15 @@ function rawGet(port, path, headers = {}) {
     const req = http.request({ host: '127.0.0.1', port, path, method: 'GET', headers }, (res) => {
       const chunks = []
       res.on('data', (c) => chunks.push(c))
-      res.on('end', () => resolveGet({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }))
+      res.on('end', () => {
+        const raw = Buffer.concat(chunks)
+        resolveGet({
+          status: res.statusCode,
+          headers: res.headers,
+          body: raw.toString('utf8'),
+          raw,
+        })
+      })
     })
     req.on('error', rejectGet)
     req.end()
@@ -144,8 +153,11 @@ try {
   const dataRoot = join(root, 'data')
   const rendererDir = join(root, 'renderer')
   mkdirSync(rendererDir, { recursive: true })
+  mkdirSync(join(rendererDir, 'assets'), { recursive: true })
   writeFileSync(join(rendererDir, 'index.html'), '<!doctype html><title>fatiao-spa</title>')
   writeFileSync(join(rendererDir, 'app.js'), 'console.log("spa")')
+  const assetSource = 'console.log("fatiao-gzip-asset");\n'.repeat(120)
+  writeFileSync(join(rendererDir, 'assets', 'app-deadbeef.js'), assetSource)
   writeFileSync(join(root, 'secret.txt'), 'DO-NOT-LEAK')
 
   const auth = initWebAuth(dataRoot)
@@ -454,6 +466,19 @@ try {
     check('SPA fallback serves index.html for non-/api/ path', spaRes.status === 200 && (await spaRes.text()).includes('fatiao-spa'))
     const assetRes = await call('/app.js')
     check('static asset serves JS MIME', assetRes.status === 200 && (assetRes.headers.get('content-type') || '').includes('text/javascript'))
+    check('index.html sets Cache-Control no-cache', (rootRes.headers.get('cache-control') || '').includes('no-cache'), rootRes.headers.get('cache-control') || '')
+    const gzAsset = await rawGet(mainServer.port, '/assets/app-deadbeef.js', { 'Accept-Encoding': 'gzip' })
+    let gzDecoded = ''
+    try {
+      gzDecoded = gunzipSync(gzAsset.raw).toString('utf8')
+    } catch {
+      gzDecoded = ''
+    }
+    check('gzip static asset returns Content-Encoding gzip + Vary, no Content-Length', gzAsset.status === 200 && gzAsset.headers['content-encoding'] === 'gzip' && String(gzAsset.headers.vary || '').includes('Accept-Encoding') && gzAsset.headers['content-length'] === undefined, JSON.stringify(gzAsset.headers))
+    check('gzip static asset decompresses to exact source bytes', gzDecoded === assetSource, String(gzDecoded.length))
+    check('/assets/* sets Cache-Control immutable', String(gzAsset.headers['cache-control'] || '').includes('immutable'), String(gzAsset.headers['cache-control'] || ''))
+    const plainAsset = await rawGet(mainServer.port, '/assets/app-deadbeef.js')
+    check('asset without Accept-Encoding is served uncompressed with Content-Length', plainAsset.status === 200 && plainAsset.headers['content-encoding'] === undefined && plainAsset.raw.toString('utf8') === assetSource && String(plainAsset.headers['content-length']) === String(Buffer.byteLength(assetSource)), JSON.stringify(plainAsset.headers))
     const traverse = await rawGet(mainServer.port, '/%2e%2e%2fsecret.txt')
     check('static traversal guard rejects escaping rendererDir (negative control)', traverse.status === 403 && !traverse.body.includes('DO-NOT-LEAK'), `${traverse.status} ${traverse.body}`)
   }

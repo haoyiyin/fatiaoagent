@@ -231,17 +231,6 @@ function WebUiHostOverlayInner(): JSX.Element {
         </div>
       ) : null}
 
-      <button
-        type="button"
-        className="ft-web-oauth-relay-fab"
-        onClick={() => {
-          setRelayResult(null)
-          setRelayOpen(true)
-        }}
-      >
-        {zh ? 'OAuth 回调' : 'OAuth relay'}
-      </button>
-
       {activeDialog?.kind === 'openDirectory' ? (
         <DirectoryPickerModal
           key={activeDialog.reqId}

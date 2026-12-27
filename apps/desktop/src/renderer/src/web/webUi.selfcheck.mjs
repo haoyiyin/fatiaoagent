@@ -438,6 +438,21 @@ await check('(5e) webMobile.css carries required WebUI/mobile markers', () => {
   assert.ok(cssRaw.includes('.ft-output-overlay'), 'missing full-screen output overlay styles')
 })
 
+await check('(5f) stray oauth relay FAB removed and mobile drawer uses row rail layout', () => {
+  const overlay = readFileSync(join(WEB_DIR, 'WebUiHostOverlay.tsx'), 'utf8')
+  assert.equal(overlay.includes('ft-web-oauth-relay-fab'), false, 'WebUiHostOverlay must not render an always-visible ft-web-oauth-relay-fab button')
+  assert.equal(cssRaw.includes('.ft-web-oauth-relay-fab'), false, 'webMobile.css must not define .ft-web-oauth-relay-fab')
+  assert.ok(overlay.includes('fatiao:web-oauth-relay'), 'webUi relay event listener must remain')
+  assert.ok(overlay.includes('ft-web-link-bar-btn'), 'notice bar relay trigger must remain')
+  const drawerBlock = cssRaw.slice(cssRaw.indexOf('.ft-mobile-nav-drawer {'), cssRaw.indexOf('.ft-mobile-nav-drawer {') + 600)
+  assert.match(drawerBlock, /flex-direction:\s*row/, 'mobile nav drawer must lay out children in a row')
+  assert.match(cssRaw, /\.ft-mobile-nav-drawer \.ft-bot-rail\s*\{[^}]*width:\s*52px/s, 'mobile drawer bot rail must be a 52px vertical strip')
+  assert.match(cssRaw, /\.ft-mobile-nav-drawer \.ft-bot-rail\s*\{[^}]*flex-direction:\s*column/s, 'mobile drawer bot rail must be vertical')
+  // Negative control: old horizontal rail snippet must fail the detector.
+  const oldSnippet = '.ft-mobile-nav-drawer .ft-bot-rail { display: flex; flex-direction: row; width: 100%; }'
+  assert.equal(/\.ft-mobile-nav-drawer \.ft-bot-rail\s*\{[^}]*width:\s*52px/s.test(oldSnippet), false)
+})
+
 // ── 6. WebUI bootstrap + shell wiring ──────────────────────────────────────
 const desktopRoot = resolve(here, '..', '..', '..', '..')
 const rendererSrc = resolve(here, '..')
@@ -475,6 +490,20 @@ await check('(6e) AppShell.tsx integrates MobileNavBar and useViewportMode', () 
   assert.ok(shell.includes('<MobileNavBar'), 'AppShell must render MobileNavBar')
   assert.ok(shell.includes('ft-mobile-nav-drawer'), 'AppShell must render the mobile navigation drawer')
   assert.ok(shell.includes("webMode ? '100dvh' : '100vh'"), 'AppShell must use 100dvh in web mode')
+})
+
+await check('(6e2) AppShell guards window.api?.platform and WebLoginGate uses Fatiao Agent brand', () => {
+  const shell = readSource(resolve(rendererSrc, 'layout', 'AppShell.tsx'))
+  assert.ok(shell.includes("window.api?.platform ?? 'linux'"), 'AppShell must guard window.api?.platform')
+  assert.equal(/window\.api\.platform/.test(shell), false, 'unguarded window.api.platform must not appear')
+  // Negative control: the old unguarded access is caught by the same detector.
+  assert.equal(/window\.api\.platform/.test('document.documentElement.dataset.platform = window.api.platform'), true)
+
+  const gate = readSource(resolve(rendererSrc, 'web', 'WebLoginGate.tsx'))
+  assert.ok(gate.includes("zh ? 'Fatiao Agent 登录' : 'Fatiao Agent Sign In'"), 'WebLoginGate title must use the Fatiao Agent brand')
+  assert.ok(gate.includes("'请输入服务端访问令牌以继续。'"), 'WebLoginGate zh subtitle must use the server access token copy')
+  assert.ok(gate.includes("'Enter your server access token to continue.'"), 'WebLoginGate en subtitle must use the server access token copy')
+  assert.equal(/desktop app|桌面应用/.test(gate), false, 'WebLoginGate must not reference desktop app')
 })
 
 await check('(6f) DesktopViewPanel.tsx integrates createTouchInputMapper', () => {

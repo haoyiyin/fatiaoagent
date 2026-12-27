@@ -48,7 +48,7 @@ import type { MainView } from './mainView'
 const { Sider } = Layout
 
 // Expose platform for chrome layout before first paint (constant; set at module load).
-document.documentElement.dataset.platform = window.api.platform
+document.documentElement.dataset.platform = window.api?.platform ?? 'linux'
 
 const defaultLayout: LayoutState = {
   siderCollapsed: false,

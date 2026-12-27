@@ -92,7 +92,14 @@ export function isWebRuntime(): boolean {
 export function markWebRuntime(): void {
   runtimeGlobal().__fatiaoWebRuntime = true
   if (typeof document !== 'undefined') {
-    document.documentElement.dataset.runtime = 'web'
+    const root = document.documentElement
+    root.dataset.runtime = 'web'
+    root.dataset.platform = 'linux'
+    if (!root.dataset.theme) {
+      root.dataset.theme = window.matchMedia?.('(prefers-color-scheme: dark)')?.matches
+        ? 'dark'
+        : 'light'
+    }
   }
 }
 

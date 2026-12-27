@@ -137,12 +137,12 @@ function WebLoginGateInner({ children }: WebLoginGateProps): JSX.Element {
     <div className="ft-web-login-page">
       <div className="ft-web-login-card">
         <div className="ft-web-login-title">
-          {zh ? '发条 WebUI 登录' : 'Fatiao WebUI Sign In'}
+          {zh ? 'Fatiao Agent 登录' : 'Fatiao Agent Sign In'}
         </div>
         <div className="ft-web-login-subtitle">
           {zh
-            ? '请输入桌面应用显示的访问令牌。'
-            : 'Enter the access token shown in the desktop app.'}
+            ? '请输入服务端访问令牌以继续。'
+            : 'Enter your server access token to continue.'}
         </div>
         {checking ? (
           <div className="ft-web-login-checking" role="status">
