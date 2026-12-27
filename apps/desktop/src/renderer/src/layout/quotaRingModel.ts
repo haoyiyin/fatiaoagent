@@ -167,7 +167,7 @@ export const DEFAULT_OAUTH_PROVIDER_CATALOG: OAuthProviderCatalogEntry[] = [
   // no device code, just an email + password form (`email_password`).
   {
     id: 'fatiaoai-oauth',
-    displayName: 'FatiaoAI',
+    displayName: 'Fatiao AI',
     authKinds: ['email_password'],
     quotaSupport: 'active',
     usageUrl: 'https://fatiaoai.com/console',

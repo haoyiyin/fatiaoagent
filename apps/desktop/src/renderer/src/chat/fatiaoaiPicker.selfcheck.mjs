@@ -191,7 +191,7 @@ check(
   FATIAOAI_LIVE_POLL_MS === 1_800_000 && FATIAOAI_LIVE_FOCUS_THROTTLE_MS === 300_000,
 )
 
-const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
+const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'Fatiao AI']])
 
 // Signed-out: a newly added model + updated discount + free model rebuild preview rows.
 {
@@ -199,7 +199,7 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
     options: [],
     loginPromptOptions: [
       {
-        label: 'FatiaoAI / GLM-5',
+        label: 'Fatiao AI / GLM-5',
         value: makeOAuthLoginModelValue('fatiaoai-oauth', 'glm-5'),
         providerId: 'fatiaoai-oauth',
         modelId: 'glm-5',
@@ -211,7 +211,7 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
     hasLiveCatalog: true,
   }
   const result = applyFatiaoAiCatalogSnapshot(state, {
-    providerName: 'FatiaoAI',
+    providerName: 'Fatiao AI',
     signedIn: false,
     fromFallback: false,
     runtimeChanged: false,
@@ -242,7 +242,7 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
   const state = {
     options: [
       {
-        label: 'FatiaoAI / GLM-5',
+        label: 'Fatiao AI / GLM-5',
         value: 'fatiaoai-oauth::glm-5',
         providerId: 'fatiaoai-oauth',
         modelId: 'glm-5',
@@ -250,7 +250,7 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
         badge: { text: '-60%', tone: 'discount' },
       },
       {
-        label: 'FatiaoAI / Free Old',
+        label: 'Fatiao AI / Free Old',
         value: 'fatiaoai-oauth::free-model',
         providerId: 'fatiaoai-oauth',
         modelId: 'free-model',
@@ -270,7 +270,7 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
     hasLiveCatalog: true,
   }
   const result = applyFatiaoAiCatalogSnapshot(state, {
-    providerName: 'FatiaoAI',
+    providerName: 'Fatiao AI',
     signedIn: true,
     fromFallback: false,
     runtimeChanged: false,
@@ -287,11 +287,11 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
     result.changed === true &&
       result.needsFullReload === false &&
       result.loginPromptOptions.length === 0 &&
-      glm?.label === 'FatiaoAI / GLM-5 Turbo' &&
+      glm?.label === 'Fatiao AI / GLM-5 Turbo' &&
       glm?.contextWindow === 200000 &&
       glm?.badge?.text === '省85%' &&
       glm?.badge?.tone === 'discount' &&
-      free?.label === 'FatiaoAI / Free Model' &&
+      free?.label === 'Fatiao AI / Free Model' &&
       free?.contextWindow === 128000 &&
       free?.badge?.text === '免费' &&
       free?.badge?.tone === 'free' &&
@@ -329,8 +329,8 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
 {
   const state = {
     options: [
-      { label: 'FatiaoAI / Paid A', value: 'fatiaoai-oauth::paid-a', providerId: 'fatiaoai-oauth', modelId: 'paid-a', badge: { text: '省60%', tone: 'discount' }, discountMeta: { savingsPct: 60 } },
-      { label: 'FatiaoAI / Newly Free', value: 'fatiaoai-oauth::newly-free', providerId: 'fatiaoai-oauth', modelId: 'newly-free', badge: { text: '省60%', tone: 'discount' }, discountMeta: { savingsPct: 60 } },
+      { label: 'Fatiao AI / Paid A', value: 'fatiaoai-oauth::paid-a', providerId: 'fatiaoai-oauth', modelId: 'paid-a', badge: { text: '省60%', tone: 'discount' }, discountMeta: { savingsPct: 60 } },
+      { label: 'Fatiao AI / Newly Free', value: 'fatiaoai-oauth::newly-free', providerId: 'fatiaoai-oauth', modelId: 'newly-free', badge: { text: '省60%', tone: 'discount' }, discountMeta: { savingsPct: 60 } },
       { label: 'Other / Model', value: 'other::m', providerId: 'other', modelId: 'm' },
     ],
     loginPromptOptions: [],
@@ -339,7 +339,7 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
     hasLiveCatalog: true,
   }
   const result = applyFatiaoAiCatalogSnapshot(state, {
-    providerName: 'FatiaoAI', signedIn: true, fromFallback: false, runtimeChanged: false,
+    providerName: 'Fatiao AI', signedIn: true, fromFallback: false, runtimeChanged: false,
     models: [
       { id: 'paid-a', name: 'Paid A', savingsPct: 60 },
       { id: 'newly-free', name: 'Newly Free', isFree: true },
@@ -360,7 +360,7 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
   const state = {
     options: [
       {
-        label: 'FatiaoAI / GLM-5',
+        label: 'Fatiao AI / GLM-5',
         value: 'fatiaoai-oauth::glm-5',
         providerId: 'fatiaoai-oauth',
         modelId: 'glm-5',
@@ -373,7 +373,7 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
     hasLiveCatalog: true,
   }
   const result = applyFatiaoAiCatalogSnapshot(state, {
-    providerName: 'FatiaoAI',
+    providerName: 'Fatiao AI',
     signedIn: true,
     fromFallback: false,
     runtimeChanged: true,
@@ -395,7 +395,7 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
     options: [],
     loginPromptOptions: [
       {
-        label: 'FatiaoAI / GLM-5',
+        label: 'Fatiao AI / GLM-5',
         value: makeOAuthLoginModelValue('fatiaoai-oauth', 'glm-5'),
         providerId: 'fatiaoai-oauth',
         modelId: 'glm-5',
@@ -407,7 +407,7 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
     hasLiveCatalog: true,
   }
   const result = applyFatiaoAiCatalogSnapshot(state, {
-    providerName: 'FatiaoAI',
+    providerName: 'Fatiao AI',
     signedIn: true,
     fromFallback: false,
     runtimeChanged: false,
@@ -427,7 +427,7 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
   const state = {
     options: [
       {
-        label: 'FatiaoAI / GLM-5',
+        label: 'Fatiao AI / GLM-5',
         value: 'fatiaoai-oauth::glm-5',
         providerId: 'fatiaoai-oauth',
         modelId: 'glm-5',
@@ -441,7 +441,7 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
     hasLiveCatalog: true,
   }
   const result = applyFatiaoAiCatalogSnapshot(state, {
-    providerName: 'FatiaoAI',
+    providerName: 'Fatiao AI',
     signedIn: true,
     fromFallback: true,
     runtimeChanged: false,
@@ -461,12 +461,12 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
 
 const loginRows = [
   {
-    label: 'FatiaoAI / GLM-5',
+    label: 'Fatiao AI / GLM-5',
     value: makeOAuthLoginModelValue('fatiaoai-oauth', 'glm-5'),
     badge: { text: '省60%', tone: 'discount' },
   },
   {
-    label: 'FatiaoAI / DeepSeek V4',
+    label: 'Fatiao AI / DeepSeek V4',
     value: makeOAuthLoginModelValue('fatiaoai-oauth', 'deepseek-v4'),
     badge: { text: '免费', tone: 'free' },
   },
@@ -490,9 +490,18 @@ check(
     byId.options[byId.options.length - 1].value === ADD_MODEL_OPTION_VALUE,
 )
 check(
-  'provider query matches every unauthenticated FatiaoAI row with add-model last',
+  'provider query matches every unauthenticated Fatiao AI row via provider id with add-model last',
   (() => {
     const r = filterModelPickerOptions(dropdownRows, 'fatiaoai')
+    return r.matchCount === 2 &&
+      r.options.length === 3 &&
+      r.options[2].value === ADD_MODEL_OPTION_VALUE
+  })(),
+)
+check(
+  'spaced display query matches every unauthenticated Fatiao AI row with add-model last',
+  (() => {
+    const r = filterModelPickerOptions(dropdownRows, 'fatiao ai')
     return r.matchCount === 2 &&
       r.options.length === 3 &&
       r.options[2].value === ADD_MODEL_OPTION_VALUE

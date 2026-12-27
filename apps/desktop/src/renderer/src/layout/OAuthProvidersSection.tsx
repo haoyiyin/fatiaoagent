@@ -1522,8 +1522,8 @@ export function OAuthProvidersSection(
             <span className={`ft-oauth-dot ${fatiaoStatusInfo.status === 'expired' ? 'ft-oauth-dot--danger' : fatiaoStatusInfo.status === 'action_required' || fatiaoStatusInfo.snapshot?.stale ? 'ft-oauth-dot--warn' : 'ft-oauth-dot--ok'}`} />
             <div className="ft-oauth-row-content">
               <div className="ft-oauth-row-name">
-                FatiaoAI
-                {fatiaoStatusInfo.planBadge && fatiaoStatusInfo.planBadge.trim().toLowerCase() !== 'fatiaoai' && <span className="ft-oauth-pill">{fatiaoStatusInfo.planBadge}</span>}
+                {t(locale, 'oauth.fatiao.sectionTitle')}
+                {fatiaoStatusInfo.planBadge && !['fatiaoai', 'fatiao ai'].includes(fatiaoStatusInfo.planBadge.trim().toLowerCase()) && <span className="ft-oauth-pill">{fatiaoStatusInfo.planBadge}</span>}
               </div>
               <div className="ft-oauth-row-meta">
                 {fatiaoStatusInfo.accountLabel && <span>{fatiaoStatusInfo.accountLabel}</span>}
