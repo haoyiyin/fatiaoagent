@@ -1,6 +1,37 @@
+import { readFileSync } from 'node:fs'
 import { resolve } from 'path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
+import { transformWithEsbuild } from 'vite'
 import react from '@vitejs/plugin-react'
+import { transformPreloadSourceForWeb } from './src/renderer/src/web/webPreloadTransform'
+
+// WebUI-only virtual module: the browser runtime loads the REAL preload source
+// through `webPreloadTransform` inside a lazy chunk, so desktop never downloads
+// or executes it while browser mode gets the exact `window.api` / `window.fatiao`.
+function fatiaoWebPreloadPlugin() {
+  const publicId = 'virtual:fatiao-web-preload'
+  const resolvedId = '\0virtual:fatiao-web-preload'
+  return {
+    name: 'fatiao-web-preload',
+    resolveId(id: string) {
+      if (id === publicId) return resolvedId
+      return null
+    },
+    load(id: string) {
+      if (id !== resolvedId) return null
+      const source = readFileSync(resolve('src/preload/index.ts'), 'utf8')
+      return transformPreloadSourceForWeb(source)
+    },
+    async transform(code: string, id: string) {
+      if (id !== resolvedId) return null
+      const result = await transformWithEsbuild(code, `${resolvedId}.ts`, {
+        loader: 'ts',
+        target: 'esnext',
+      })
+      return { code: result.code }
+    },
+  }
+}
 
 // Keep all outputs under apps/desktop/out (avoid monorepo-root ../../out on UNC/cwd edge cases)
 const outDir = resolve('out')
@@ -112,7 +143,7 @@ export default defineConfig(() => ({
         '@fatiao/shared': resolve('../../packages/shared/src/index.ts')
       }
     },
-    plugins: [react()],
+    plugins: [react(), fatiaoWebPreloadPlugin()],
     build: {
       outDir: resolve(outDir, 'renderer'),
       emptyOutDir: true,

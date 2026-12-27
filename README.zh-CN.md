@@ -5,14 +5,14 @@
 <h1 align="center">发条 (Fatiao)</h1>
 
 <p align="center">
-  <strong>基于 Electron + React + TypeScript 构建的本地优先桌面 AI Agent。</strong><br/>
+  <strong>基于 Electron + React + TypeScript 构建的本地优先 AI Agent，支持桌面端（Windows/macOS）与 Linux WebUI。</strong><br/>
   用自然语言描述任务——发条会自动选择工具、在操作系统沙箱内执行，并直接产出可编辑、可导出的文档、表格、演示文稿与文件。
 </p>
 
 <p align="center">
   <a href="https://github.com/haoyiyin/fatiaoagent/releases/latest"><img src="https://img.shields.io/github/v/release/haoyiyin/fatiaoagent?display_name=tag&style=flat-square" alt="最新版本" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0 协议" /></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey?style=flat-square" alt="Windows 与 macOS" />
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20WebUI-lightgrey?style=flat-square" alt="Windows、macOS 与 Linux WebUI" />
   <img src="https://img.shields.io/badge/stack-Electron%20%7C%20React%20%7C%20TypeScript-3178c6?style=flat-square" alt="技术栈" />
 </p>
 
@@ -33,7 +33,29 @@
 |---|---|---|
 | **Windows (x64)** | `windows-x64-Fatiao-Setup-*.exe` / `.zip` | 用户级 NSIS 安装包（`asInvoker`，无需管理员权限）或免安装 `.zip` 压缩包。 |
 | **macOS (Apple Silicon)** | `macos-arm64-Fatiao-*.dmg` / `.zip` | 需 macOS 13 及以上。开源构建采用临时签名（ad-hoc）；如首次打开被 Gatekeeper 拦截，在终端执行 `xattr -cr /Applications/Fatiao.app` 即可。 |
+| **Linux WebUI (amd64 / arm64)** | 一键安装脚本（`deploy/linux/install.sh`） | 支持 Docker Compose（`ghcr.io/haoyiyin/fatiaoagent-linux:latest`）或非 Docker 原生模式，详见 [deploy/linux/README.md](deploy/linux/README.md)。 |
 | **校验文件** | `SHA256SUMS.txt` | 可用于核对下载文件的 SHA-256 完整性。 |
+
+### Linux 一条命令一键部署
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash
+```
+
+- 自动检测 **Docker Compose**（`ghcr.io/haoyiyin/fatiaoagent-linux:latest`），不可用时回退到**非 Docker 原生模式**（适用于裸机、VPS、LXC、proot 以及没有 Docker 或 systemd 的容器）。
+- 纯 Node.js 服务端（无需 Electron / Xvfb），桌面与移动端自适应 WebUI，按需启动无头 Chromium CDP（内置实时浏览器与 HTML/Deck PDF 导出）并在空闲时自动回收（空闲常驻内存约 150 MB）。
+- 同时支持 `linux/amd64` 与 `linux/arm64`。
+
+通过管道传参或从本地仓库构建部署：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash -s -- --mode docker
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash -s -- --mode native
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash -s -- --port 18790 --bind 0.0.0.0
+./deploy/linux/install.sh --source-dir .
+```
+
+Nginx/Caddy HTTPS 反向代理配置与环境变量详见 [deploy/linux/README.md](deploy/linux/README.md)。
 
 ---
 
@@ -107,6 +129,9 @@ pnpm dev:desktop
 # 类型检查与生产构建（主进程 + Preload + 渲染层 + 沙箱 Worker）
 pnpm typecheck:desktop
 pnpm build:desktop
+
+# 构建纯 Node 的 Linux WebUI 服务端产物（apps/desktop/out/web/server.cjs）
+pnpm --filter fatiao-desktop run build:web-server
 
 # 运行自动化自检与隐私扫描门禁
 node apps/desktop/scripts/run-selfchecks.mjs

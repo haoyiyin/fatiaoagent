@@ -5,6 +5,7 @@ import { useSession } from '../state/SessionContext'
 import { workspaceMirrorOf, type WorkspaceLastError, type WorkspaceMirror } from '../state/workspaceMirror'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
+import { isWebRuntime } from '../web/webIpcClient'
 
 /**
  * WorkspacePanel — the SHELL around a slides-workbench `WebContentsView` tab.
@@ -339,6 +340,7 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
     const el = containerRef.current
     if (!el || !tabId) return
     const report = () => {
+      if (isWebRuntime()) return
       const r = el.getBoundingClientRect()
       void window.api.browser.setBounds({
         tabId,
@@ -353,7 +355,7 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
     report()
     return () => {
       ro.disconnect()
-      void window.api.browser.setBounds({ tabId, x: 0, y: 0, width: 0, height: 0 })
+      if (!isWebRuntime()) void window.api.browser.setBounds({ tabId, x: 0, y: 0, width: 0, height: 0 })
     }
   }, [tabId, showSurface])
 
@@ -408,6 +410,16 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [root, locale])
 
+  let webProxyPath = '/'
+  if (isWebRuntime() && !showSurface && typeof port === 'number' && port > 0 && mirror?.url) {
+    try {
+      const parsed = new URL(mirror.url)
+      webProxyPath = `${parsed.pathname || '/'}${parsed.search}${parsed.hash}`
+    } catch {
+      webProxyPath = '/'
+    }
+  }
+
   return (
     <div style={rootStyle}>
       <div style={toolbarStyle}>
@@ -429,6 +441,13 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
       </div>
 
       <div ref={containerRef} style={containerStyle}>
+        {isWebRuntime() && !showSurface && typeof port === 'number' && port > 0 ? (
+          <iframe
+            title={workspaceRootBasename(root)}
+            src={`/api/proxy/workspace/${port}${webProxyPath}`}
+            style={{ width: '100%', height: '100%', border: 0, display: 'block', pointerEvents: 'auto' }}
+          />
+        ) : null}
         {showSurface && (
           <div style={surfaceStyle}>
             {showsInstallGuidance(status, toolchainMissing) ? (

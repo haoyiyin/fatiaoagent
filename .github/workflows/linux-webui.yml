@@ -1,0 +1,350 @@
+name: Linux WebUI
+
+on:
+  workflow_dispatch:
+    inputs:
+      push:
+        description: 'Push the multi-arch image to GHCR'
+        required: false
+        type: boolean
+        default: false
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    paths:
+      - 'apps/desktop/src/main/web/**'
+      - 'apps/desktop/src/renderer/src/web/**'
+      - 'deploy/linux/**'
+      - '.github/workflows/linux-webui.yml'
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '24'
+  PNPM_VERSION: '9.15.0'
+  NODE_OPTIONS: --max-old-space-size=4096
+
+concurrency:
+  group: linux-webui-${{ github.event_name }}-${{ github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test-webui:
+    name: Typecheck, build, and selfchecks (WebUI)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck desktop
+        run: pnpm typecheck:desktop
+
+      - name: Build renderer, worker, and WebUI server
+        run: |
+          set -euo pipefail
+          pnpm --filter fatiao-desktop run build
+          pnpm --filter fatiao-desktop run build:web-server
+
+      - name: Run Linux WebUI selfchecks
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          main_checks=(apps/desktop/src/main/web/*.selfcheck.mjs)
+          renderer_checks=(apps/desktop/src/renderer/src/web/*.selfcheck.mjs)
+          deploy_checks=(deploy/linux/deploy.selfcheck.mjs)
+          if [ "${#main_checks[@]}" -eq 0 ]; then
+            echo "::error::No apps/desktop/src/main/web/*.selfcheck.mjs files matched" >&2
+            exit 1
+          fi
+          if [ "${#renderer_checks[@]}" -eq 0 ]; then
+            echo "::error::No apps/desktop/src/renderer/src/web/*.selfcheck.mjs files matched" >&2
+            exit 1
+          fi
+          for f in "${main_checks[@]}" "${renderer_checks[@]}"; do
+            echo "==> $f"
+            node --import tsx "$f"
+          done
+          for f in "${deploy_checks[@]}"; do
+            echo "==> $f"
+            node "$f"
+          done
+
+  build-tarballs:
+    name: Standalone tarball (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            platform: linux-x64
+            runner: ubuntu-latest
+          - arch: arm64
+            platform: linux-arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build renderer, worker, and WebUI server
+        run: |
+          set -euo pipefail
+          pnpm --filter fatiao-desktop run build
+          pnpm --filter fatiao-desktop run build:web-server
+          node apps/desktop/scripts/stage-office-engine.mjs --platform linux-x64
+
+      - name: Assemble standalone tarball
+        env:
+          ARCH: ${{ matrix.arch }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          pnpm prune --prod --ignore-scripts || pnpm install --prod --frozen-lockfile --ignore-scripts
+          stage="staging/fatiao-agent-${PLATFORM}"
+          rm -rf staging
+          mkdir -p "$stage/apps/desktop/out/main" "$stage/packages/shared"
+          cp package.json "$stage/package.json"
+          cp -a node_modules "$stage/node_modules"
+          cp -a packages/shared/. "$stage/packages/shared/"
+          cp apps/desktop/package.json "$stage/apps/desktop/package.json"
+          cp -a apps/desktop/out/web "$stage/apps/desktop/out/web"
+          cp -a apps/desktop/out/renderer "$stage/apps/desktop/out/renderer"
+          cp apps/desktop/out/main/agentWorker.js "$stage/apps/desktop/out/main/agentWorker.js"
+          cp apps/desktop/out/main/modelRuntime.mjs "$stage/apps/desktop/out/main/modelRuntime.mjs"
+          cp -a apps/desktop/resources "$stage/apps/desktop/resources"
+          tar -C staging -czf "fatiao-agent-linux-${ARCH}.tar.gz" "fatiao-agent-${PLATFORM}"
+          sha256sum "fatiao-agent-linux-${ARCH}.tar.gz" > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fatiao-agent-linux-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            fatiao-agent-linux-${{ matrix.arch }}.tar.gz
+            SHA256SUMS
+
+  build-docker:
+    name: Docker image (${{ matrix.platform }})
+    needs: test-webui
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Decide whether to push
+        id: publish
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          INPUT_PUSH: ${{ inputs.push }}
+        run: |
+          push=false
+          if [ "$EVENT_NAME" = "push" ] && [ "${REF#refs/tags/v}" != "$REF" ]; then
+            push=true
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PUSH" = "true" ]; then
+            push=true
+          fi
+          owner=$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          echo "push=$push" >> "$GITHUB_OUTPUT"
+          echo "owner=$owner" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        if: steps.publish.outputs.push == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build Docker image (load for smoke test)
+        if: steps.publish.outputs.push != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/linux/Dockerfile
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: fatiao-agent-linux:ci-${{ matrix.arch }}
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+          cache-to: type=gha,scope=docker-${{ matrix.arch }},mode=max
+
+      - name: Smoke test container (/api/health + Chromium)
+        if: steps.publish.outputs.push != 'true'
+        run: |
+          set -euo pipefail
+          docker run -d --name fatiao-smoke --init --shm-size=512m \
+            -p 127.0.0.1:18790:18790 "fatiao-agent-linux:ci-${{ matrix.arch }}"
+          trap 'docker rm -f fatiao-smoke >/dev/null 2>&1 || true' EXIT
+          health=""
+          for _ in $(seq 1 45); do
+            if health="$(curl -fsS http://127.0.0.1:18790/api/health 2>/dev/null)"; then
+              break
+            fi
+            sleep 1
+          done
+          if [ -z "$health" ]; then
+            echo "Container did not become healthy in 45s" >&2
+            docker logs fatiao-smoke >&2 || true
+            exit 1
+          fi
+          docker exec -e HEALTH_JSON="$health" fatiao-smoke node -e '
+            const h = JSON.parse(process.env.HEALTH_JSON)
+            if (h.ok !== true) throw new Error("health.ok !== true")
+            if (h.runtime !== "web") throw new Error("health.runtime !== web")
+            if (h.chromium?.available !== true) throw new Error("chromium.available !== true")
+            if (h.chromium?.running !== false) throw new Error("chromium.running !== false")
+            console.log("health OK:", JSON.stringify(h))
+          '
+          docker exec fatiao-smoke uname -m
+          docker exec fatiao-smoke /usr/bin/chromium --version
+
+      - name: Build and push Docker image by digest
+        id: build_push
+        if: steps.publish.outputs.push == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/linux/Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=ghcr.io/${{ steps.publish.outputs.owner }}/fatiaoagent-linux,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+          cache-to: type=gha,scope=docker-${{ matrix.arch }},mode=max
+
+      - name: Export image digest
+        if: steps.publish.outputs.push == 'true'
+        env:
+          DIGEST: ${{ steps.build_push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+
+      - name: Upload digest artifact
+        if: steps.publish.outputs.push == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-digest-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge-docker-manifest:
+    name: Publish multi-arch Docker manifest
+    needs: build-docker
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.push == true)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: docker-digest-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create and inspect multi-arch manifest
+        run: |
+          set -euo pipefail
+          owner=$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          image="ghcr.io/${owner}/fatiaoagent-linux"
+          tags=(--tag "${image}:latest" --tag "${image}:${GITHUB_SHA}")
+          if [ "${GITHUB_REF#refs/tags/v}" != "$GITHUB_REF" ]; then
+            tags+=(--tag "${image}:${GITHUB_REF_NAME}")
+          fi
+          digests=()
+          for file in /tmp/digests/*; do
+            [ -f "$file" ] || continue
+            digests+=("${image}@sha256:$(basename "$file")")
+          done
+          [ "${#digests[@]}" -gt 0 ] || { echo "No image digests found" >&2; exit 1; }
+          docker buildx imagetools create "${tags[@]}" "${digests[@]}"
+          docker buildx imagetools inspect "${image}:latest"
+
+  publish-tarballs:
+    name: Publish Linux tarballs to GitHub Release
+    needs: build-tarballs
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download tarball artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: fatiao-agent-linux-*
+
+      - name: Collect release assets and checksums
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          cp artifacts/fatiao-agent-linux-x64/fatiao-agent-linux-x64.tar.gz release-assets/
+          cp artifacts/fatiao-agent-linux-arm64/fatiao-agent-linux-arm64.tar.gz release-assets/
+          (cd release-assets && sha256sum fatiao-agent-linux-*.tar.gz > SHA256SUMS-linux.txt)
+          cat release-assets/SHA256SUMS-linux.txt
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "$REPO" --title "Fatiao $TAG" --generate-notes || gh release view "$TAG" -R "$REPO"
+          fi
+          gh release upload "$TAG" release-assets/* -R "$REPO" --clobber

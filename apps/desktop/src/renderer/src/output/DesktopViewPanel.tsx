@@ -19,6 +19,7 @@ import { ArrowLeftOutlined, ArrowRightOutlined, HomeOutlined, ReloadOutlined, Li
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
+import { createTouchInputMapper } from '../web/touchToMouse'
 
 const toolbarStyle: CSSProperties = {
   display: 'flex',
@@ -129,6 +130,7 @@ function surfaceStyle(inControl: boolean): CSSProperties {
     justifyContent: 'center',
     overflow: 'hidden',
     outline: 'none',
+    touchAction: inControl ? 'none' : 'auto',
     boxShadow: 'inset 0 0 0 ' + (inControl ? '2px' : '1px') + ' var(--ft-desktop-view-edge, rgba(0,0,0,0.08))',
   }
 }
@@ -492,6 +494,50 @@ export default function DesktopViewPanel({
     },
     [state.width, state.height],
   )
+  const toPointRef = useRef(toPoint)
+  toPointRef.current = toPoint
+  const touchMapperRef = useRef<ReturnType<typeof createTouchInputMapper> | null>(null)
+
+  useEffect(() => {
+    if (!inControl) {
+      touchMapperRef.current?.dispose()
+      touchMapperRef.current = null
+      return
+    }
+    const mapper = createTouchInputMapper({
+      toPoint: (clientX, clientY) => toPointRef.current({ clientX, clientY }),
+      emit: (ev) => {
+        void api.sendInput(ev as DesktopViewInputEvent)
+      },
+    })
+    touchMapperRef.current = mapper
+    return () => {
+      mapper.dispose()
+      if (touchMapperRef.current === mapper) touchMapperRef.current = null
+    }
+  }, [inControl, api])
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!inControl) return
+    e.preventDefault()
+    touchMapperRef.current?.onTouchStart(e.touches)
+  }
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!inControl) return
+    e.preventDefault()
+    touchMapperRef.current?.onTouchMove(e.touches)
+  }
+
+  const handleTouchEnd = () => {
+    if (!inControl) return
+    touchMapperRef.current?.onTouchEnd()
+  }
+
+  const handleTouchCancel = () => {
+    if (!inControl) return
+    touchMapperRef.current?.onTouchEnd()
+  }
 
   const takeOver = useCallback(async () => {
     const res = await api.takeOver()
@@ -774,6 +820,10 @@ export default function DesktopViewPanel({
         onMouseUp={onMouseUp}
         onMouseMove={onMouseMove}
         onWheel={onWheel}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
         onContextMenu={(e) => e.preventDefault()}
       >
         {viewerUrl && mode === 'linux' ? (
