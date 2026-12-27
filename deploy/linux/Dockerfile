@@ -38,7 +38,7 @@ RUN pnpm install --frozen-lockfile
 COPY packages/shared ./packages/shared
 COPY apps/desktop ./apps/desktop
 
-RUN pnpm --filter fatiao-desktop run build \
+RUN NODE_OPTIONS=--max-old-space-size=4096 pnpm --filter fatiao-desktop run build \
  && pnpm --filter fatiao-desktop run build:web-server \
  && node apps/desktop/scripts/stage-office-engine.mjs --platform linux-x64
 
@@ -60,6 +60,9 @@ RUN set -eux; \
 # fonts, tini PID 1, non-root fatiao user, and the built WebUI runtime.
 # ---------------------------------------------------------------------------
 FROM node:24-bookworm-slim AS runtime
+
+LABEL org.opencontainers.image.source="https://github.com/haoyiyin/fatiaoagent"
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 
 ENV DEBIAN_FRONTEND=noninteractive
 

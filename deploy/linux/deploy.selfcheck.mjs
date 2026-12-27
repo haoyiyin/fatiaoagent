@@ -183,6 +183,30 @@ try {
   check(!/^\[dry-run\] mode: docker$/m.test(autoDry.stdout), 'auto dry-run must not select docker when docker is hidden')
   check(!existsSync(join(scratch, 'auto-install')), 'auto --dry-run must not create install dir')
 
+  // Release URL resolution: `latest` uses GitHub's /releases/latest/download alias,
+  // explicit tags use /releases/download/<tag>, and script executes safely over stdin.
+  const latestDry = run(bashBin, [installScript, '--dry-run', '--mode', 'native', '--release-tag', 'latest'])
+  eq(latestDry.status, 0, `native dry-run with --release-tag latest failed: ${latestDry.stderr}`)
+  check(
+    latestDry.stdout.includes('https://github.com/haoyiyin/fatiaoagent/releases/latest/download/fatiao-agent-linux-'),
+    'latest dry-run must print the /releases/latest/download/ tarball URL'
+  )
+  check(
+    !latestDry.stdout.includes('/releases/download/latest/'),
+    'latest dry-run must not print /releases/download/latest/'
+  )
+  const explicitDry = run(bashBin, [installScript, '--dry-run', '--mode', 'native', '--release-tag', 'v1.2.3'])
+  eq(explicitDry.status, 0, `native dry-run with explicit tag failed: ${explicitDry.stderr}`)
+  check(
+    explicitDry.stdout.includes('https://github.com/haoyiyin/fatiaoagent/releases/download/v1.2.3/fatiao-agent-linux-'),
+    'explicit tag dry-run must print the /releases/download/v1.2.3/ tarball URL'
+  )
+  const pipedDry = run(bashBin, ['-s', '--', '--dry-run', '--mode', 'auto'], {
+    input: read('deploy/linux/install.sh')
+  })
+  eq(pipedDry.status, 0, `piped install.sh dry-run failed: ${pipedDry.stderr}`)
+  check(pipedDry.stdout.includes('Fatiao Agent Linux WebUI installer'), 'piped install.sh must print the dry-run plan')
+
   // -------------------------------------------------------------------------
   // 3. entrypoint.sh contract
   // -------------------------------------------------------------------------
@@ -230,6 +254,9 @@ try {
   check(dockerfile.includes('out/main/modelRuntime.mjs'), 'Dockerfile must copy out/main/modelRuntime.mjs')
   check(dockerfile.includes('out/renderer'), 'Dockerfile must copy out/renderer')
   check(dockerfile.includes('apps/desktop/resources'), 'Dockerfile must copy resources')
+  check(dockerfile.includes('org.opencontainers.image.source'), 'Dockerfile must declare OCI source label')
+  check(dockerfile.includes('org.opencontainers.image.licenses'), 'Dockerfile must declare OCI license label')
+  check(dockerfile.includes('max-old-space-size=4096'), 'Dockerfile build must raise Node heap to 4096 MB for QEMU/arm64 builds')
 
   // -------------------------------------------------------------------------
   // 5. docker-compose.yml contract
@@ -316,6 +343,24 @@ try {
     '/api/health'
   ]) {
     check(readme.toLowerCase().includes(topic.toLowerCase()), `README must document ${topic}`)
+  }
+  check(!readme.includes('v3.6.6'), 'deploy README must not hardcode a release tag')
+
+  // -------------------------------------------------------------------------
+  // 8. Root READMEs: one-command installer, Linux WebUI docs, channel badge
+  // -------------------------------------------------------------------------
+  const installSnippet = 'curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash'
+  for (const rel of ['README.md', 'README.zh-CN.md', 'README.ja.md', 'README.ko.md', 'deploy/linux/README.md']) {
+    const text = read(rel)
+    check(text.includes(installSnippet), `${rel} must include the one-command install snippet`)
+  }
+  for (const rel of ['README.md', 'README.zh-CN.md', 'README.ja.md', 'README.ko.md']) {
+    const text = read(rel)
+    check(text.includes('deploy/linux/README.md'), `${rel} must link to deploy/linux/README.md`)
+    check(text.includes('platform-Windows%20%7C%20macOS%20%7C%20Linux%20WebUI-lightgrey'), `${rel} must show the Linux WebUI platform badge`)
+    check(text.includes('| **Linux WebUI'), `${rel} must include a Linux WebUI download table row`)
+    const checksumRowCount = text.split('`SHA256SUMS.txt`').length - 1
+    check(checksumRowCount === 1, `${rel} must contain exactly one SHA256SUMS.txt Checksums row (found ${checksumRowCount})`)
   }
 } finally {
   for (const p of tmpPaths) {

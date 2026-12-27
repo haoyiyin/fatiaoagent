@@ -7,17 +7,6 @@
 # Usage: bash deploy/linux/install.sh --help
 set -euo pipefail
 
-MODE="auto"
-PORT="18790"
-BIND="127.0.0.1"
-INSTALL_DIR=""
-DATA_DIR=""
-TOKEN=""
-SOURCE_DIR=""
-RELEASE_TAG="latest"
-NO_START=0
-DRY_RUN=0
-
 die() {
   echo "ERROR: $*" >&2
   exit 1
@@ -45,7 +34,7 @@ Options:
   --source-dir <repo_dir>     Use a local repository checkout instead of a release
                               (links source in native mode; builds image in Docker mode)
   --release-tag <tag>         GitHub Release tag for native tarball downloads
-                              (default: latest)
+                              (default: latest; explicit tag like vX.Y.Z)
   --no-start                  Install/configure only; do not start the service
   --dry-run                   Print the plan (mode, arch, paths, commands) and exit
                               without modifying the system
@@ -54,109 +43,9 @@ Options:
 Examples:
   sudo bash deploy/linux/install.sh
   bash deploy/linux/install.sh --mode native --source-dir .
-  bash deploy/linux/install.sh --mode native --release-tag v3.6.6 --port 18790
+  bash deploy/linux/install.sh --mode native --release-tag vX.Y.Z --port 18790
 EOF
 }
-
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --mode)
-      [ $# -ge 2 ] || die "--mode requires a value"
-      MODE="$2"; shift 2 ;;
-    --mode=*)
-      MODE="${1#*=}"; shift ;;
-    --port)
-      [ $# -ge 2 ] || die "--port requires a value"
-      PORT="$2"; shift 2 ;;
-    --port=*)
-      PORT="${1#*=}"; shift ;;
-    --bind)
-      [ $# -ge 2 ] || die "--bind requires a value"
-      BIND="$2"; shift 2 ;;
-    --bind=*)
-      BIND="${1#*=}"; shift ;;
-    --dir)
-      [ $# -ge 2 ] || die "--dir requires a value"
-      INSTALL_DIR="$2"; shift 2 ;;
-    --dir=*)
-      INSTALL_DIR="${1#*=}"; shift ;;
-    --data-dir)
-      [ $# -ge 2 ] || die "--data-dir requires a value"
-      DATA_DIR="$2"; shift 2 ;;
-    --data-dir=*)
-      DATA_DIR="${1#*=}"; shift ;;
-    --token)
-      [ $# -ge 2 ] || die "--token requires a value"
-      TOKEN="$2"; shift 2 ;;
-    --token=*)
-      TOKEN="${1#*=}"; shift ;;
-    --source-dir)
-      [ $# -ge 2 ] || die "--source-dir requires a value"
-      SOURCE_DIR="$2"; shift 2 ;;
-    --source-dir=*)
-      SOURCE_DIR="${1#*=}"; shift ;;
-    --release-tag)
-      [ $# -ge 2 ] || die "--release-tag requires a value"
-      RELEASE_TAG="$2"; shift 2 ;;
-    --release-tag=*)
-      RELEASE_TAG="${1#*=}"; shift ;;
-    --no-start)
-      NO_START=1; shift ;;
-    --dry-run)
-      DRY_RUN=1; shift ;;
-    -h|--help)
-      usage; exit 0 ;;
-    *)
-      die "unknown option: $1 (use --help)" ;;
-  esac
-done
-
-case "$MODE" in
-  auto|docker|native) ;;
-  *) die "invalid --mode: $MODE (expected auto, docker, or native)" ;;
-esac
-case "$PORT" in
-  ''|*[!0-9]*) die "invalid --port: $PORT" ;;
-esac
-[ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "invalid --port: $PORT (1-65535)"
-[ -n "$BIND" ] || die "--bind must not be empty"
-[ -n "$RELEASE_TAG" ] || die "--release-tag must not be empty"
-
-IS_ROOT=0
-if [ "$(id -u)" -eq 0 ]; then
-  IS_ROOT=1
-fi
-
-if [ -z "$INSTALL_DIR" ]; then
-  if [ "$IS_ROOT" -eq 1 ]; then
-    INSTALL_DIR="/opt/fatiao-agent"
-  else
-    INSTALL_DIR="$HOME/.local/share/fatiao-agent"
-  fi
-fi
-case "$INSTALL_DIR" in
-  /*) ;;
-  *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
-esac
-[ "$INSTALL_DIR" = "/" ] && die "--dir must not be the filesystem root"
-INSTALL_DIR="${INSTALL_DIR%/}"
-
-RAW_ARCH="$(uname -m)"
-case "$RAW_ARCH" in
-  x86_64|amd64)
-    ARCH_LABEL="x64"
-    PLATFORM_TAG="linux-x64"
-    DOCKER_PLATFORM="linux/amd64"
-    ;;
-  aarch64|arm64)
-    ARCH_LABEL="arm64"
-    PLATFORM_TAG="linux-arm64"
-    DOCKER_PLATFORM="linux/arm64"
-    ;;
-  *)
-    die "unsupported architecture: $RAW_ARCH (supported: x86_64/amd64 and aarch64/arm64)"
-    ;;
-esac
 
 docker_available() {
   command -v docker >/dev/null 2>&1 || return 1
@@ -166,49 +55,6 @@ docker_available() {
   fi
   command -v docker-compose >/dev/null 2>&1
 }
-
-REQUESTED_MODE="$MODE"
-if [ "$MODE" = "auto" ]; then
-  if docker_available; then
-    MODE="docker"
-  else
-    MODE="native"
-  fi
-fi
-
-if [ -z "$DATA_DIR" ]; then
-  if [ "$MODE" = "docker" ]; then
-    DATA_DIR="$INSTALL_DIR/data"
-  else
-    DATA_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/Fatiao"
-  fi
-fi
-case "$DATA_DIR" in
-  /*) ;;
-  *) DATA_DIR="$PWD/$DATA_DIR" ;;
-esac
-DATA_DIR="${DATA_DIR%/}"
-[ -n "$DATA_DIR" ] || die "--data-dir must not be empty"
-
-if [ -n "$SOURCE_DIR" ]; then
-  case "$SOURCE_DIR" in
-    /*) ;;
-    *) SOURCE_DIR="$PWD/$SOURCE_DIR" ;;
-  esac
-  SOURCE_DIR="${SOURCE_DIR%/}"
-fi
-
-COMPOSE_CMD=(docker compose)
-if [ "$MODE" = "docker" ]; then
-  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-    COMPOSE_CMD=(docker compose)
-  elif command -v docker-compose >/dev/null 2>&1; then
-    COMPOSE_CMD=(docker-compose)
-  fi
-fi
-
-TARBALL_NAME="fatiao-agent-${PLATFORM_TAG}.tar.gz"
-RELEASES_BASE="${FATIAO_RELEASES_URL:-https://github.com/haoyiyin/fatiaoagent/releases/download}/${RELEASE_TAG}"
 
 generate_token() {
   if command -v openssl >/dev/null 2>&1; then
@@ -226,9 +72,6 @@ env_quote() {
   printf "'%s'" "$s"
 }
 
-# ---------------------------------------------------------------------------
-# Dry-run plan (pure stdout; no filesystem or service mutations)
-# ---------------------------------------------------------------------------
 dry_run_plan() {
   echo "[dry-run] Fatiao Agent Linux WebUI installer"
   echo "[dry-run] mode: $MODE"
@@ -281,7 +124,7 @@ dry_run_plan() {
     if [ -n "$SOURCE_DIR" ]; then
       echo "  link $INSTALL_DIR/app -> $SOURCE_DIR (building if out/web/server.cjs is absent)"
     else
-      echo "  download $RELEASES_BASE/$TARBALL_NAME and verify SHA256SUMS"
+      echo "  download $RELEASES_BASE/$TARBALL_NAME and verify SHA256SUMS.txt/SHA256SUMS"
       echo "  extract into $INSTALL_DIR/app"
     fi
     echo "  write $INSTALL_DIR/env (mode 0600)"
@@ -292,11 +135,6 @@ dry_run_plan() {
     echo "  fatiao-agent-web status|stop|restart|logs|foreground"
   fi
 }
-
-if [ "$DRY_RUN" -eq 1 ]; then
-  dry_run_plan
-  exit 0
-fi
 
 wait_for_health() {
   local host="$BIND"
@@ -337,9 +175,6 @@ print_access_summary() {
   fi
 }
 
-# ---------------------------------------------------------------------------
-# Docker Compose installation
-# ---------------------------------------------------------------------------
 write_docker_compose() {
   local compose_file="$1"
   local build_context="${2:-}"
@@ -439,9 +274,6 @@ install_docker() {
   print_access_summary
 }
 
-# ---------------------------------------------------------------------------
-# Native (non-Docker) installation
-# ---------------------------------------------------------------------------
 print_node_instructions() {
   cat >&2 <<'EOF'
 Node.js 22+ is required for Fatiao Agent native mode, but `node` was not found
@@ -777,17 +609,23 @@ install_native() {
       die "download failed: $url (use --source-dir for a local checkout, or check --release-tag)"
     fi
 
-    if curl -fsSL "${RELEASES_BASE}/SHA256SUMS" -o "$download_dir/SHA256SUMS" 2>/dev/null; then
+    local sums_name=""
+    if curl -fsSL "${RELEASES_BASE}/SHA256SUMS.txt" -o "$download_dir/SHA256SUMS" 2>/dev/null; then
+      sums_name="SHA256SUMS.txt"
+    elif curl -fsSL "${RELEASES_BASE}/SHA256SUMS" -o "$download_dir/SHA256SUMS" 2>/dev/null; then
+      sums_name="SHA256SUMS"
+    fi
+    if [ -n "$sums_name" ]; then
       if grep -E "[ *]${TARBALL_NAME}\$" "$download_dir/SHA256SUMS" > "$download_dir/expected.sum"; then
         if ! (cd "$download_dir" && sha256sum -c expected.sum); then
           rm -rf "$download_dir"
           die "SHA256 verification failed for $TARBALL_NAME"
         fi
       else
-        echo "WARNING: $TARBALL_NAME not listed in SHA256SUMS; skipping checksum verification" >&2
+        echo "WARNING: $TARBALL_NAME not listed in $sums_name; skipping checksum verification" >&2
       fi
     else
-      echo "WARNING: SHA256SUMS not available at ${RELEASES_BASE}/SHA256SUMS; skipping checksum verification" >&2
+      echo "WARNING: SHA256SUMS.txt / SHA256SUMS not available at ${RELEASES_BASE}; skipping checksum verification" >&2
     fi
 
     if ! tar -xzf "$download_dir/$TARBALL_NAME" -C "$download_dir"; then
@@ -839,8 +677,202 @@ install_native() {
   print_access_summary
 }
 
-if [ "$MODE" = "docker" ]; then
-  install_docker
-else
-  install_native
-fi
+main() {
+  MODE="auto"
+  PORT="18790"
+  BIND="127.0.0.1"
+  INSTALL_DIR=""
+  DATA_DIR=""
+  TOKEN=""
+  SOURCE_DIR=""
+  RELEASE_TAG="latest"
+  NO_START=0
+  DRY_RUN=0
+
+
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --mode)
+        [ $# -ge 2 ] || die "--mode requires a value"
+        MODE="$2"; shift 2 ;;
+      --mode=*)
+        MODE="${1#*=}"; shift ;;
+      --port)
+        [ $# -ge 2 ] || die "--port requires a value"
+        PORT="$2"; shift 2 ;;
+      --port=*)
+        PORT="${1#*=}"; shift ;;
+      --bind)
+        [ $# -ge 2 ] || die "--bind requires a value"
+        BIND="$2"; shift 2 ;;
+      --bind=*)
+        BIND="${1#*=}"; shift ;;
+      --dir)
+        [ $# -ge 2 ] || die "--dir requires a value"
+        INSTALL_DIR="$2"; shift 2 ;;
+      --dir=*)
+        INSTALL_DIR="${1#*=}"; shift ;;
+      --data-dir)
+        [ $# -ge 2 ] || die "--data-dir requires a value"
+        DATA_DIR="$2"; shift 2 ;;
+      --data-dir=*)
+        DATA_DIR="${1#*=}"; shift ;;
+      --token)
+        [ $# -ge 2 ] || die "--token requires a value"
+        TOKEN="$2"; shift 2 ;;
+      --token=*)
+        TOKEN="${1#*=}"; shift ;;
+      --source-dir)
+        [ $# -ge 2 ] || die "--source-dir requires a value"
+        SOURCE_DIR="$2"; shift 2 ;;
+      --source-dir=*)
+        SOURCE_DIR="${1#*=}"; shift ;;
+      --release-tag)
+        [ $# -ge 2 ] || die "--release-tag requires a value"
+        RELEASE_TAG="$2"; shift 2 ;;
+      --release-tag=*)
+        RELEASE_TAG="${1#*=}"; shift ;;
+      --no-start)
+        NO_START=1; shift ;;
+      --dry-run)
+        DRY_RUN=1; shift ;;
+      -h|--help)
+        usage; exit 0 ;;
+      *)
+        die "unknown option: $1 (use --help)" ;;
+    esac
+  done
+
+  case "$MODE" in
+    auto|docker|native) ;;
+    *) die "invalid --mode: $MODE (expected auto, docker, or native)" ;;
+  esac
+  case "$PORT" in
+    ''|*[!0-9]*) die "invalid --port: $PORT" ;;
+  esac
+  [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "invalid --port: $PORT (1-65535)"
+  [ -n "$BIND" ] || die "--bind must not be empty"
+  [ -n "$RELEASE_TAG" ] || die "--release-tag must not be empty"
+
+  IS_ROOT=0
+  if [ "$(id -u)" -eq 0 ]; then
+    IS_ROOT=1
+  fi
+
+  if [ -z "$INSTALL_DIR" ]; then
+    if [ "$IS_ROOT" -eq 1 ]; then
+      INSTALL_DIR="/opt/fatiao-agent"
+    else
+      INSTALL_DIR="$HOME/.local/share/fatiao-agent"
+    fi
+  fi
+  case "$INSTALL_DIR" in
+    /*) ;;
+    *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
+  esac
+  [ "$INSTALL_DIR" = "/" ] && die "--dir must not be the filesystem root"
+  INSTALL_DIR="${INSTALL_DIR%/}"
+
+  RAW_ARCH="$(uname -m)"
+  case "$RAW_ARCH" in
+    x86_64|amd64)
+      ARCH_LABEL="x64"
+      PLATFORM_TAG="linux-x64"
+      DOCKER_PLATFORM="linux/amd64"
+      ;;
+    aarch64|arm64)
+      ARCH_LABEL="arm64"
+      PLATFORM_TAG="linux-arm64"
+      DOCKER_PLATFORM="linux/arm64"
+      ;;
+    *)
+      die "unsupported architecture: $RAW_ARCH (supported: x86_64/amd64 and aarch64/arm64)"
+      ;;
+  esac
+
+
+  REQUESTED_MODE="$MODE"
+  if [ "$MODE" = "auto" ]; then
+    if docker_available; then
+      MODE="docker"
+    else
+      MODE="native"
+    fi
+  fi
+
+  if [ -z "$DATA_DIR" ]; then
+    if [ "$MODE" = "docker" ]; then
+      DATA_DIR="$INSTALL_DIR/data"
+    else
+      DATA_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/Fatiao"
+    fi
+  fi
+  case "$DATA_DIR" in
+    /*) ;;
+    *) DATA_DIR="$PWD/$DATA_DIR" ;;
+  esac
+  DATA_DIR="${DATA_DIR%/}"
+  [ -n "$DATA_DIR" ] || die "--data-dir must not be empty"
+
+  if [ -n "$SOURCE_DIR" ]; then
+    case "$SOURCE_DIR" in
+      /*) ;;
+      *) SOURCE_DIR="$PWD/$SOURCE_DIR" ;;
+    esac
+    SOURCE_DIR="${SOURCE_DIR%/}"
+  fi
+
+  COMPOSE_CMD=(docker compose)
+  if [ "$MODE" = "docker" ]; then
+    if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+      COMPOSE_CMD=(docker compose)
+    elif command -v docker-compose >/dev/null 2>&1; then
+      COMPOSE_CMD=(docker-compose)
+    fi
+  fi
+
+  TARBALL_NAME="fatiao-agent-${PLATFORM_TAG}.tar.gz"
+  if [ -n "${FATIAO_RELEASES_URL:-}" ]; then
+    RELEASES_BASE="${FATIAO_RELEASES_URL%/}/${RELEASE_TAG}"
+  elif [ "$RELEASE_TAG" = "latest" ]; then
+    RELEASES_BASE="https://github.com/haoyiyin/fatiaoagent/releases/latest/download"
+  else
+    RELEASES_BASE="https://github.com/haoyiyin/fatiaoagent/releases/download/${RELEASE_TAG}"
+  fi
+
+
+
+  # ---------------------------------------------------------------------------
+  # Dry-run plan (pure stdout; no filesystem or service mutations)
+  # ---------------------------------------------------------------------------
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    dry_run_plan
+    exit 0
+  fi
+
+
+
+  # ---------------------------------------------------------------------------
+  # Docker Compose installation
+  # ---------------------------------------------------------------------------
+
+
+  # ---------------------------------------------------------------------------
+  # Native (non-Docker) installation
+  # ---------------------------------------------------------------------------
+
+
+
+
+
+
+  if [ "$MODE" = "docker" ]; then
+    install_docker
+  else
+    install_native
+  fi
+}
+
+main "$@"

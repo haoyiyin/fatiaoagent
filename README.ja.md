@@ -5,14 +5,14 @@
 <h1 align="center">Fatiao (発条 / 发条)</h1>
 
 <p align="center">
-  <strong>Electron・React・TypeScript で構築されたローカルファーストのデスクトップ AI エージェント。</strong><br/>
+  <strong>Electron・React・TypeScript で構築されたローカルファーストの AI エージェント。デスクトップ（Windows/macOS）と Linux WebUI に対応。</strong><br/>
   自然言語でタスクを伝えるだけで、ツール選択・OS サンドボックス内実行から、編集・エクスポート可能なドキュメント／表計算／スライド生成まで完結します。
 </p>
 
 <p align="center">
   <a href="https://github.com/haoyiyin/fatiaoagent/releases/latest"><img src="https://img.shields.io/github/v/release/haoyiyin/fatiaoagent?display_name=tag&style=flat-square" alt="最新リリース" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0 ライセンス" /></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey?style=flat-square" alt="Windows and macOS" />
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20WebUI-lightgrey?style=flat-square" alt="Windows, macOS, and Linux WebUI" />
   <img src="https://img.shields.io/badge/stack-Electron%20%7C%20React%20%7C%20TypeScript-3178c6?style=flat-square" alt="技術スタック" />
 </p>
 
@@ -33,7 +33,29 @@
 |---|---|---|
 | **Windows (x64)** | `windows-x64-Fatiao-Setup-*.exe` / `.zip` | ユーザー単位の NSIS インストーラー（`asInvoker`、管理者権限不要）またはポータブル `.zip`。 |
 | **macOS (Apple Silicon)** | `macos-arm64-Fatiao-*.dmg` / `.zip` | macOS 13 以降対応。オープンソースビルドはアドホック署名のため、初回起動時に Gatekeeper でブロックされた場合は `xattr -cr /Applications/Fatiao.app` を実行してください。 |
+| **Linux WebUI (amd64 / arm64)** | ワンコマンドインストーラー（`deploy/linux/install.sh`） | Docker Compose（`ghcr.io/haoyiyin/fatiaoagent-linux:latest`）または非 Docker ネイティブモードに対応。詳細は [deploy/linux/README.md](deploy/linux/README.md)。 |
 | **チェックサム** | `SHA256SUMS.txt` | ダウンロードしたファイルの SHA-256 検証用。 |
+
+### Linux WebUI（ワンコマンド導入）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash
+```
+
+- **Docker Compose**（`ghcr.io/haoyiyin/fatiaoagent-linux:latest`）を自動検出し、利用できない場合は**非 Docker ネイティブモード**へフォールバックします（ベアメタル、VPS、LXC、proot、Docker や systemd がないコンテナでも動作）。
+- 純粋な Node.js サーバー（Electron / Xvfb 不要）、デスクトップ・モバイル対応のレスポンシブ WebUI、必要時のみ起動するヘッドレス Chromium CDP（内蔵ブラウザ + HTML/Deck の PDF 出力）を備え、アイドル時は自動回収されます（アイドル常駐メモリ約 150 MB）。
+- `linux/amd64` と `linux/arm64` の両方に対応。
+
+パイプ経由でフラグを渡す場合、またはローカルチェックアウトからビルド・導入する場合：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash -s -- --mode docker
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash -s -- --mode native
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash -s -- --port 18790 --bind 0.0.0.0
+./deploy/linux/install.sh --source-dir .
+```
+
+Nginx/Caddy による HTTPS リバースプロキシ設定と環境変数は [deploy/linux/README.md](deploy/linux/README.md) を参照してください。
 
 ---
 

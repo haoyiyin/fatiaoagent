@@ -12,6 +12,37 @@ Supported architectures / 支持架构: **`linux/amd64` (`linux-x64`)** and **`l
 
 ---
 
+## Quick Start: One-Command Deploy / 一条命令一键部署
+
+Install on any Linux host with a single command (auto-detects Docker Compose or falls back to non-Docker native mode):
+
+在任何 Linux 主机上一条命令完成安装（自动检测 Docker Compose，否则回退到非 Docker 原生模式）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash
+```
+
+Pass flags over the pipe with `bash -s --` / 通过管道传参使用 `bash -s --`:
+
+```bash
+# Force Docker Compose
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash -s -- --mode docker
+
+# Force non-Docker native mode (bare metal, VPS, LXC, proot, no systemd)
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash -s -- --mode native
+
+# Custom port and bind address
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash -s -- --port 18790 --bind 0.0.0.0
+```
+
+Or deploy directly from a local git checkout / 或直接从本地仓库部署:
+
+```bash
+./deploy/linux/install.sh --source-dir .
+```
+
+---
+
 ## 1. One-command Docker Compose deployment / 一键 Docker Compose 部署
 
 From the repository root / 在仓库根目录执行:
@@ -69,7 +100,7 @@ No Docker daemon, root, or systemd is required. / 无需 Docker 守护进程、r
 ./deploy/linux/install.sh --mode native --source-dir .
 
 # Install a published release tarball (fatiao-agent-linux-x64 / -linux-arm64.tar.gz)
-./deploy/linux/install.sh --mode native --release-tag v3.6.6
+./deploy/linux/install.sh --mode native --release-tag <tag>
 ```
 
 Native mode checks Node.js >= 22 and Chromium (printing exact Debian/Ubuntu, RHEL/Fedora, Alpine,

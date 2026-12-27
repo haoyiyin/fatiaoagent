@@ -5,14 +5,14 @@
 <h1 align="center">Fatiao (发条)</h1>
 
 <p align="center">
-  <strong>A local-first desktop AI agent built with Electron, React, and TypeScript.</strong><br/>
+  <strong>A local-first AI agent for desktop (Windows/macOS) and the Linux WebUI, built with Electron, React, and TypeScript.</strong><br/>
   Describe a task in natural language — Fatiao selects tools, runs them inside an OS sandbox, and produces editable documents, spreadsheets, decks, and files.
 </p>
 
 <p align="center">
   <a href="https://github.com/haoyiyin/fatiaoagent/releases/latest"><img src="https://img.shields.io/github/v/release/haoyiyin/fatiaoagent?display_name=tag&style=flat-square" alt="Latest Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0 License" /></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey?style=flat-square" alt="Windows and macOS" />
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20WebUI-lightgrey?style=flat-square" alt="Windows, macOS, and Linux WebUI" />
   <img src="https://img.shields.io/badge/stack-Electron%20%7C%20React%20%7C%20TypeScript-3178c6?style=flat-square" alt="Electron React TypeScript" />
 </p>
 
@@ -33,7 +33,29 @@ Pre-built installers for **Windows (x64)** and **macOS (Apple Silicon)** are pub
 |---|---|---|
 | **Windows (x64)** | `windows-x64-Fatiao-Setup-*.exe` / `.zip` | Per-user NSIS installer (`asInvoker`, no admin required) or portable `.zip`. |
 | **macOS (Apple Silicon)** | `macos-arm64-Fatiao-*.dmg` / `.zip` | Requires macOS 13+. Open-source builds are ad-hoc signed; if Gatekeeper blocks first launch, run `xattr -cr /Applications/Fatiao.app`. |
+| **Linux WebUI (amd64 / arm64)** | One-command installer (`deploy/linux/install.sh`) | Docker Compose (`ghcr.io/haoyiyin/fatiaoagent-linux:latest`) or non-Docker native mode; see [deploy/linux/README.md](deploy/linux/README.md). |
 | **Checksums** | `SHA256SUMS.txt` | Verify download integrity against the published SHA-256 digests. |
+
+### Linux One-Command Deploy
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash
+```
+
+- Auto-detects **Docker Compose** (`ghcr.io/haoyiyin/fatiaoagent-linux:latest`) or falls back to **non-Docker native mode** (works on bare metal, VPS, LXC, proot, and containers without Docker or systemd).
+- Pure Node.js server (no Electron / no Xvfb), desktop + mobile responsive WebUI, on-demand headless Chromium CDP (live built-in browser + HTML/Deck PDF export) with automatic idle reap (~150 MB idle RSS).
+- Supports both `linux/amd64` and `linux/arm64`.
+
+Pass flags over the pipe or build/deploy from a local checkout:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash -s -- --mode docker
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash -s -- --mode native
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash -s -- --port 18790 --bind 0.0.0.0
+./deploy/linux/install.sh --source-dir .
+```
+
+See [deploy/linux/README.md](deploy/linux/README.md) for Nginx/Caddy HTTPS reverse proxy setup and environment variables.
 
 ---
 
@@ -107,6 +129,9 @@ pnpm dev:desktop
 # Typecheck & production bundle (main + preload + renderer + sandboxed worker)
 pnpm typecheck:desktop
 pnpm build:desktop
+
+# Build the pure-Node Linux WebUI server bundle (apps/desktop/out/web/server.cjs)
+pnpm --filter fatiao-desktop run build:web-server
 
 # Run automated selfcheck suite & privacy gate
 node apps/desktop/scripts/run-selfchecks.mjs

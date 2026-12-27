@@ -5,14 +5,14 @@
 <h1 align="center">Fatiao (발조 / 发条)</h1>
 
 <p align="center">
-  <strong>Electron, React, TypeScript로 제작된 로컬 우선(Local-First) 데스크톱 AI 에이전트.</strong><br/>
+  <strong>Electron, React, TypeScript로 제작된 로컬 우선(Local-First) AI 에이전트. 데스크톱(Windows/macOS)과 Linux WebUI를 지원합니다.</strong><br/>
   자연어로 작업을 지시하면 도구를 선택해 OS 샌드박스 안에서 실행하고, 편집·내보내기가 가능한 문서, 스프레드시트, 슬라이드 및 파일을 직접 생성합니다.
 </p>
 
 <p align="center">
   <a href="https://github.com/haoyiyin/fatiaoagent/releases/latest"><img src="https://img.shields.io/github/v/release/haoyiyin/fatiaoagent?display_name=tag&style=flat-square" alt="최신 릴리스" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0 라이선스" /></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey?style=flat-square" alt="Windows and macOS" />
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20WebUI-lightgrey?style=flat-square" alt="Windows, macOS, and Linux WebUI" />
   <img src="https://img.shields.io/badge/stack-Electron%20%7C%20React%20%7C%20TypeScript-3178c6?style=flat-square" alt="기술 스택" />
 </p>
 
@@ -33,7 +33,29 @@
 |---|---|---|
 | **Windows (x64)** | `windows-x64-Fatiao-Setup-*.exe` / `.zip` | 사용자 단위 NSIS 설치 프로그램(`asInvoker`, 관리자 권한 불필요) 또는 포터블 `.zip`. |
 | **macOS (Apple Silicon)** | `macos-arm64-Fatiao-*.dmg` / `.zip` | macOS 13 이상 지원. 오픈소스 빌드는 ad-hoc 서명되어 있으므로 Gatekeeper 차단 시 터미널에서 `xattr -cr /Applications/Fatiao.app` 실행 후 여세요. |
+| **Linux WebUI (amd64 / arm64)** | 원커맨드 설치 스크립트(`deploy/linux/install.sh`) | Docker Compose(`ghcr.io/haoyiyin/fatiaoagent-linux:latest`) 또는 비-Docker 네이티브 모드 지원. 자세한 내용은 [deploy/linux/README.md](deploy/linux/README.md). |
 | **체크섬** | `SHA256SUMS.txt` | 다운로드 무결성 확인용 SHA-256 해시 목록. |
+
+### Linux WebUI 원커맨드 배포
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash
+```
+
+- **Docker Compose**(`ghcr.io/haoyiyin/fatiaoagent-linux:latest`)를 자동 감지하고, 사용할 수 없으면 **비-Docker 네이티브 모드**로 폴백합니다(베어메탈, VPS, LXC, proot, Docker 또는 systemd가 없는 컨테이너에서 동작).
+- 순수 Node.js 서버(Electron / Xvfb 불필요), 데스크톱 + 모바일 반응형 WebUI, 필요할 때만 시작하는 헤드리스 Chromium CDP(내장 브라우저 + HTML/Deck PDF 내보내기) 및 유휴 시 자동 회수(유휴 상주 메모리 약 150 MB).
+- `linux/amd64`와 `linux/arm64` 모두 지원합니다.
+
+파이프로 플래그 전달 또는 로컬 체크아웃에서 빌드/배포:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash -s -- --mode docker
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash -s -- --mode native
+curl -fsSL https://raw.githubusercontent.com/haoyiyin/fatiaoagent/main/deploy/linux/install.sh | bash -s -- --port 18790 --bind 0.0.0.0
+./deploy/linux/install.sh --source-dir .
+```
+
+Nginx/Caddy HTTPS 리버스 프록시 설정과 환경 변수는 [deploy/linux/README.md](deploy/linux/README.md)를 참고하세요.
 
 ---
 
