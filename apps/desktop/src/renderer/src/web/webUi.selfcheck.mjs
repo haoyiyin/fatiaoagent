@@ -573,6 +573,10 @@ await check('(6h) download payloads resolve both fileName and filename keys', ()
   assert.equal(/typeof rec\.fileName === 'string'/.test(old), false)
 })
 
+function hasFatiaoAiBrand(value) {
+  return typeof value === 'string' && value.includes('Fatiao AI') && !value.includes('FatiaoAI')
+}
+
 await check('(6i) index.html title and localized account/sharing brand use Fatiao Agent / Fatiao AI', () => {
   const html = readSource(resolve(rendererSrc, '..', 'index.html'))
   assert.ok(html.includes('<title>Fatiao Agent</title>'), 'index.html title must be Fatiao Agent')
@@ -580,13 +584,33 @@ await check('(6i) index.html title and localized account/sharing brand use Fatia
   assert.equal(i18n.split('\n').filter((line) => !line.trimStart().startsWith('//')).some((line) => line.includes('FatiaoAI')), false, 'i18n visible strings must not contain FatiaoAI')
   assert.equal(i18n.match(/'oauth\.fatiao\.sectionTitle': 'Fatiao AI'/g)?.length, 2, 'zh/en sectionTitle brand')
   const accountKeys = ['oauth.fatiao.sectionTitle', 'oauth.fatiao.sectionSubtitle', 'oauth.fatiao.signInButton', 'oauth.fatiao.loginHint', 'oauth.fatiao.balance.menuAria', 'oauth.fatiao.topup.title', 'oauth.fatiao.topup.error.E_OAUTH_EXPIRED', 'oauth.fatiao.topup.giftCard.description', 'oauth.sharing.helpDesc', 'oauth.sharing.transferWarning', 'oauth.sharing.giftCardShareText', 'oauth.sharing.giftCardShareTextNoAmount']
+  const localeDictionaries = []
   for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
     const dict = JSON.parse(readSource(join(resolve(rendererSrc, 'i18n', 'locales'), `${code}.json`)))
+    localeDictionaries.push([code, dict])
     assert.equal(JSON.stringify(dict).includes('FatiaoAI'), false, `${code}.json must not contain FatiaoAI`)
-    for (const key of accountKeys) assert.ok(dict[key]?.includes('Fatiao AI'), `${code}.json ${key} must use Fatiao AI`)
+    for (const key of accountKeys) {
+      assert.ok(dict[key]?.includes('Fatiao AI'), `${code}.json ${key} must use Fatiao AI`)
+      assert.equal(hasFatiaoAiBrand(dict[key]), true, `${code}.json ${key} must pass the Fatiao AI label helper`)
+    }
   }
-  // Negative control: the superseded literal is caught by the same detector.
-  assert.equal('FatiaoAI'.includes('FatiaoAI'), true)
+  // Negative control: mutate a real locale sectionTitle back to the superseded
+  // brand and verify the value changed and the same helper rejects it.
+  const [realCode, realDict] = localeDictionaries[localeDictionaries.length - 1]
+  const realSectionTitle = realDict['oauth.fatiao.sectionTitle']
+  assert.equal(hasFatiaoAiBrand(realSectionTitle), true, `${realCode}.json real sectionTitle must pass the helper`)
+  realDict['oauth.fatiao.sectionTitle'] = 'FatiaoAI'
+  assert.notEqual(
+    realDict['oauth.fatiao.sectionTitle'],
+    realSectionTitle,
+    `${realCode}.json sectionTitle mutation must change the value`,
+  )
+  assert.equal(realDict['oauth.fatiao.sectionTitle'], 'FatiaoAI')
+  assert.equal(
+    hasFatiaoAiBrand(realDict['oauth.fatiao.sectionTitle']),
+    false,
+    'helper must reject the old FatiaoAI brand',
+  )
 })
 
 // ── Summary ────────────────────────────────────────────────────────────────
