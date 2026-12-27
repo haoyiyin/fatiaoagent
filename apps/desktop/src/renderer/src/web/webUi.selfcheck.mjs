@@ -613,6 +613,61 @@ await check('(6i) index.html title and localized account/sharing brand use Fatia
   )
 })
 
+await check('(6j) E_MODEL_ENDPOINT and connectSubscriptionHint are registered and localized in all 9 locales', async () => {
+  const bridge = readSource(resolve(rendererSrc, 'hooks', 'useAgentBridge.ts'))
+  const errKeysMatch = bridge.match(/const ERR_KEYS = new Set\(\[([\s\S]*?)\]\)/)
+  assert.ok(errKeysMatch, 'ERR_KEYS set must exist in useAgentBridge.ts')
+  assert.ok(errKeysMatch[1].includes("'E_MODEL_ENDPOINT'"), 'E_MODEL_ENDPOINT must be registered in ERR_KEYS')
+  // Negative control: the old set without the new code fails the same check.
+  assert.equal(/'E_MODEL_ENDPOINT'/.test("const ERR_KEYS = new Set(['E_MODEL_ERROR'])"), false)
+
+  const { BUILTIN_LOCALE_IDS, MESSAGE_KEYS, t } = await import('../i18n/i18n.ts')
+  const locales = ['zh', 'en', 'zh-hant', 'ja', 'ko', 'ru', 'vi', 'ar', 'es']
+  assert.deepEqual([...BUILTIN_LOCALE_IDS], locales, 'built-in locale set must stay all 9 locales')
+  const expected = {
+    'chat.err.E_MODEL_ENDPOINT': {
+      zh: '模型服务地址不正确。请检查服务地址，或联系管理员。',
+      en: 'The model service address is incorrect. Check the address or contact your administrator.',
+    },
+    'oauth.sharing.connectSubscriptionHint': {
+      zh: '还没有可共享的订阅。请在下方登录支持共享的第三方订阅。',
+      en: 'No subscription is available to share. Sign in to a supported third-party subscription below.',
+    },
+  }
+  const keys = Object.keys(expected)
+  const jsonLocales = ['zh-hant', 'ja', 'ko', 'ru', 'vi', 'ar', 'es']
+  const dicts = new Map(
+    jsonLocales.map((code) => [
+      code,
+      JSON.parse(readSource(join(resolve(rendererSrc, 'i18n', 'locales'), `${code}.json`))),
+    ]),
+  )
+  const hasLocalizedCopy = (dict, key) =>
+    typeof dict[key] === 'string' && dict[key].trim().length > 0 && dict[key] !== key
+  for (const key of keys) {
+    assert.equal(MESSAGE_KEYS.has(key), true, `${key} must be registered in MESSAGE_KEYS`)
+    for (const locale of locales) {
+      const value = t(locale, key)
+      assert.ok(typeof value === 'string' && value.trim().length > 0 && value !== key, `${locale} ${key} must resolve to copy`)
+      if (locale === 'zh' || locale === 'en') {
+        assert.equal(value, expected[key][locale], `${locale} ${key} must match the required copy`)
+      } else {
+        assert.equal(hasLocalizedCopy(dicts.get(locale), key), true, `${locale}.json ${key} copy is missing`)
+        assert.equal(value, dicts.get(locale)[key], `${locale} ${key} must resolve from its own locale dictionary`)
+        assert.notEqual(value, expected[key].en, `${locale} ${key} must not fall back to English`)
+      }
+    }
+  }
+  // Real missing-key negative control: delete a key from a shipped locale payload
+  // and verify the same presence guard rejects it (not just a synthetic string).
+  const ru = dicts.get('ru')
+  const probeKey = keys[1]
+  assert.equal(hasLocalizedCopy(ru, probeKey), true, 'ru payload must contain the probe key before mutation')
+  const ruWithMissingKey = { ...ru }
+  delete ruWithMissingKey[probeKey]
+  assert.equal(hasLocalizedCopy(ruWithMissingKey, probeKey), false, 'missing-key guard must reject a deleted key')
+})
+
 // ── Summary ────────────────────────────────────────────────────────────────
 
 console.log(`\nwebUi.selfcheck.mjs: ${passed} passed / ${failed} failed`)

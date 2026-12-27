@@ -275,6 +275,7 @@ export type MessageKey =
   | 'oauth.sharing.helpAriaLabel'
   | 'oauth.sharing.helpTitle'
   | 'oauth.sharing.helpDesc'
+  | 'oauth.sharing.connectSubscriptionHint'
   | 'oauth.sharing.helpBulletKeys'
   | 'oauth.sharing.helpBulletControl'
   | 'oauth.sharing.helpBulletEarnings'
@@ -1070,6 +1071,7 @@ export type MessageKey =
   | 'chat.err.E_CHATGPT_DOWNGRADED'
   | 'chat.err.E_MODEL_NETWORK'
   | 'chat.err.E_MODEL_ERROR'
+  | 'chat.err.E_MODEL_ENDPOINT'
   | 'chat.err.E_CONTEXT_OVERFLOW'
   | 'chat.err.E_SANDBOX_UNAVAILABLE'
   | 'chat.err.E_SANDBOX_WRITE_DENIED'
@@ -1800,6 +1802,7 @@ const zh: Record<MessageKey, string> = {
   'oauth.sharing.helpAriaLabel': '什么是模型共享？',
   'oauth.sharing.helpTitle': '什么是模型共享？',
   'oauth.sharing.helpDesc': '开启后，可将你已登录且闲置的大模型订阅额度共享给社区其他用户调用，按实际用量自动获得收益（可提现至 BSC USDT 或转入 Fatiao AI 余额）。',
+  'oauth.sharing.connectSubscriptionHint': '还没有可共享的订阅。请在下方登录支持共享的第三方订阅。',
   'oauth.sharing.helpBulletKeys': '账号与密钥仅保存在本机，绝不上传',
   'oauth.sharing.helpBulletControl': '支持按供应商单独开关、自定义并发/速率限制，随时暂停',
   'oauth.sharing.helpBulletEarnings': '每笔共享调用与分成明细公开透明可查',
@@ -2607,6 +2610,7 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_CHATGPT_DOWNGRADED': '当前 ChatGPT 账号处于降智状态，已暂停共享与本地使用。请切换其他模型，或前往「设置 → 模型」重新检测。',
   'chat.err.E_MODEL_NETWORK': '无法连接模型服务。请检查网络后重试。',
   'chat.err.E_MODEL_ERROR': '模型响应超时或调用失败。请稍后重试；若持续失败，可在「设置 → 模型」更换模型。',
+  'chat.err.E_MODEL_ENDPOINT': '模型服务地址不正确。请检查服务地址，或联系管理员。',
   'chat.err.E_SANDBOX_UNAVAILABLE':
     '沙箱模式已开启，但本轮无法在沙箱内运行，已停止（不会退回非沙箱执行）。可在「设置 → 通用 → 沙箱模式」关闭后重试。',
   'chat.err.E_SANDBOX_WRITE_DENIED':
@@ -3337,6 +3341,7 @@ const en: Record<MessageKey, string> = {
   'oauth.sharing.helpAriaLabel': 'What is Model Sharing?',
   'oauth.sharing.helpTitle': 'What is Model Sharing?',
   'oauth.sharing.helpDesc': 'Share idle quota from your signed-in AI subscriptions with other community users and earn automatically based on actual usage (withdraw to BSC USDT or transfer to Fatiao AI balance).',
+  'oauth.sharing.connectSubscriptionHint': 'No subscription is available to share. Sign in to a supported third-party subscription below.',
   'oauth.sharing.helpBulletKeys': 'Credentials stay on your device and are never uploaded',
   'oauth.sharing.helpBulletControl': 'Toggle per provider, set concurrency/RPM limits, or pause anytime',
   'oauth.sharing.helpBulletEarnings': 'Every shared call and earning record is transparent and auditable',
@@ -4138,6 +4143,7 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_CHATGPT_DOWNGRADED': 'Your ChatGPT account is currently downgraded. Sharing and local use are paused. Switch to another model or re-check in Settings → Model.',
   'chat.err.E_MODEL_NETWORK': 'Cannot reach the model service. Check your network and retry.',
   'chat.err.E_MODEL_ERROR': 'Model response timed out or the call failed. Retry shortly; if it keeps failing, try a different model in Settings → Model.',
+  'chat.err.E_MODEL_ENDPOINT': 'The model service address is incorrect. Check the address or contact your administrator.',
   'chat.err.E_SANDBOX_UNAVAILABLE':
     'Sandbox mode is on but this run could not execute inside the sandbox, so it was stopped — it will not fall back to running unsandboxed. Turn off Sandbox mode in Settings → General to retry.',
   'chat.err.E_SANDBOX_WRITE_DENIED':
