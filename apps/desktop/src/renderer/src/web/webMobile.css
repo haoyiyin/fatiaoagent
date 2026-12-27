@@ -1,0 +1,723 @@
+/* WebUI transport shell, dialog overlays, and mobile responsive adaptation.
+   Every colour/radius/easing comes from the --ft-* tokens declared in App.css.
+   All rules are scoped to html[data-runtime="web"] so Electron desktop rendering
+   is untouched. Flat surfaces only: borders/dividers, no elevation shadows. */
+
+html[data-runtime="web"],
+html[data-runtime="web"] body,
+html[data-runtime="web"] #root {
+  height: 100dvh;
+  min-height: 100dvh;
+  background: var(--ft-bg-canvas);
+  color: var(--ft-text);
+}
+
+html[data-runtime="web"] .ft-titlebar {
+  display: none;
+}
+
+html[data-runtime="web"] .ft-main {
+  padding-top: 0;
+}
+
+html[data-runtime="web"] .ft-shell {
+  height: 100dvh;
+  padding-top: env(safe-area-inset-top);
+}
+
+html[data-runtime="web"] .ft-mobile-topbar {
+  display: none;
+}
+
+/* ── Login gate ─────────────────────────────────────────────────────────── */
+
+html[data-runtime="web"] .ft-web-login-page {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100dvh;
+  width: 100%;
+  padding: 24px;
+  padding-top: calc(24px + env(safe-area-inset-top));
+  padding-bottom: calc(24px + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  background: var(--ft-bg-canvas);
+  color: var(--ft-text);
+}
+
+html[data-runtime="web"] .ft-web-login-card {
+  width: 100%;
+  max-width: 380px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 24px;
+  box-sizing: border-box;
+  background: var(--ft-bg-elevated);
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-lg);
+}
+
+html[data-runtime="web"] .ft-web-login-title {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--ft-text-title);
+}
+
+html[data-runtime="web"] .ft-web-login-subtitle {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ft-text-secondary);
+}
+
+html[data-runtime="web"] .ft-web-login-checking {
+  padding: 12px 0;
+  font-size: 14px;
+  color: var(--ft-text-meta);
+}
+
+html[data-runtime="web"] .ft-web-login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+html[data-runtime="web"] .ft-web-login-label {
+  font-size: 13px;
+  color: var(--ft-text-meta);
+}
+
+html[data-runtime="web"] .ft-web-login-input {
+  width: 100%;
+  height: 44px;
+  padding-inline: 12px;
+  box-sizing: border-box;
+  font-size: 16px;
+  color: var(--ft-text);
+  background: var(--ft-bg-surface);
+  border: var(--ft-border-strong);
+  border-radius: var(--ft-radius-sm);
+  outline: none;
+}
+
+html[data-runtime="web"] .ft-web-login-input:focus {
+  border-color: var(--ft-focus);
+}
+
+html[data-runtime="web"] .ft-web-login-error {
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ft-danger-text);
+  background: var(--ft-danger-bg);
+  border-radius: var(--ft-radius-sm);
+}
+
+html[data-runtime="web"] .ft-web-login-submit {
+  height: 44px;
+  width: 100%;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ft-accent-text);
+  background: var(--ft-accent);
+  border: none;
+  border-radius: var(--ft-radius-sm);
+  cursor: pointer;
+}
+
+html[data-runtime="web"] .ft-web-login-submit:hover:not(:disabled) {
+  background: var(--ft-accent-hover);
+}
+
+html[data-runtime="web"] .ft-web-login-submit:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* ── Host overlay: reconnect bar, link notices, OAuth relay ────────────── */
+
+html[data-runtime="web"] .ft-web-host-overlay {
+  position: fixed;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  pointer-events: none;
+}
+
+html[data-runtime="web"] .ft-web-reconnect-bar {
+  pointer-events: auto;
+  align-self: center;
+  padding: 6px 14px;
+  font-size: 12px;
+  color: var(--ft-warn);
+  background: var(--ft-warn-bg);
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+}
+
+html[data-runtime="web"] .ft-web-link-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-inline: 8px;
+}
+
+html[data-runtime="web"] .ft-web-link-bar {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  background: var(--ft-bg-elevated);
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  color: var(--ft-text);
+}
+
+html[data-runtime="web"] .ft-web-link-bar-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ft-text-meta);
+}
+
+html[data-runtime="web"] .ft-web-link-bar-url {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--ft-focus);
+  text-decoration: none;
+}
+
+html[data-runtime="web"] .ft-web-link-bar-btn {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: var(--ft-radius-sm);
+  color: var(--ft-text-meta);
+  cursor: pointer;
+}
+
+html[data-runtime="web"] .ft-web-link-bar-btn:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
+
+html[data-runtime="web"] .ft-web-oauth-relay-fab {
+  pointer-events: auto;
+  position: fixed;
+  inset-block-start: 8px;
+  inset-inline-end: 8px;
+  z-index: 91;
+  height: 32px;
+  padding-inline: 12px;
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+  background: var(--ft-bg-elevated);
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  cursor: pointer;
+}
+
+html[data-runtime="web"] .ft-web-oauth-relay-fab:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
+
+html[data-runtime="web"] .ft-web-oauth-relay {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+html[data-runtime="web"] .ft-web-oauth-relay-hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ft-text-secondary);
+}
+
+html[data-runtime="web"] .ft-web-oauth-relay-error {
+  padding: 8px 10px;
+  font-size: 13px;
+  color: var(--ft-danger-text);
+  background: var(--ft-danger-bg);
+  border-radius: var(--ft-radius-sm);
+}
+
+html[data-runtime="web"] .ft-web-oauth-relay-ok {
+  padding: 8px 10px;
+  font-size: 13px;
+  color: var(--ft-ok);
+  background: var(--ft-ok-bg);
+  border-radius: var(--ft-radius-sm);
+}
+
+/* ── Directory picker ──────────────────────────────────────────────────── */
+
+html[data-runtime="web"] .ft-web-dir-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+html[data-runtime="web"] .ft-web-dir-picker-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+html[data-runtime="web"] .ft-web-dir-picker-path {
+  flex: 1;
+  min-width: 0;
+}
+
+html[data-runtime="web"] .ft-web-dir-picker-new {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+html[data-runtime="web"] .ft-web-dir-picker-error {
+  padding: 8px 10px;
+  font-size: 13px;
+  color: var(--ft-danger-text);
+  background: var(--ft-danger-bg);
+  border-radius: var(--ft-radius-sm);
+}
+
+html[data-runtime="web"] .ft-web-dir-picker-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 48vh;
+  overflow-y: auto;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-surface);
+}
+
+html[data-runtime="web"] .ft-web-dir-picker-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  text-align: start;
+  font-size: 14px;
+  color: var(--ft-text);
+  background: transparent;
+  border: none;
+  border-bottom: var(--ft-divider);
+  cursor: pointer;
+}
+
+html[data-runtime="web"] .ft-web-dir-picker-entry:hover:not(:disabled) {
+  background: var(--ft-bg-hover);
+}
+
+html[data-runtime="web"] .ft-web-dir-picker-entry:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+html[data-runtime="web"] .ft-web-dir-picker-empty {
+  padding: 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ft-text-muted);
+}
+
+html[data-runtime="web"] .ft-web-dir-picker-current {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-family: var(--ft-mono);
+  color: var(--ft-text-muted);
+}
+
+html[data-runtime="web"] .ft-web-dir-picker-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* ── File upload ───────────────────────────────────────────────────────── */
+
+html[data-runtime="web"] .ft-web-upload {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+html[data-runtime="web"] .ft-web-upload-input {
+  display: block;
+  width: 100%;
+  padding: 12px;
+  box-sizing: border-box;
+  font-size: 16px;
+  color: var(--ft-text);
+  background: var(--ft-bg-surface);
+  border: var(--ft-border-strong);
+  border-radius: var(--ft-radius-md);
+}
+
+html[data-runtime="web"] .ft-web-upload-hint {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ft-text-secondary);
+  word-break: break-word;
+}
+
+html[data-runtime="web"] .ft-web-upload-error {
+  padding: 8px 10px;
+  font-size: 13px;
+  color: var(--ft-danger-text);
+  background: var(--ft-danger-bg);
+  border-radius: var(--ft-radius-sm);
+}
+
+html[data-runtime="web"] .ft-web-upload-status {
+  font-size: 13px;
+  color: var(--ft-text-meta);
+}
+
+/* ── MessageBox / error box ────────────────────────────────────────────── */
+
+html[data-runtime="web"] .ft-web-message-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+html[data-runtime="web"] .ft-web-message-text {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ft-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+html[data-runtime="web"] .ft-web-message-detail {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ft-text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ── Mobile header and slide-over drawer ───────────────────────────────── */
+
+html[data-runtime="web"] .ft-mobile-topbar-btn {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  font-size: 18px;
+  color: var(--ft-text);
+  background: transparent;
+  border: none;
+  border-radius: var(--ft-radius-sm);
+  cursor: pointer;
+}
+
+html[data-runtime="web"] .ft-mobile-topbar-btn:hover {
+  background: var(--ft-bg-hover);
+}
+
+html[data-runtime="web"] .ft-mobile-topbar-btn.is-active {
+  color: var(--ft-primary);
+  background: var(--ft-accent-muted);
+}
+
+html[data-runtime="web"] .ft-mobile-topbar-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ft-text-title);
+}
+
+html[data-runtime="web"] .ft-mobile-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* ── Mobile adaptation ─────────────────────────────────────────────────── */
+
+@media (max-width: 768px) {
+  html[data-runtime="web"] .ft-mobile-topbar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 48px;
+    padding-inline: 4px;
+    padding-top: env(safe-area-inset-top);
+    box-sizing: border-box;
+    background: var(--ft-bg-elevated);
+    border-bottom: var(--ft-border);
+  }
+
+  html[data-runtime="web"] .ft-mobile-drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    background: var(--ft-scrim);
+  }
+
+  html[data-runtime="web"] .ft-mobile-nav-drawer {
+    position: fixed;
+    inset-block-start: 0;
+    inset-block-end: 0;
+    inset-inline-start: 0;
+    z-index: 81;
+    display: flex;
+    flex-direction: column;
+    width: min(88vw, 320px);
+    max-width: min(88vw, 320px);
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow-y: auto;
+    box-sizing: border-box;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    background: var(--ft-bg-elevated);
+    border-inline-end: var(--ft-border);
+  }
+
+  html[data-runtime="web"] .ft-bot-rail {
+    display: none;
+  }
+
+  html[data-runtime="web"] .ft-sider {
+    display: none;
+  }
+
+  html[data-runtime="web"] .ft-mobile-nav-drawer .ft-bot-rail {
+    display: flex;
+    flex-direction: row;
+    width: 100%;
+    min-width: 0;
+    border-inline-end: none;
+  }
+
+  html[data-runtime="web"] .ft-mobile-nav-drawer .ft-sider {
+    display: block;
+    flex: 1 1 auto;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    height: auto;
+    overflow-y: auto;
+    background: var(--ft-bg-elevated) !important;
+    border-inline-end: none !important;
+  }
+
+  html[data-runtime="web"] .ft-mobile-nav-drawer .ft-sidebar {
+    width: 100%;
+    min-width: 0;
+  }
+
+  html[data-runtime="web"] .ft-chat-host {
+    padding-inline-end: 0 !important;
+    padding-right: 0 !important;
+    padding-left: 0 !important;
+  }
+
+  html[data-runtime="web"] .ft-output-overlay {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    z-index: 60 !important;
+    border-inline-start: none !important;
+    border-left: none !important;
+  }
+
+  html[data-runtime="web"] .ft-output-overlay-handle {
+    display: none;
+  }
+
+  html[data-runtime="web"] .ft-chat {
+    padding-inline: 10px;
+  }
+
+  html[data-runtime="web"] .ft-bubble,
+  html[data-runtime="web"] .ft-bubble-wrap,
+  html[data-runtime="web"] .ft-assistant-response {
+    max-width: 92%;
+  }
+
+  html[data-runtime="web"] .ft-md {
+    padding: 10px 12px;
+  }
+
+  html[data-runtime="web"] .ft-composer {
+    padding: 8px;
+    padding-bottom: calc(8px + env(safe-area-inset-bottom));
+  }
+
+  html[data-runtime="web"] .ft-composer-dock-scroll {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  html[data-runtime="web"] .ft-composer-toolbar {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  html[data-runtime="web"] .ft-composer-outside {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  html[data-runtime="web"] input,
+  html[data-runtime="web"] textarea,
+  html[data-runtime="web"] select,
+  html[data-runtime="web"] .ft-composer-input,
+  html[data-runtime="web"] .ft-composer-card textarea.ft-composer-input {
+    font-size: 16px;
+  }
+
+  html[data-runtime="web"] .ft-settings-panel,
+  html[data-runtime="web"] .ft-botconfig,
+  html[data-runtime="web"] .ft-library,
+  html[data-runtime="web"] .ft-auto-panel,
+  html[data-runtime="web"] .ft-market,
+  html[data-runtime="web"] .ft-marketplace {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
+  html[data-runtime="web"] .ft-library-rail,
+  html[data-runtime="web"] .ft-library-main,
+  html[data-runtime="web"] .ft-botconfig-head,
+  html[data-runtime="web"] .ft-settings-panel > * {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+
+  html[data-runtime="web"] .ft-settings-panel > div:nth-child(2),
+  html[data-runtime="web"] .ft-auto-body {
+    overflow-x: hidden;
+  }
+
+  html[data-runtime="web"] .ant-segmented {
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  html[data-runtime="web"] .ft-botconfig-tabs,
+  html[data-runtime="web"] .ft-skills-header,
+  html[data-runtime="web"] .ft-market-tabs,
+  html[data-runtime="web"] .ft-marketplace-kinds,
+  html[data-runtime="web"] .ft-slot-scroll-x {
+    max-width: 100%;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+  }
+
+  html[data-runtime="web"] .ant-table-wrapper,
+  html[data-runtime="web"] .ft-library-grid,
+  html[data-runtime="web"] .ft-library-list {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  html[data-runtime="web"] .ant-modal {
+    max-width: calc(100vw - 20px) !important;
+    margin: 10px auto !important;
+  }
+
+  html[data-runtime="web"] .ant-modal-content {
+    padding: 16px;
+    border-radius: var(--ft-radius-lg);
+  }
+
+  html[data-runtime="web"] .ft-web-oauth-relay-fab {
+    inset-block-start: calc(56px + env(safe-area-inset-top));
+  }
+
+  html[data-runtime="web"] .ft-web-login-card {
+    padding: 20px;
+  }
+
+  html[data-runtime="web"] .ft-web-dir-picker-toolbar,
+  html[data-runtime="web"] .ft-web-dir-picker-new {
+    flex-wrap: wrap;
+  }
+
+  html[data-runtime="web"] .ft-web-dir-picker-path {
+    flex-basis: 100%;
+  }
+
+  html[data-runtime="web"] .ft-desktop-view {
+    min-width: 0;
+  }
+
+  html[data-runtime="web"] .ft-desktop-view-takeover .ft-desktop-view-surface {
+    touch-action: none;
+  }
+
+  html[data-runtime="web"] .ft-desktop-view-toolbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 4px;
+    padding: 6px;
+  }
+
+  html[data-runtime="web"] .ft-desktop-view-title {
+    max-width: 40vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/* ── Tablet adjustment ─────────────────────────────────────────────────── */
+
+@media (min-width: 769px) and (max-width: 1024px) {
+  html[data-runtime="web"] .ft-sider {
+    width: 200px !important;
+    min-width: 200px !important;
+    max-width: 200px !important;
+    flex: 0 0 200px !important;
+  }
+
+  html[data-runtime="web"] .ft-output-overlay {
+    max-width: 62%;
+  }
+
+  html[data-runtime="web"] .ft-mobile-topbar {
+    display: none;
+  }
+}
