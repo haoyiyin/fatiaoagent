@@ -29,6 +29,7 @@ function makeHarness() {
     nextContext: 1,
     nextTarget: 1,
     nextSession: 1,
+    intercept: null,
   }
   class FakeChild extends EventEmitter {
     constructor(command, args) {
@@ -70,6 +71,26 @@ function makeHarness() {
       const msg = JSON.parse(String(data))
       this.sent.push(msg)
       state.calls.push(msg)
+      const respond = (result) => {
+        this.emit('message', Buffer.from(JSON.stringify({ id: msg.id, result })))
+      }
+      const fail = (message, code) => {
+        this.emit(
+          'message',
+          Buffer.from(
+            JSON.stringify({
+              id: msg.id,
+              error: { message, ...(code !== undefined ? { code } : {}) },
+            }),
+          ),
+        )
+      }
+      const done = () => {
+        if (typeof cb === 'function') setImmediate(() => cb())
+      }
+      if (typeof state.intercept === 'function') {
+        if (state.intercept(msg, { respond, fail, done, socket: this }) === true) return
+      }
       let result = {}
       if (msg.method === 'Target.createBrowserContext') {
         result = { browserContextId: `ctx-${state.nextContext++}` }
@@ -84,8 +105,8 @@ function makeHarness() {
       } else if (msg.method === 'Target.createBrowserContext' ) {
         result = { browserContextId: `ctx-${state.nextContext++}` }
       }
-      this.emit('message', Buffer.from(JSON.stringify({ id: msg.id, result })))
-      if (typeof cb === 'function') setImmediate(() => cb())
+      respond(result)
+      done()
     }
     close() {
       if (this.readyState === 3) return
@@ -278,6 +299,345 @@ try {
   check(state.spawned[1].killSignals.includes('SIGTERM'), 'shutdown kills launcher child')
   await manager.shutdown()
   check(!manager.getStatus().running, 'shutdown is idempotent')
+
+  // ── warm create rejection re-arms idle, reaps, and relaunches ────────────
+  {
+    const h = makeHarness()
+    const m = new ChromiumManager({
+      binaryPath: fakeBin,
+      idleMs: 80,
+      spawnFn: h.spawnFn,
+      wsFactory: h.wsFactory,
+      startupTimeoutMs: 2000,
+      requestTimeoutMs: 2000,
+    })
+    await m.ensureConnected()
+    check(h.state.spawned.length === 1, 'warm manager spawns one child')
+    h.state.intercept = (msg, ctl) => {
+      if (msg.method === 'Target.createTarget') {
+        ctl.fail('synthetic warm create failure', -32000)
+        ctl.done()
+        return true
+      }
+      return false
+    }
+    await assert.rejects(() => m.createPageTarget(), /synthetic warm create failure/)
+    h.state.intercept = null
+    check(m.getStatus().activeTargets === 0, 'warm create rejection registers no target')
+    await pollUntil(
+      () => !m.getStatus().running && m.getStatus().pid === null,
+      2000,
+      'warm create rejection idle reap',
+    )
+    check(
+      h.state.spawned[0].killSignals.includes('SIGTERM'),
+      'warm create rejection arms idle timer and reaps child',
+    )
+    const relaunched = await m.createPageTarget()
+    check(h.state.spawned.length === 2, 'next create after failed warm reap relaunches Chromium')
+    check(
+      m.getStatus().running && m.getStatus().pid === h.state.spawned[1].pid,
+      'relaunched child after failed warm create is tracked',
+    )
+    check(m.getStatus().activeTargets === 1, 'relaunched target after failed warm create counts')
+    await m.closePageTarget(relaunched.targetId)
+    await pollUntil(
+      () => !m.getStatus().running && m.getStatus().pid === null,
+      2000,
+      'relaunched child idle reap',
+    )
+    check(h.state.spawned[1].killSignals.includes('SIGTERM'), 'relaunched child is reaped on idle')
+    await m.shutdown()
+  }
+
+  // ── attach and setup failures clean targets and re-arm idle ──────────────
+  {
+    const h = makeHarness()
+    const m = new ChromiumManager({
+      binaryPath: fakeBin,
+      idleMs: 80,
+      spawnFn: h.spawnFn,
+      wsFactory: h.wsFactory,
+      startupTimeoutMs: 2000,
+      requestTimeoutMs: 2000,
+    })
+    await m.ensureConnected()
+    h.state.intercept = (msg, ctl) => {
+      if (msg.method === 'Target.attachToTarget') {
+        ctl.fail('synthetic attach failure', -32000)
+        ctl.done()
+        return true
+      }
+      return false
+    }
+    await assert.rejects(() => m.createPageTarget(), /synthetic attach failure/)
+    h.state.intercept = null
+    check(m.getStatus().activeTargets === 0, 'attach failure leaves zero active targets')
+    check(
+      h.state.calls.some((c) => c.method === 'Target.closeTarget'),
+      'attach failure closes created target',
+    )
+    await pollUntil(
+      () => !m.getStatus().running && m.getStatus().pid === null,
+      2000,
+      'attach failure idle reap',
+    )
+    check(
+      h.state.spawned[0].killSignals.includes('SIGTERM'),
+      'attach failure arms idle timer and reaps child',
+    )
+
+    h.state.intercept = (msg, ctl) => {
+      if (msg.method === 'Page.enable') {
+        ctl.fail('synthetic setup failure', -32000)
+        ctl.done()
+        return true
+      }
+      return false
+    }
+    await assert.rejects(() => m.createPageTarget(), /synthetic setup failure/)
+    h.state.intercept = null
+    check(h.state.spawned.length === 2, 'setup failure test relaunches Chromium')
+    check(m.getStatus().activeTargets === 0, 'setup failure leaves zero active targets')
+    check(
+      h.state.calls.filter((c) => c.method === 'Target.closeTarget').length >= 2,
+      'setup failure closes created target',
+    )
+    await pollUntil(
+      () => !m.getStatus().running && m.getStatus().pid === null,
+      2000,
+      'setup failure idle reap',
+    )
+    check(
+      h.state.spawned[1].killSignals.includes('SIGTERM'),
+      'setup failure arms idle timer and reaps child',
+    )
+    await m.shutdown()
+  }
+
+  // ── delayed create past idle (startup timer + close) ─────────────────────
+  {
+    const h = makeHarness()
+    const m = new ChromiumManager({
+      binaryPath: fakeBin,
+      idleMs: 80,
+      spawnFn: h.spawnFn,
+      wsFactory: h.wsFactory,
+      startupTimeoutMs: 2000,
+      requestTimeoutMs: 2000,
+    })
+    let releaseCreate = null
+    h.state.intercept = (msg, ctl) => {
+      if (msg.method === 'Target.createTarget') {
+        releaseCreate = () => {
+          ctl.respond({ targetId: 'delayed-target' })
+          ctl.done()
+        }
+        return true
+      }
+      return false
+    }
+    const creating = m.createPageTarget()
+    await pollUntil(() => releaseCreate !== null, 2000, 'delayed createTarget request')
+    await new Promise((r) => setTimeout(r, 180))
+    check(
+      m.getStatus().running && m.getStatus().pid === h.state.spawned[0].pid,
+      'startup idle timer does not reap during slow creation',
+    )
+    check(m.getStatus().activeTargets === 0, 'slow creation is not active before response')
+    releaseCreate()
+    const delayed = await creating
+    h.state.intercept = null
+    check(delayed.targetId === 'delayed-target', 'delayed creation resolves with target')
+    check(m.getStatus().activeTargets === 1, 'delayed creation becomes active target')
+    await m.closePageTarget(delayed.targetId)
+    await pollUntil(
+      () => !m.getStatus().running && m.getStatus().pid === null,
+      2000,
+      'delayed create idle reap',
+    )
+    await m.shutdown()
+  }
+  {
+    const h = makeHarness()
+    const m = new ChromiumManager({
+      binaryPath: fakeBin,
+      idleMs: 80,
+      spawnFn: h.spawnFn,
+      wsFactory: h.wsFactory,
+      startupTimeoutMs: 2000,
+      requestTimeoutMs: 2000,
+    })
+    const first = await m.createPageTarget()
+    let releaseSibling = null
+    h.state.intercept = (msg, ctl) => {
+      if (msg.method === 'Target.createTarget') {
+        releaseSibling = () => {
+          ctl.respond({ targetId: 'slow-sibling' })
+          ctl.done()
+        }
+        return true
+      }
+      return false
+    }
+    const slow = m.createPageTarget()
+    await pollUntil(() => releaseSibling !== null, 2000, 'slow sibling createTarget request')
+    await m.closePageTarget(first.targetId)
+    await new Promise((r) => setTimeout(r, 180))
+    check(
+      m.getStatus().running && m.getStatus().pid === h.state.spawned[0].pid,
+      'closing last page does not reap during slow creation',
+    )
+    releaseSibling()
+    const slowTarget = await slow
+    h.state.intercept = null
+    check(m.getStatus().activeTargets === 1, 'slow creation survives close of last page')
+    await m.closePageTarget(slowTarget.targetId)
+    await pollUntil(
+      () => !m.getStatus().running && m.getStatus().pid === null,
+      2000,
+      'slow sibling close idle reap',
+    )
+    await m.shutdown()
+  }
+
+  // ── good target survives failed sibling ──────────────────────────────────
+  {
+    const h = makeHarness()
+    const m = new ChromiumManager({
+      binaryPath: fakeBin,
+      idleMs: 80,
+      spawnFn: h.spawnFn,
+      wsFactory: h.wsFactory,
+      startupTimeoutMs: 2000,
+      requestTimeoutMs: 2000,
+    })
+    const good = await m.createPageTarget()
+    h.state.intercept = (msg, ctl) => {
+      if (msg.method === 'Network.enable') {
+        ctl.fail('synthetic sibling setup failure', -32000)
+        ctl.done()
+        return true
+      }
+      return false
+    }
+    await assert.rejects(() => m.createPageTarget(), /synthetic sibling setup failure/)
+    h.state.intercept = null
+    check(
+      m.getStatus().running && m.getStatus().pid === h.state.spawned[0].pid,
+      'good target keeps child alive after sibling failure',
+    )
+    check(m.getStatus().activeTargets === 1, 'good target survives failed sibling')
+    const evalRes = await m.send(
+      'Runtime.evaluate',
+      { expression: '1+1', returnByValue: true },
+      good.sessionId,
+    )
+    check(evalRes.result.value === 2, 'good target remains usable after sibling failure')
+    await new Promise((r) => setTimeout(r, 180))
+    check(
+      m.getStatus().running && m.getStatus().activeTargets === 1,
+      'child is not idle-reaped while good target active',
+    )
+    await m.closePageTarget(good.targetId)
+    await pollUntil(
+      () => !m.getStatus().running && m.getStatus().pid === null,
+      2000,
+      'good target idle reap',
+    )
+    await m.shutdown()
+  }
+
+  // ── failed parallel creation does not reap slow sibling creation ────────
+  {
+    const h = makeHarness()
+    const m = new ChromiumManager({
+      binaryPath: fakeBin,
+      idleMs: 80,
+      spawnFn: h.spawnFn,
+      wsFactory: h.wsFactory,
+      startupTimeoutMs: 2000,
+      requestTimeoutMs: 2000,
+    })
+    await m.ensureConnected()
+    let createCalls = 0
+    let releaseSecond = null
+    h.state.intercept = (msg, ctl) => {
+      if (msg.method === 'Target.createTarget') {
+        createCalls++
+        if (createCalls === 1) {
+          ctl.fail('synthetic parallel first failure', -32000)
+          ctl.done()
+          return true
+        }
+        releaseSecond = () => {
+          ctl.respond({ targetId: 'parallel-second' })
+          ctl.done()
+        }
+        return true
+      }
+      return false
+    }
+    const first = m.createPageTarget()
+    const second = m.createPageTarget()
+    await assert.rejects(() => first, /synthetic parallel first failure/)
+    await pollUntil(() => releaseSecond !== null, 2000, 'second parallel createTarget request')
+    await new Promise((r) => setTimeout(r, 180))
+    check(
+      m.getStatus().running && m.getStatus().pid === h.state.spawned[0].pid,
+      'failed parallel creation does not reap slow sibling creation',
+    )
+    releaseSecond()
+    const secondTarget = await second
+    h.state.intercept = null
+    check(m.getStatus().activeTargets === 1, 'slow parallel creation succeeds after sibling failure')
+    await m.closePageTarget(secondTarget.targetId)
+    await pollUntil(
+      () => !m.getStatus().running && m.getStatus().pid === null,
+      2000,
+      'parallel creation idle reap',
+    )
+    await m.shutdown()
+  }
+
+  // ── shutdown during slow creation + relaunch stays safe ──────────────────
+  {
+    const h = makeHarness()
+    const m = new ChromiumManager({
+      binaryPath: fakeBin,
+      idleMs: 80,
+      spawnFn: h.spawnFn,
+      wsFactory: h.wsFactory,
+      startupTimeoutMs: 2000,
+      requestTimeoutMs: 2000,
+    })
+    await m.ensureConnected()
+    let releaseStale = null
+    h.state.intercept = (msg, ctl) => {
+      if (msg.method === 'Target.createTarget') {
+        releaseStale = () => {
+          ctl.respond({ targetId: 'stale-target' })
+          ctl.done()
+        }
+        return true
+      }
+      return false
+    }
+    const stale = m.createPageTarget()
+    await pollUntil(() => releaseStale !== null, 2000, 'stale createTarget request')
+    await m.shutdown()
+    await assert.rejects(() => stale, /Chromium shutdown|Chromium torn down|not open/)
+    h.state.intercept = null
+    const fresh = await m.createPageTarget()
+    check(h.state.spawned.length === 2, 'relaunch after slow-create shutdown spawns new child')
+    check(
+      m.getStatus().running && m.getStatus().pid === h.state.spawned[1].pid,
+      'relaunched child is tracked after slow-create shutdown',
+    )
+    check(m.getStatus().activeTargets === 1, 'relaunched target is active after slow-create shutdown')
+    await m.closePageTarget(fresh.targetId)
+    await m.shutdown()
+  }
 
   console.log(`chromiumManager.selfcheck: ${checks} checks passed`)
 } finally {

@@ -115,6 +115,8 @@ export class ChromiumManager {
   private connecting: Promise<void> | null = null
   private running = false
   private abortStartup: (() => void) | null = null
+  private activeCreations = 0
+  private connectionEpoch = 0
 
   private nextId = 1
   private readonly pending = new Map<number, PendingRequest>()
@@ -273,52 +275,92 @@ export class ChromiumManager {
 
   /** Create an about:blank page in the partition context and enable core domains. */
   async createPageTarget(opts: { partition?: string; width?: number; height?: number } = {}): Promise<PageTargetInfo> {
+    this.activeCreations++
     this.clearIdleTimer()
-    await this.ensureConnected()
-    const browserContextId = opts.partition
-      ? await this.getOrCreateBrowserContext(opts.partition)
-      : undefined
-    const createParams: Record<string, unknown> = { url: 'about:blank' }
-    if (browserContextId) createParams.browserContextId = browserContextId
-    const created = await this.sendRaw('Target.createTarget', createParams)
-    const targetId = created?.targetId as string | undefined
-    if (!targetId) throw new Error('Target.createTarget returned no targetId')
-    let sessionId: string
     try {
-      const attached = await this.sendRaw('Target.attachToTarget', { targetId, flatten: true })
-      sessionId = attached?.sessionId as string
-      if (!sessionId) throw new Error('Target.attachToTarget returned no sessionId')
-    } catch (err) {
-      try {
-        await this.sendRaw('Target.closeTarget', { targetId })
-      } catch {
-        /* ignore */
+      await this.ensureConnected()
+      const epoch = this.connectionEpoch
+      const isCurrent = (): boolean =>
+        this.connectionEpoch === epoch &&
+        this.running &&
+        this.socket !== null &&
+        this.isSocketOpen(this.socket)
+      const ensureCurrent = (): void => {
+        if (!isCurrent()) throw new Error('Chromium connection changed during page creation')
       }
-      throw err
-    }
-    const info: PageTargetInfo = { targetId, sessionId, ...(browserContextId ? { browserContextId } : {}) }
-    this.targets.set(targetId, info)
-    try {
-      await this.sendRaw('Page.enable', {}, sessionId)
-      await this.sendRaw('Runtime.enable', {}, sessionId)
-      await this.sendRaw('Network.enable', {}, sessionId)
-      const width = Math.max(1, Math.round(opts.width ?? 1280))
-      const height = Math.max(1, Math.round(opts.height ?? 800))
-      await this.sendRaw(
-        'Emulation.setDeviceMetricsOverride',
-        { width, height, deviceScaleFactor: 1, mobile: false },
+      const sendCurrent = (
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string,
+      ): Promise<any> => {
+        if (!isCurrent()) {
+          return Promise.reject(new Error('Chromium connection changed during page creation'))
+        }
+        return this.sendRaw(method, params, sessionId)
+      }
+
+      ensureCurrent()
+      const browserContextId = opts.partition
+        ? await this.getOrCreateBrowserContext(opts.partition)
+        : undefined
+      ensureCurrent()
+      const createParams: Record<string, unknown> = { url: 'about:blank' }
+      if (browserContextId) createParams.browserContextId = browserContextId
+      const created = await sendCurrent('Target.createTarget', createParams)
+      ensureCurrent()
+      const targetId = created?.targetId as string | undefined
+      if (!targetId) throw new Error('Target.createTarget returned no targetId')
+      let sessionId: string
+      try {
+        const attached = await sendCurrent('Target.attachToTarget', { targetId, flatten: true })
+        ensureCurrent()
+        sessionId = attached?.sessionId as string
+        if (!sessionId) throw new Error('Target.attachToTarget returned no sessionId')
+      } catch (err) {
+        if (isCurrent()) {
+          try {
+            await this.sendRaw('Target.closeTarget', { targetId })
+          } catch {
+            /* ignore */
+          }
+        }
+        throw err
+      }
+      const info: PageTargetInfo = {
+        targetId,
         sessionId,
-      )
-    } catch (err) {
-      this.targets.delete(targetId)
-      try {
-        await this.sendRaw('Target.closeTarget', { targetId })
-      } catch {
-        /* ignore */
+        ...(browserContextId ? { browserContextId } : {}),
       }
-      throw err
+      ensureCurrent()
+      this.targets.set(targetId, info)
+      try {
+        await sendCurrent('Page.enable', {}, sessionId)
+        await sendCurrent('Runtime.enable', {}, sessionId)
+        await sendCurrent('Network.enable', {}, sessionId)
+        const width = Math.max(1, Math.round(opts.width ?? 1280))
+        const height = Math.max(1, Math.round(opts.height ?? 800))
+        await sendCurrent(
+          'Emulation.setDeviceMetricsOverride',
+          { width, height, deviceScaleFactor: 1, mobile: false },
+          sessionId,
+        )
+        ensureCurrent()
+      } catch (err) {
+        if (this.targets.get(targetId) === info) this.targets.delete(targetId)
+        if (isCurrent()) {
+          try {
+            await this.sendRaw('Target.closeTarget', { targetId })
+          } catch {
+            /* ignore */
+          }
+        }
+        throw err
+      }
+      return info
+    } finally {
+      this.activeCreations--
+      if (this.targets.size === 0 && this.activeCreations === 0) this.armIdleTimer()
     }
-    return info
   }
 
   async closePageTarget(targetId: string): Promise<void> {
@@ -344,6 +386,7 @@ export class ChromiumManager {
 
   private async launch(): Promise<void> {
     if (this.running && this.child) return
+    this.clearIdleTimer()
     const found = this.resolveBinary()
     if (!found && !this.opts.spawnFn) {
       throw new Error(
@@ -384,6 +427,8 @@ export class ChromiumManager {
 
     const onChildExit = (code: number | null, signal: string | null): void => {
       if (this.child !== child) return
+      this.connectionEpoch++
+      this.clearIdleTimer()
       this.child = null
       this.running = false
       const sock = this.socket
@@ -408,6 +453,8 @@ export class ChromiumManager {
     }
     const onChildError = (err: unknown): void => {
       if (this.child !== child) return
+      this.connectionEpoch++
+      this.clearIdleTimer()
       this.child = null
       this.running = false
       this.cleanupUserDataDir()
@@ -472,6 +519,7 @@ export class ChromiumManager {
       })
     } catch (err) {
       if (this.child === child) {
+        this.connectionEpoch++
         this.child = null
         this.running = false
         this.killChildProcess(child)
@@ -585,6 +633,7 @@ export class ChromiumManager {
 
   private handleSocketClosed(socket: WsLike): void {
     if (this.socket !== socket) return
+    this.connectionEpoch++
     this.socket = null
     this.rejectAllPending(new Error('Chromium CDP connection closed'))
     this.targets.clear()
@@ -649,10 +698,11 @@ export class ChromiumManager {
 
   private armIdleTimer(): void {
     this.clearIdleTimer()
-    if (!this.running || this.targets.size > 0 || this.idleMs <= 0) return
+    if (!this.running || this.targets.size > 0 || this.activeCreations > 0 || this.idleMs <= 0) return
     const timer = setTimeout(() => {
+      if (this.idleTimer !== timer) return
       this.idleTimer = null
-      if (this.targets.size === 0) this.teardown(true)
+      if (this.running && this.targets.size === 0 && this.activeCreations === 0) this.teardown(true)
     }, this.idleMs)
     timer.unref?.()
     this.idleTimer = timer
@@ -714,25 +764,30 @@ export class ChromiumManager {
   }
 
   private teardownChild(child: ChildProcessLike): void {
-    if (this.child === child) this.child = null
-    this.running = false
-    const socket = this.socket
-    this.socket = null
-    if (socket) {
-      try {
-        socket.close()
-      } catch {
-        /* ignore */
+    if (this.child === child) {
+      this.connectionEpoch++
+      this.clearIdleTimer()
+      this.child = null
+      this.running = false
+      const socket = this.socket
+      this.socket = null
+      if (socket) {
+        try {
+          socket.close()
+        } catch {
+          /* ignore */
+        }
       }
+      this.rejectAllPending(new Error('Chromium torn down'))
+      this.targets.clear()
+      this.browserContexts.clear()
+      this.cleanupUserDataDir()
     }
-    this.rejectAllPending(new Error('Chromium torn down'))
-    this.targets.clear()
-    this.browserContexts.clear()
     this.killChildProcess(child)
-    this.cleanupUserDataDir()
   }
 
   private teardown(removeTemp: boolean): void {
+    this.connectionEpoch++
     this.clearIdleTimer()
     const child = this.child
     this.child = null
