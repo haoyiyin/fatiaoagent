@@ -12,11 +12,14 @@
 
 import { spawnSync } from 'node:child_process'
 import {
+  chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
-  symlinkSync
+  symlinkSync,
+  writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -58,6 +61,7 @@ function findBin(name) {
 
 const scratch = mkdtempSync(join(tmpdir(), 'fatiao-deploy-selfcheck-'))
 let tmpPaths = [scratch]
+const spawnedPids = []
 
 try {
   const bashBin = findBin('bash') || 'bash'
@@ -433,7 +437,392 @@ try {
     const checksumRowCount = text.split('`SHA256SUMS.txt`').length - 1
     check(checksumRowCount === 1, `${rel} must contain exactly one SHA256SUMS.txt Checksums row (found ${checksumRowCount})`)
   }
+
+  // -------------------------------------------------------------------------
+  // 9. Installer address formatting, token redaction, status, and --no-start
+  // -------------------------------------------------------------------------
+  const secretToken = 'super-secret-token-227'
+  const addressCases = [
+    { bind: '127.0.0.1', urlHost: '127.0.0.1', publishHost: '127.0.0.1' },
+    { bind: '0.0.0.0', urlHost: '127.0.0.1', publishHost: '0.0.0.0' },
+    { bind: '::1', urlHost: '[::1]', publishHost: '[::1]' },
+    { bind: '[::1]', urlHost: '[::1]', publishHost: '[::1]' },
+    { bind: '::', urlHost: '[::1]', publishHost: '[::]' },
+    { bind: '2001:db8::5', urlHost: '[2001:db8::5]', publishHost: '[2001:db8::5]' }
+  ]
+  for (const { bind, urlHost, publishHost } of addressCases) {
+    const port = '19327'
+    const slug = bind.replace(/[^a-z0-9]/gi, '_')
+    const dry = run(bashBin, [
+      installScript,
+      '--dry-run',
+      '--mode',
+      'docker',
+      '--bind',
+      bind,
+      '--port',
+      port,
+      '--token',
+      secretToken,
+      '--dir',
+      join(scratch, `addr-${slug}`),
+      '--data-dir',
+      join(scratch, `addr-data-${slug}`)
+    ])
+    eq(dry.status, 0, `docker dry-run for --bind ${bind} failed: ${dry.stderr}`)
+    check(
+      dry.stdout.includes(`http://${urlHost}:${port}/api/health`),
+      `--bind ${bind} dry-run must use bracketed/formatted health URL`
+    )
+    check(
+      !dry.stdout.includes(`http://::1:${port}`),
+      `--bind ${bind} dry-run must not emit unbracketed IPv6 URLs`
+    )
+    check(
+      dry.stdout.includes(`publish: ${publishHost}:${port}:18790`),
+      `--bind ${bind} dry-run must report bracketed Docker publish mapping`
+    )
+    check(dry.stdout.includes("--noproxy '*'"), `--bind ${bind} dry-run probe must use curl --noproxy`)
+    check(!dry.stdout.includes(secretToken), `--bind ${bind} dry-run must not echo a provided token`)
+  }
+
+  const nativeIpv6Dry = run(bashBin, [
+    installScript,
+    '--dry-run',
+    '--mode',
+    'native',
+    '--bind',
+    '::1',
+    '--port',
+    '19328',
+    '--token',
+    secretToken,
+    '--source-dir',
+    ROOT
+  ])
+  eq(nativeIpv6Dry.status, 0, `native IPv6 dry-run failed: ${nativeIpv6Dry.stderr}`)
+  check(
+    nativeIpv6Dry.stdout.includes('http://[::1]:19328/api/health'),
+    'native IPv6 dry-run must use bracketed loopback health URL'
+  )
+  check(!nativeIpv6Dry.stdout.includes(secretToken), 'native dry-run must not echo a provided token')
+
+  // Fake command directory for native installs: keeps all writes in scratch and
+  // guarantees no real systemctl/docker daemon can be touched.
+  const makeFakeBin = (name, opts = {}) => {
+    const dir = join(scratch, name)
+    mkdirSync(dir, { recursive: true })
+    for (const cmd of [
+      'uname',
+      'rm',
+      'ln',
+      'mkdir',
+      'chmod',
+      'cat',
+      'pwd',
+      'sleep',
+      'dirname',
+      'nohup',
+      'tail',
+      'wc',
+      'mv',
+      'openssl',
+      'od',
+      'tr'
+    ]) {
+      const src = findBin(cmd)
+      if (src) symlinkSync(src, join(dir, cmd))
+    }
+    symlinkSync(bashBin, join(dir, 'bash'))
+    if (opts.uid !== undefined) {
+      writeFileSync(join(dir, 'id'), `#!${shBin}\nprintf '%s\\n' ${opts.uid}\n`)
+      chmodSync(join(dir, 'id'), 0o755)
+    } else {
+      const idSrc = findBin('id')
+      if (idSrc) symlinkSync(idSrc, join(dir, 'id'))
+    }
+    writeFileSync(
+      join(dir, 'node'),
+      `#!${shBin}\nif [ "\${1:-}" = "-v" ]; then echo v24.22.3; exit 0; fi\nexec sleep 30\n`
+    )
+    chmodSync(join(dir, 'node'), 0o755)
+    writeFileSync(join(dir, 'chromium'), `#!${shBin}\nexit 0\n`)
+    chmodSync(join(dir, 'chromium'), 0o755)
+    if (opts.systemctlLog) {
+      writeFileSync(
+        join(dir, 'systemctl'),
+        `#!${shBin}\necho "$*" >> "${opts.systemctlLog}"\nexit 0\n`
+      )
+      chmodSync(join(dir, 'systemctl'), 0o755)
+    }
+    return dir
+  }
+
+  const fakeSource = join(scratch, 'fake-source')
+  mkdirSync(join(fakeSource, 'apps/desktop/out/web'), { recursive: true })
+  writeFileSync(join(fakeSource, 'apps/desktop/out/web/server.cjs'), '// fixture\n')
+  mkdirSync(join(fakeSource, 'apps/desktop/resources/office/linux-x64'), { recursive: true })
+  writeFileSync(join(fakeSource, 'apps/desktop/resources/office/linux-x64/receipt.json'), '{}\n')
+
+  // Docker --no-start: writes temp config only, never starts compose, never claims ready.
+  const dockerGuardDir = join(scratch, 'docker-guard-bin')
+  mkdirSync(dockerGuardDir, { recursive: true })
+  const dockerLog = join(scratch, 'docker-calls.log')
+  const fakeDocker = join(dockerGuardDir, 'docker')
+  writeFileSync(
+    fakeDocker,
+    `#!${shBin}\necho "$*" >> "${dockerLog}"\nif [ "$1" = "compose" ] && [ "$2" = "version" ]; then exit 0; fi\nexit 99\n`
+  )
+  chmodSync(fakeDocker, 0o755)
+  const dockerNoStartDir = join(scratch, 'docker-nostart')
+  const dockerNoStartData = join(scratch, 'docker-nostart-data')
+  const dockerNoStart = run(
+    bashBin,
+    [
+      installScript,
+      '--mode',
+      'docker',
+      '--no-start',
+      '--bind',
+      '::1',
+      '--port',
+      '19329',
+      '--dir',
+      dockerNoStartDir,
+      '--data-dir',
+      dockerNoStartData
+    ],
+    {
+      env: {
+        ...process.env,
+        PATH: `${dockerGuardDir}:${process.env.PATH || '/usr/bin:/bin'}`
+      }
+    }
+  )
+  eq(dockerNoStart.status, 0, `docker --no-start failed: ${dockerNoStart.stderr}`)
+  check(
+    dockerNoStart.stdout.includes('Fatiao Agent is configured but not started.'),
+    'docker --no-start must say configured (not ready)'
+  )
+  check(
+    !/Fatiao Agent is ready\./.test(dockerNoStart.stdout),
+    'docker --no-start must not claim the service is ready'
+  )
+  check(
+    dockerNoStart.stdout.includes(`Start manually with: (cd ${dockerNoStartDir} && docker compose -f docker-compose.yml up -d)`),
+    'docker --no-start must print the compose start command'
+  )
+  const dockerEnv = readFileSync(join(dockerNoStartDir, '.env'), 'utf8')
+  const dockerToken = dockerEnv.match(/^FATIAO_WEB_TOKEN=(.+)$/m)?.[1] || ''
+  check(/^[0-9a-f]{32}$/.test(dockerToken), 'docker --no-start must persist a generated 32-char hex token')
+  check(
+    dockerNoStart.stdout.includes(`Token: ${dockerToken}`),
+    'docker --no-start must keep the generated token available in output'
+  )
+  check(dockerEnv.includes('FATIAO_WEB_BIND=[::1]'), 'docker .env must bracket an IPv6 bind')
+  const dockerCompose = readFileSync(join(dockerNoStartDir, 'docker-compose.yml'), 'utf8')
+  check(
+    dockerCompose.includes('${FATIAO_WEB_BIND:-[::1]}') &&
+      dockerCompose.includes(':${FATIAO_WEB_PORT:-19329}:18790'),
+    'generated compose must bracket IPv6 host port mapping'
+  )
+  check(dockerCompose.includes("--noproxy '*'"), 'generated compose healthcheck must use curl --noproxy')
+  const dockerCalls = existsSync(dockerLog) ? readFileSync(dockerLog, 'utf8') : ''
+  check(
+    !/\b(up|pull|run|start)\b/.test(dockerCalls),
+    `docker --no-start must not invoke compose up/pull/run (calls: ${JSON.stringify(dockerCalls)})`
+  )
+
+  // Native --no-start without systemd: background launcher command, configured (not ready).
+  const nativeBgBin = makeFakeBin('native-bg-bin')
+  const nativeBgHome = join(scratch, 'native-bg-home')
+  mkdirSync(nativeBgHome, { recursive: true })
+  const nativeBgDir = join(scratch, 'native-bg-install')
+  const nativeBgData = join(scratch, 'native-bg-data')
+  const nativeBg = run(
+    bashBin,
+    [
+      installScript,
+      '--mode',
+      'native',
+      '--no-start',
+      '--source-dir',
+      fakeSource,
+      '--dir',
+      nativeBgDir,
+      '--data-dir',
+      nativeBgData,
+      '--bind',
+      '::1',
+      '--port',
+      '19330'
+    ],
+    {
+      env: {
+        ...process.env,
+        PATH: nativeBgBin,
+        HOME: nativeBgHome,
+        XDG_CONFIG_HOME: join(nativeBgHome, '.config')
+      }
+    }
+  )
+  eq(nativeBg.status, 0, `native background --no-start failed: ${nativeBg.stderr}`)
+  check(
+    nativeBg.stdout.includes('Fatiao Agent is configured but not started.'),
+    'native --no-start must say configured (not ready)'
+  )
+  check(
+    !/Fatiao Agent is ready\./.test(nativeBg.stdout),
+    'native --no-start must not claim the service is ready'
+  )
+  check(
+    nativeBg.stdout.includes(`Start manually with: ${nativeBgDir}/bin/fatiao-agent-web start`),
+    'native --no-start without systemd must print the launcher start command'
+  )
+  check(
+    nativeBg.stdout.includes('http://[::1]:19330/'),
+    'native --no-start access summary must use the bracketed IPv6 URL'
+  )
+  const nativeEnv = readFileSync(join(nativeBgDir, 'env'), 'utf8')
+  const nativeToken = nativeEnv.match(/FATIAO_WEB_TOKEN='([^']+)'/)?.[1] || ''
+  check(/^[0-9a-f]{32}$/.test(nativeToken), 'native --no-start must persist a generated 32-char hex token')
+  check(
+    nativeBg.stdout.includes(`Token: ${nativeToken}`),
+    'native --no-start must keep the generated token available in output'
+  )
+  check(nativeEnv.includes("FATIAO_WEB_HOST='::1'"), 'native env must persist the IPv6 bind host')
+  check(
+    !existsSync(join(nativeBgDir, 'run/fatiao-agent-web.pid')),
+    'native --no-start must not start a background process'
+  )
+
+  // Native --no-start with systemd (temp patched copy): correct manager start command.
+  const runSystemdNoStart = (label, uid) => {
+    const systemdMarker = join(scratch, `${label}-run-systemd`)
+    const tempEtcSystemd = join(scratch, `${label}-etc-systemd`)
+    mkdirSync(systemdMarker, { recursive: true })
+    mkdirSync(tempEtcSystemd, { recursive: true })
+    const patched = read('deploy/linux/install.sh')
+      .replaceAll('/run/systemd/system', systemdMarker)
+      .replaceAll('/etc/systemd/system', tempEtcSystemd)
+    const copyScript = join(scratch, `${label}-install.sh`)
+    writeFileSync(copyScript, patched)
+    chmodSync(copyScript, 0o755)
+    const systemctlLog = join(scratch, `${label}-systemctl.log`)
+    const fakebin = makeFakeBin(`${label}-bin`, { uid, systemctlLog })
+    const home = join(scratch, `${label}-home`)
+    mkdirSync(home, { recursive: true })
+    const dir = join(scratch, `${label}-install`)
+    const data = join(scratch, `${label}-data`)
+    const res = run(
+      bashBin,
+      [
+        copyScript,
+        '--mode',
+        'native',
+        '--no-start',
+        '--source-dir',
+        fakeSource,
+        '--dir',
+        dir,
+        '--data-dir',
+        data,
+        '--port',
+        '19331'
+      ],
+      {
+        env: {
+          ...process.env,
+          PATH: fakebin,
+          HOME: home,
+          XDG_CONFIG_HOME: join(home, '.config')
+        }
+      }
+    )
+    eq(res.status, 0, `${label} --no-start failed: ${res.stderr}`)
+    check(
+      res.stdout.includes('Fatiao Agent is configured but not started.'),
+      `${label} --no-start must say configured (not ready)`
+    )
+    check(!/Fatiao Agent is ready\./.test(res.stdout), `${label} --no-start must not claim ready`)
+    const expectedStart = uid === 0
+      ? 'Start manually with: systemctl start fatiao-agent.service'
+      : 'Start manually with: systemctl --user start fatiao-agent.service'
+    check(res.stdout.includes(expectedStart), `${label} --no-start must print the systemd start command`)
+    check(
+      !res.stdout.includes(`Start manually with: ${dir}/bin/fatiao-agent-web start`),
+      `${label} --no-start must not tell systemd users to start a second launcher process`
+    )
+    const calls = existsSync(systemctlLog) ? readFileSync(systemctlLog, 'utf8') : ''
+    check(calls.includes('enable fatiao-agent.service'), `${label} --no-start must enable the systemd unit`)
+    check(!/\bstart\b/.test(calls), `${label} --no-start must not start systemd service`)
+    const unitPath = uid === 0
+      ? join(tempEtcSystemd, 'fatiao-agent.service')
+      : join(home, '.config/systemd/user/fatiao-agent.service')
+    check(existsSync(unitPath), `${label} --no-start must write the unit inside the temp location`)
+  }
+  runSystemdNoStart('systemd-root', 0)
+  runSystemdNoStart('systemd-user', 1000)
+
+  // Missing curl: health check skipped must not claim the service is ready.
+  const nativeSkipBin = makeFakeBin('native-skip-bin')
+  const nativeSkipHome = join(scratch, 'native-skip-home')
+  mkdirSync(nativeSkipHome, { recursive: true })
+  const nativeSkipDir = join(scratch, 'native-skip-install')
+  const nativeSkipData = join(scratch, 'native-skip-data')
+  const nativeSkip = run(
+    bashBin,
+    [
+      installScript,
+      '--mode',
+      'native',
+      '--source-dir',
+      fakeSource,
+      '--dir',
+      nativeSkipDir,
+      '--data-dir',
+      nativeSkipData,
+      '--bind',
+      '127.0.0.1',
+      '--port',
+      '19332'
+    ],
+    {
+      env: {
+        ...process.env,
+        PATH: nativeSkipBin,
+        HOME: nativeSkipHome,
+        XDG_CONFIG_HOME: join(nativeSkipHome, '.config')
+      }
+    }
+  )
+  const pidFile = join(nativeSkipDir, 'run/fatiao-agent-web.pid')
+  if (existsSync(pidFile)) {
+    const pid = Number(readFileSync(pidFile, 'utf8').trim())
+    if (Number.isInteger(pid) && pid > 0) spawnedPids.push(pid)
+  }
+  eq(nativeSkip.status, 0, `native skipped-health install failed: ${nativeSkip.stderr}`)
+  check(
+    `${nativeSkip.stdout}${nativeSkip.stderr}`.toLowerCase().includes('skipping health check'),
+    'missing curl must report the skipped health check'
+  )
+  check(
+    !/Fatiao Agent is ready\./.test(nativeSkip.stdout) &&
+      !/Fatiao Agent has been started\./.test(nativeSkip.stdout),
+    'skipped health check must not claim the service is ready'
+  )
+  check(
+    nativeSkip.stdout.includes('health check was skipped'),
+    'skipped health check must be visible in the access summary'
+  )
 } finally {
+  for (const pid of spawnedPids) {
+    try {
+      process.kill(pid, 'SIGTERM')
+    } catch {
+      // already exited
+    }
+  }
   for (const p of tmpPaths) {
     try {
       rmSync(p, { recursive: true, force: true })
