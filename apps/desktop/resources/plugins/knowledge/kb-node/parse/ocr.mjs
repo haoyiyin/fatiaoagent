@@ -13,6 +13,7 @@ import { createRequire } from 'node:module'
 import { dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { decodeImageBuffer, resizeRgba, cropRgba, rotate180Rgba } from './image.mjs'
+import { onnxCpuSessionOptions } from './onnxCpu.mjs'
 import { kbError, KB_ERROR, asKbError } from '../errors.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -158,7 +159,7 @@ async function getSessions(vendorDir, onLog) {
     } catch (err) {
       throw kbError(KB_ERROR.KB_TESSERACT_FAILED, `OCR runtime unavailable: ${err && err.message ? err.message : err}`)
     }
-    const opts = { graphOptimizationLevel: 'all', executionProviders: ['cpu'] }
+    const opts = onnxCpuSessionOptions()
     const [det, rec, cls] = await Promise.all([
       ort.InferenceSession.create(join(dir, OCR_FILES.det), opts),
       ort.InferenceSession.create(join(dir, OCR_FILES.rec), opts),

@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { parseWav, resampleLinear } from './wav.mjs'
 import { decodeContainerToMono } from './containers.mjs'
 import { logMelSpectrogram } from './dsp.mjs'
+import { onnxCpuSessionOptions } from './onnxCpu.mjs'
 import { kbError, KB_ERROR } from '../errors.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -61,7 +62,7 @@ async function getModel(vendorDir, onLog) {
     }
     const cfg = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'))
     const gen = JSON.parse(readFileSync(join(dir, 'generation_config.json'), 'utf8'))
-    const opts = { graphOptimizationLevel: 'all', executionProviders: ['cpu'] }
+    const opts = onnxCpuSessionOptions()
     const [encoder, decoder] = await Promise.all([
       ort.InferenceSession.create(join(dir, ENCODER), opts),
       ort.InferenceSession.create(join(dir, DECODER), opts),
