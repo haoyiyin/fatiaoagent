@@ -59,6 +59,22 @@ function findBin(name) {
   return null
 }
 
+function healthTestCommand(text) {
+  const line = text
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => l.startsWith('test:'))
+  if (!line) return { raw: null, argv: null }
+  const raw = line.slice('test:'.length).trim()
+  let argv = null
+  try {
+    argv = JSON.parse(raw)
+  } catch {
+    argv = null
+  }
+  return { raw, argv }
+}
+
 const scratch = mkdtempSync(join(tmpdir(), 'fatiao-deploy-selfcheck-'))
 let tmpPaths = [scratch]
 const spawnedPids = []
@@ -248,6 +264,12 @@ try {
   check(dockerfile.includes('tini'), 'Dockerfile runtime must install/use tini')
   check(/HEALTHCHECK\b/.test(dockerfile), 'Dockerfile must declare HEALTHCHECK')
   check(dockerfile.includes('/api/health'), 'Dockerfile healthcheck must hit /api/health')
+  const dockerfileHealth = dockerfile.split('\n').find((line) => /\bCMD\s+curl\b/.test(line)) || ''
+  eq(
+    dockerfileHealth.trim(),
+    "CMD curl --noproxy '*' -fsS http://127.0.0.1:${FATIAO_WEB_PORT:-18790}/api/health || exit 1",
+    'Dockerfile healthcheck must ignore inherited proxies with curl --noproxy'
+  )
   check(/^USER\s+fatiao\s*$/m.test(dockerfile), 'Dockerfile must run as non-root USER fatiao')
   check(!/^USER\s+root\s*$/m.test(dockerfile), 'Dockerfile must not switch back to USER root')
   check(dockerfile.includes('10001'), 'Dockerfile must create fatiao uid/gid 10001')
@@ -283,6 +305,22 @@ try {
   check(compose.includes('FATIAO_CHROMIUM_IDLE_MS'), 'docker-compose.yml must reference FATIAO_CHROMIUM_IDLE_MS')
   check(compose.includes('FATIAO_WEB_TOKEN'), 'docker-compose.yml must pass FATIAO_WEB_TOKEN')
   check(compose.includes('/api/health'), 'docker-compose.yml healthcheck must hit /api/health')
+  const composeHealth = healthTestCommand(compose)
+  eq(
+    composeHealth.raw,
+    `["CMD-SHELL", "curl --noproxy '*' -fsS http://127.0.0.1:18790/api/health >/dev/null || exit 1"]`,
+    'docker-compose.yml healthcheck must render exact proxy-safe CMD-SHELL JSON'
+  )
+  if (Array.isArray(composeHealth.argv)) {
+    eq(composeHealth.argv[0], 'CMD-SHELL', 'docker-compose.yml healthcheck must use CMD-SHELL')
+    eq(
+      composeHealth.argv[1],
+      "curl --noproxy '*' -fsS http://127.0.0.1:18790/api/health >/dev/null || exit 1",
+      'docker-compose.yml healthcheck command must ignore inherited proxies'
+    )
+  } else {
+    check(false, 'docker-compose.yml healthcheck test must be a JSON array')
+  }
   check(compose.includes('ghcr.io/haoyiyin/fatiaoagent-linux'), 'docker-compose.yml must reference published GHCR image')
   check(compose.includes('dockerfile: deploy/linux/Dockerfile'), 'docker-compose.yml must reference deploy/linux/Dockerfile')
 
@@ -520,6 +558,18 @@ try {
     check(composeText.includes('${FATIAO_WEB_BIND:-127.0.0.1}:${FATIAO_WEB_PORT:-18790}:18790'), `docker ${bind} compose must retain literal safe defaults`)
     check(!composeText.includes('19329') && (!envBind.startsWith('[') || !composeText.includes(envBind)), `docker ${bind} compose must not inject selected bind/port`)
     check(composeText.includes("--noproxy '*'"), `docker ${bind} compose healthcheck must use --noproxy`)
+    const renderedHealth = healthTestCommand(composeText)
+    eq(
+      renderedHealth.raw,
+      `["CMD-SHELL", "curl --noproxy '*' -fsS http://127.0.0.1:18790/api/health >/dev/null || exit 1"]`,
+      `docker ${bind} rendered compose YAML healthcheck row must be exact`
+    )
+    check(
+      Array.isArray(renderedHealth.argv) &&
+        renderedHealth.argv[0] === 'CMD-SHELL' &&
+        renderedHealth.argv[1] === "curl --noproxy '*' -fsS http://127.0.0.1:18790/api/health >/dev/null || exit 1",
+      `docker ${bind} rendered compose healthcheck command must ignore inherited proxies`
+    )
     const calls = logOf(log)
     check(!/\b(up|pull|run|start)\b/.test(calls), `docker ${bind} --no-start must not call compose up/pull/run: ${JSON.stringify(calls)}`)
   }
@@ -529,6 +579,35 @@ try {
   const qDrySpace = shellQuote(drySpaceDir)
   check(drySpace.stdout.includes(`(cd ${qDrySpace} && docker compose -f docker-compose.yml pull)`), 'docker dry-run must quote cd paths with spaces (pull)')
   check(drySpace.stdout.includes(`(cd ${qDrySpace} && docker compose -f docker-compose.yml up -d)`), 'docker dry-run must quote cd paths with spaces (up)')
+  // Native dry-run background start command must use printf %q exactly like
+  // --no-start, protecting spaces and shell punctuation without writing files.
+  const nativeDryRunCases = [
+    ['repro', '/tmp/a b', false],
+    ['punct', join(scratch, "native dry run $HOME;touch pwn & 'quote' \"double\" (paren) #hash"), true]
+  ]
+  for (const [label, dir, checkNotCreated] of nativeDryRunCases) {
+    const dry = invoke(installScript, ['--dry-run', '--mode', 'native', '--dir', dir])
+    eq(dry.status, 0, `native ${label} dry-run failed: ${dry.stderr}`)
+    const launcher = join(dir, 'bin/fatiao-agent-web')
+    const prefix = '  else: '
+    const suffix = '  # background PID + rotating log'
+    const line = dry.stdout.split('\n').find((l) => l.startsWith(prefix)) || ''
+    eq(
+      line,
+      `${prefix}${shellQuote(launcher)} start${suffix}`,
+      `native ${label} dry-run must print the printf %q quoted background start command`
+    )
+    const command = line.startsWith(prefix) && line.endsWith(suffix) ? line.slice(prefix.length, -suffix.length) : ''
+    check(Boolean(command), `native ${label} dry-run must include the background start command`)
+    if (command) {
+      eq(
+        run(bashBin, ['-n', '-c', command]).status,
+        0,
+        `native ${label} dry-run background start command must be shell-parseable`
+      )
+    }
+    if (checkNotCreated) check(!existsSync(dir), `native ${label} dry-run must not create install dir`)
+  }
   // Native background no-start matrix: host normalization, bracketed URLs,
   // token persistence, quoted launcher for spaces, and no started PID.
   const nativeCases = [

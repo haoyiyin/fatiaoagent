@@ -174,7 +174,9 @@ dry_run_plan() {
     echo "  write $INSTALL_DIR/env (mode 0600)"
     echo "  write $INSTALL_DIR/bin/fatiao-agent-web (chmod +x)"
     echo "  if systemd is running: install/enable fatiao-agent.service (system or --user)"
-    echo "  else: $INSTALL_DIR/bin/fatiao-agent-web start  # background PID + rotating log"
+    local quoted_start_cmd
+    printf -v quoted_start_cmd '%q start' "$INSTALL_DIR/bin/fatiao-agent-web"
+    echo "  else: ${quoted_start_cmd}  # background PID + rotating log"
     echo "  curl --noproxy '*' -fsS $(web_url "/api/health")  # poll up to 45s"
     echo "  fatiao-agent-web status|stop|restart|logs|foreground"
   fi
