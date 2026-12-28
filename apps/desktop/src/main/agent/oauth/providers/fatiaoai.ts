@@ -84,8 +84,8 @@ const FLASH_NAME = 'DeepSeek V4.1 Flash 1214'
 
 export const FATIAOAI_FALLBACK_MODELS: readonly OAuthModelDef[] = [
   {
-    id: 'claude-sonnet-5-5',
-    name: 'Claude Sonnet 5.5',
+    id: 'claude-sonnet-5-6',
+    name: 'Claude Sonnet 5.6',
     api: 'openai-completions',
     reasoning: true,
     thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP },
