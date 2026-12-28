@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { installTsHooks } from '../../../../scripts/selfcheckHarness.mjs'
 const SHARED_INDEX = new URL('../../../../../packages/shared/src/index.ts', import.meta.url).href
 installTsHooks()
-const { computeAdoptEntries, isAutoSessionId, adoptEntryToOpen, isHistoryRow, rehydrateAction, isProjectSelectionLocked, projectSelectValue, shouldBindProjectPath, dedupeSessionRows } = await import('./sessionAdopt.ts')
+const { computeAdoptEntries, isAutoSessionId, adoptEntryToOpen, adoptModelOverride, normalizeAdoptModelOverride, isHistoryRow, rehydrateAction, isProjectSelectionLocked, projectSelectValue, shouldBindProjectPath, dedupeSessionRows } = await import('./sessionAdopt.ts')
 let failed = 0
 function check(name, cond) { if (cond) console.log(`PASS  ${name}`); else { failed++; console.log(`FAIL  ${name}`) } }
 
@@ -91,6 +91,40 @@ function check(name, cond) { if (cond) console.log(`PASS  ${name}`); else { fail
   check('adopt ignores a blank title', blank.title === 'id-5'.slice(0, 8), blank.title)
   const mutated = adoptEntryToOpen({ sessionId: 'id-1', firstMessageAt: 1789278407757, folderName: '20260913201144' }).title
   check('mutation: dropping the index title changes the label', mutated !== sent.title, mutated)
+}
+
+// modelOverride adoption — carry validated disk picks into an ABSENT selection only.
+{
+  const disk = { providerId: 'fatiaoai-oauth', modelId: 'qwen3-0.6b-qa' }
+  const entry = { sessionId: 'main', title: 'Fatiao', modelOverride: disk }
+  const ctx = { sessionId: 'main', current: null, snapshot: null, deletedIds: new Set() }
+  check('model adopt carries validated disk pair into absent selection',
+    JSON.stringify(adoptModelOverride(entry, ctx)) === JSON.stringify(disk),
+    JSON.stringify(adoptModelOverride(entry, ctx)))
+  check('model adopt trims nonblank ids and rejects malformed pairs',
+    normalizeAdoptModelOverride({ providerId: ' prov ', modelId: ' model ' })?.providerId === 'prov' &&
+    normalizeAdoptModelOverride({ providerId: '   ', modelId: 'm' }) === null &&
+    normalizeAdoptModelOverride({ providerId: 'p', modelId: '' }) === null &&
+    normalizeAdoptModelOverride({ providerId: 'p', modelId: 1 }) === null &&
+    normalizeAdoptModelOverride(null) === null && normalizeAdoptModelOverride(['p', 'm']) === null)
+  check('model adopt rejects cross-session/draft/deleted/auto entries',
+    adoptModelOverride({ ...entry, sessionId: 'other' }, ctx) === null &&
+    adoptModelOverride({ ...entry, draft: true }, ctx) === null &&
+    adoptModelOverride(entry, { ...ctx, deletedIds: new Set(['main']) }) === null &&
+    adoptModelOverride({ ...entry, sessionId: 'auto_sess_1' }, { ...ctx, sessionId: 'auto_sess_1' }) === null)
+  const local = { providerId: 'local-prov', modelId: 'local-model' }
+  check('model adopt never clobbers a current local choice',
+    adoptModelOverride(entry, { ...ctx, current: local }) === null)
+  check('model adopt guards explicit clear from previous snapshot',
+    adoptModelOverride(entry, { ...ctx, current: null, snapshot: disk }) === null)
+  check('model adopt guards a local choice changed since snapshot',
+    adoptModelOverride(entry, { ...ctx, current: null, snapshot: null, choiceChanged: true }) === null)
+  const opened = adoptEntryToOpen(entry)
+  check('adoptEntryToOpen carries valid model pair only',
+    JSON.stringify(opened.modelOverride) === JSON.stringify(disk) &&
+    adoptEntryToOpen({ ...entry, modelOverride: { providerId: '', modelId: 'm' } }).modelOverride === undefined &&
+    adoptEntryToOpen({ ...entry, draft: true }).modelOverride === undefined &&
+    adoptEntryToOpen({ ...entry, sessionId: 'auto_sess_2' }).modelOverride === undefined)
 }
 
 // Project selection locks only after the first user message; null means no folder.

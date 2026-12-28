@@ -31,6 +31,8 @@ export interface AdoptIndexEntry {
   /** When the first user message was sent (display/sort time). */
   firstMessageAt?: number
   projectPath?: string
+  /** Persisted per-session model pick; validated before it can reach the composer. */
+  modelOverride?: unknown
   /**
    * Tooling-only materialization (main/session/store.ts `SessionIndexEntry.draft`).
    * Written when something that is NOT the user needed a folder (the todo pack's
@@ -38,6 +40,52 @@ export interface AdoptIndexEntry {
    * Such a row is never history: adopt must skip it (QA-1026 §1).
    */
   draft?: boolean
+}
+
+export interface AdoptModelOverride {
+  providerId: string
+  modelId: string
+}
+
+/** Validate a disk model pick: both ids must be nonblank strings (trimmed). */
+export function normalizeAdoptModelOverride(value: unknown): AdoptModelOverride | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const rec = value as { providerId?: unknown; modelId?: unknown }
+  if (typeof rec.providerId !== 'string' || typeof rec.modelId !== 'string') return null
+  const providerId = rec.providerId.trim()
+  const modelId = rec.modelId.trim()
+  if (!providerId || !modelId) return null
+  return { providerId, modelId }
+}
+
+/**
+ * Decide whether a disk index entry may fill a session's absent model selection.
+ *
+ * Only fills when the current local row has no selection AND the pre-await local
+ * selection snapshot was also empty (a previous selection that is now null was
+ * explicitly cleared, so a stale disk snapshot must not resurrect it). Any local
+ * choice change since the snapshot wins. Malformed pairs, cross-session entries,
+ * drafts, tombstones and auto sessions are rejected.
+ */
+export function adoptModelOverride(
+  entry: AdoptIndexEntry | null | undefined,
+  ctx: {
+    sessionId: string
+    current?: AdoptModelOverride | null
+    snapshot?: AdoptModelOverride | null
+    deletedIds?: ReadonlySet<string> | null
+    choiceChanged?: boolean
+  },
+): AdoptModelOverride | null {
+  if (!entry || typeof entry !== 'object') return null
+  if (typeof entry.sessionId !== 'string' || entry.sessionId !== ctx.sessionId) return null
+  if (entry.draft === true) return null
+  if (isAutoSessionId(entry.sessionId)) return null
+  if (ctx.deletedIds?.has(entry.sessionId)) return null
+  if (ctx.choiceChanged) return null
+  if (ctx.current != null) return null
+  if (ctx.snapshot != null) return null
+  return normalizeAdoptModelOverride(entry.modelOverride)
 }
 
 /**
@@ -55,6 +103,7 @@ export interface AdoptOpen {
   title: string
   createdAt?: number
   projectPath?: string
+  modelOverride?: AdoptModelOverride
 }
 
 /**
@@ -120,10 +169,15 @@ export function adoptEntryToOpen(e: AdoptIndexEntry): AdoptOpen {
       : typeof e.createdAt === 'number'
         ? e.createdAt
         : undefined
+  const modelOverride =
+    e.draft === true || isAutoSessionId(e.sessionId)
+      ? null
+      : normalizeAdoptModelOverride(e.modelOverride)
   return {
     title,
     ...(createdAt !== undefined ? { createdAt } : {}),
     ...(typeof e.projectPath === 'string' ? { projectPath: e.projectPath } : {}),
+    ...(modelOverride ? { modelOverride } : {}),
   }
 }
 
