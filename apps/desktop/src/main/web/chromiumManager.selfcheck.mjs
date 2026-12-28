@@ -723,6 +723,294 @@ try {
     await m.shutdown()
   }
 
+  // ── concurrent cold opens share one context per partition ────────────────
+  {
+    const h = makeHarness()
+    const m = new ChromiumManager({
+      binaryPath: fakeBin,
+      idleMs: 80,
+      spawnFn: h.spawnFn,
+      wsFactory: h.wsFactory,
+      startupTimeoutMs: 2000,
+      requestTimeoutMs: 2000,
+    })
+    const [a1, a2, a3] = await Promise.all([
+      m.createPageTarget({ partition: 'a' }),
+      m.createPageTarget({ partition: 'a' }),
+      m.createPageTarget({ partition: 'a' }),
+    ])
+    const a4 = await m.createPageTarget({ partition: 'a' })
+    const b1 = await m.createPageTarget({ partition: 'b' })
+    check(
+      h.state.calls.filter((c) => c.method === 'Target.createBrowserContext').length === 2,
+      'concurrent cold opens create exactly one context for A and one for B',
+    )
+    const aContextIds = new Set([a1, a2, a3, a4].map((t) => t.browserContextId))
+    check(
+      aContextIds.size === 1 && !aContextIds.has(undefined),
+      'all four A page targets share one browser context',
+    )
+    check(
+      Boolean(b1.browserContextId) && !aContextIds.has(b1.browserContextId),
+      'partition B gets a distinct browser context',
+    )
+    const aContextId = a1.browserContextId
+    await m.disposeBrowserContext('a')
+    check(
+      h.state.calls.some(
+        (c) =>
+          c.method === 'Target.disposeBrowserContext' &&
+          c.params.browserContextId === aContextId,
+      ),
+      'disposeBrowserContext disposes the shared A context',
+    )
+    check(
+      m.getStatus().activeTargets === 1,
+      'disposing A leaves only the B target active',
+    )
+    const evalB = await m.send(
+      'Runtime.evaluate',
+      { expression: '1+1', returnByValue: true },
+      b1.sessionId,
+    )
+    check(evalB.result.value === 2, 'B target stays usable after A disposal')
+    await m.closePageTarget(b1.targetId)
+    check(m.getStatus().activeTargets === 0, 'closing B after A disposal leaves zero targets')
+    await pollUntil(
+      () => !m.getStatus().running && m.getStatus().pid === null,
+      2000,
+      'final reap after A disposal and B close',
+    )
+    check(
+      h.state.spawned[0].killSignals.includes('SIGTERM'),
+      'final reap SIGTERMs Chromium after A disposal and B close',
+    )
+    await m.shutdown()
+  }
+
+  // ── mixed public calls join the same context flight ──────────────────────
+  {
+    const h = makeHarness()
+    const m = new ChromiumManager({
+      binaryPath: fakeBin,
+      idleMs: 500,
+      spawnFn: h.spawnFn,
+      wsFactory: h.wsFactory,
+      startupTimeoutMs: 2000,
+      requestTimeoutMs: 2000,
+    })
+    let releaseContext = null
+    h.state.intercept = (msg, ctl) => {
+      if (msg.method === 'Target.createBrowserContext') {
+        releaseContext = () => {
+          ctl.respond({ browserContextId: 'shared-mixed-ctx' })
+          ctl.done()
+        }
+        return true
+      }
+      return false
+    }
+    const contextPromise = m.getOrCreateBrowserContext('mix')
+    const targetPromise = m.createPageTarget({ partition: 'mix' })
+    await pollUntil(() => releaseContext !== null, 2000, 'mixed pending context request')
+    check(
+      h.state.calls.filter((c) => c.method === 'Target.createBrowserContext').length === 1,
+      'mixed public calls join one in-flight browser context creation',
+    )
+    releaseContext()
+    const [contextId, mixedTarget] = await Promise.all([contextPromise, targetPromise])
+    h.state.intercept = null
+    check(
+      contextId === 'shared-mixed-ctx' && mixedTarget.browserContextId === contextId,
+      'mixed public calls receive the same browser context',
+    )
+    await m.closePageTarget(mixedTarget.targetId)
+    await m.shutdown()
+  }
+
+  // ── failed context creation retries cleanly ──────────────────────────────
+  {
+    const h = makeHarness()
+    const m = new ChromiumManager({
+      binaryPath: fakeBin,
+      idleMs: 500,
+      spawnFn: h.spawnFn,
+      wsFactory: h.wsFactory,
+      startupTimeoutMs: 2000,
+      requestTimeoutMs: 2000,
+    })
+    let failOnce = true
+    h.state.intercept = (msg, ctl) => {
+      if (msg.method === 'Target.createBrowserContext' && failOnce) {
+        failOnce = false
+        ctl.fail('synthetic context failure', -32000)
+        ctl.done()
+        return true
+      }
+      return false
+    }
+    await assert.rejects(
+      () => m.getOrCreateBrowserContext('retry-p'),
+      /synthetic context failure/,
+    )
+    const retryContext = await m.getOrCreateBrowserContext('retry-p')
+    check(typeof retryContext === 'string', 'failed context creation does not poison retry')
+    const retryTarget = await m.createPageTarget({ partition: 'retry-p' })
+    check(
+      retryTarget.browserContextId === retryContext,
+      'retry context is reused by the next page target',
+    )
+    h.state.intercept = null
+    await m.closePageTarget(retryTarget.targetId)
+    await m.shutdown()
+  }
+
+  // ── stale failed flight cannot remove the replacement flight ────────────
+  {
+    const h = makeHarness()
+    const m = new ChromiumManager({
+      binaryPath: fakeBin,
+      idleMs: 500,
+      spawnFn: h.spawnFn,
+      wsFactory: h.wsFactory,
+      startupTimeoutMs: 2000,
+      requestTimeoutMs: 2000,
+    })
+    const requests = []
+    h.state.intercept = (msg, ctl) => {
+      if (msg.method === 'Target.createBrowserContext') {
+        requests.push(ctl)
+        return true
+      }
+      return false
+    }
+    const oldCall = m.getOrCreateBrowserContext('flight-swap')
+    await pollUntil(() => requests.length === 1, 2000, 'first context flight request')
+    await m.disposeBrowserContext('flight-swap')
+    const newCall = m.getOrCreateBrowserContext('flight-swap')
+    await pollUntil(() => requests.length === 2, 2000, 'second context flight request after dispose')
+    requests[0].fail('synthetic stale context failure', -32000)
+    requests[0].done()
+    await assert.rejects(() => oldCall, /synthetic stale context failure/)
+    const joinedCall = m.getOrCreateBrowserContext('flight-swap')
+    await new Promise((r) => setImmediate(r))
+    check(
+      requests.length === 2,
+      'stale failed flight does not remove the new in-flight context',
+    )
+    requests[1].respond({ browserContextId: 'new-flight-ctx' })
+    requests[1].done()
+    const [newContext, joinedContext] = await Promise.all([newCall, joinedCall])
+    check(
+      newContext === 'new-flight-ctx' && joinedContext === newContext,
+      'new flight resolves all callers after stale failure',
+    )
+    h.state.intercept = null
+    await m.shutdown()
+  }
+
+  // ── disposal while awaiting a context releases the late context ─────────
+  {
+    const h = makeHarness()
+    const m = new ChromiumManager({
+      binaryPath: fakeBin,
+      idleMs: 500,
+      spawnFn: h.spawnFn,
+      wsFactory: h.wsFactory,
+      startupTimeoutMs: 2000,
+      requestTimeoutMs: 2000,
+    })
+    let pending = null
+    h.state.intercept = (msg, ctl) => {
+      if (msg.method === 'Target.createBrowserContext') {
+        pending = ctl
+        return true
+      }
+      return false
+    }
+    const creating = m.createPageTarget({ partition: 'pending-dispose' })
+    await pollUntil(() => pending !== null, 2000, 'pending context creation for disposal')
+    const originalSocket = h.state.sockets[0]
+    await m.disposeBrowserContext('pending-dispose')
+    check(
+      h.state.calls.filter((c) => c.method === 'Target.disposeBrowserContext').length === 0,
+      'disposing a pending partition does not dispose an unknown context id',
+    )
+    pending.respond({ browserContextId: 'late-ctx' })
+    pending.done()
+    await assert.rejects(() => creating, /disposed during creation/)
+    check(
+      h.state.spawned.length === 1 && h.state.sockets.length === 1,
+      'late context release does not relaunch or reconnect Chromium',
+    )
+    check(
+      originalSocket.sent.some(
+        (c) =>
+          c.method === 'Target.disposeBrowserContext' &&
+          c.params.browserContextId === 'late-ctx',
+      ),
+      'late context is disposed on the original connection',
+    )
+    check(m.getStatus().activeTargets === 0, 'late context is not used for a page target')
+    h.state.intercept = (msg, ctl) => {
+      if (msg.method === 'Target.createBrowserContext') {
+        ctl.respond({ browserContextId: 'fresh-ctx' })
+        ctl.done()
+        return true
+      }
+      return false
+    }
+    const fresh = await m.createPageTarget({ partition: 'pending-dispose' })
+    check(
+      fresh.browserContextId === 'fresh-ctx',
+      'retry after pending disposal succeeds with a fresh context',
+    )
+    check(
+      h.state.calls.filter((c) => c.method === 'Target.createBrowserContext').length === 2,
+      'retry after pending disposal creates a new context instead of reusing late one',
+    )
+    check(
+      !originalSocket.sent.some(
+        (c) => c.method === 'Target.createTarget' && c.params.browserContextId === 'late-ctx',
+      ),
+      'no target is created in the disposed late context',
+    )
+    h.state.intercept = null
+    await m.closePageTarget(fresh.targetId)
+    await m.shutdown()
+  }
+
+  // ── missing partition context id never falls back to default ────────────
+  {
+    const h = makeHarness()
+    const m = new ChromiumManager({
+      binaryPath: fakeBin,
+      idleMs: 500,
+      spawnFn: h.spawnFn,
+      wsFactory: h.wsFactory,
+      startupTimeoutMs: 2000,
+      requestTimeoutMs: 2000,
+    })
+    h.state.intercept = (msg, ctl) => {
+      if (msg.method === 'Target.createBrowserContext') {
+        ctl.respond({})
+        ctl.done()
+        return true
+      }
+      return false
+    }
+    await assert.rejects(
+      () => m.createPageTarget({ partition: 'no-id' }),
+      /browser context id missing/,
+    )
+    check(
+      h.state.calls.filter((c) => c.method === 'Target.createTarget').length === 0,
+      'missing partition context id never creates a default-context target',
+    )
+    h.state.intercept = null
+    await m.shutdown()
+  }
+
   console.log(`chromiumManager.selfcheck: ${checks} checks passed`)
 } finally {
   if (oldChromiumPath === undefined) delete process.env.FATIAO_CHROMIUM_PATH

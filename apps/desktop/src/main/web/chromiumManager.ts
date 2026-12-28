@@ -74,6 +74,13 @@ type PendingRequest = {
 
 type EventListener = (method: string, params: any) => void
 
+type ContextFlight = {
+  epoch: number
+  socket: WsLike | null
+  invalidated: boolean
+  promise: Promise<string | undefined>
+}
+
 const COMMON_CHROMIUM_PATHS = [
   '/usr/bin/chromium',
   '/usr/bin/chromium-browser',
@@ -122,6 +129,7 @@ export class ChromiumManager {
   private readonly pending = new Map<number, PendingRequest>()
   private readonly eventListeners = new Map<string | null, Set<EventListener>>()
   private readonly browserContexts = new Map<string, string>()
+  private readonly contextFlights = new Map<string, ContextFlight>()
   private readonly targets = new Map<string, PageTargetInfo>()
 
   private idleTimer: ReturnType<typeof setTimeout> | null = null
@@ -248,24 +256,119 @@ export class ChromiumManager {
     const existing = this.browserContexts.get(partition)
     if (existing) return existing
     await this.ensureConnected()
-    return this.createBrowserContext(partition, (method, params) => this.send(method, params))
+    return await this.resolveBrowserContext(partition, this.connectionEpoch, this.socket)
   }
 
-  private async createBrowserContext(
+  private isConnectionCurrent(epoch: number, socket: WsLike | null): boolean {
+    return (
+      this.connectionEpoch === epoch &&
+      this.running &&
+      socket !== null &&
+      this.socket === socket &&
+      this.isSocketOpen(socket)
+    )
+  }
+
+  private sendOnConnection(
+    epoch: number,
+    socket: WsLike | null,
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<any> {
+    if (!this.isConnectionCurrent(epoch, socket)) {
+      return Promise.reject(
+        new Error('Chromium connection changed during browser context creation'),
+      )
+    }
+    return this.sendRaw(method, params)
+  }
+
+  private resolveBrowserContext(
     partition: string,
-    send: (method: string, params?: Record<string, unknown>) => Promise<any>,
-    ensureCurrent?: () => void,
+    epoch: number,
+    socket: WsLike | null,
   ): Promise<string | undefined> {
-    const again = this.browserContexts.get(partition)
-    if (again) return again
-    const res = await send('Target.createBrowserContext', { disposeOnDetach: true })
-    ensureCurrent?.()
-    const id = res?.browserContextId as string | undefined
-    if (id) this.browserContexts.set(partition, id)
-    return id
+    if (!this.isConnectionCurrent(epoch, socket)) {
+      return Promise.reject(
+        new Error('Chromium connection changed during browser context creation'),
+      )
+    }
+    const cached = this.browserContexts.get(partition)
+    if (cached) return Promise.resolve(cached)
+    const existingFlight = this.contextFlights.get(partition)
+    if (
+      existingFlight &&
+      existingFlight.epoch === epoch &&
+      existingFlight.socket === socket &&
+      !existingFlight.invalidated
+    ) {
+      return existingFlight.promise
+    }
+    if (existingFlight) existingFlight.invalidated = true
+    const flight: ContextFlight = {
+      epoch,
+      socket,
+      invalidated: false,
+      promise: Promise.resolve(undefined),
+    }
+    const promise = (async (): Promise<string | undefined> => {
+      try {
+        const res = await this.sendOnConnection(
+          epoch,
+          socket,
+          'Target.createBrowserContext',
+          { disposeOnDetach: true },
+        )
+        const id = res?.browserContextId as string | undefined
+        const current = this.isConnectionCurrent(epoch, socket)
+        if (flight.invalidated || !current) {
+          if (id && current) {
+            try {
+              await this.sendOnConnection(epoch, socket, 'Target.disposeBrowserContext', {
+                browserContextId: id,
+              })
+            } catch {
+              /* ignore release failure on a dying connection */
+            }
+          }
+          if (!current) {
+            throw new Error('Chromium connection changed during browser context creation')
+          }
+          throw new Error('Chromium browser context disposed during creation')
+        }
+        if (!id) {
+          if (partition) {
+            throw new Error(`Chromium browser context id missing for partition ${partition}`)
+          }
+          return undefined
+        }
+        this.browserContexts.set(partition, id)
+        return id
+      } finally {
+        if (this.contextFlights.get(partition) === flight) {
+          this.contextFlights.delete(partition)
+        }
+      }
+    })()
+    flight.promise = promise
+    this.contextFlights.set(partition, flight)
+    return promise
+  }
+
+  private invalidateContextFlights(partition?: string): void {
+    if (partition !== undefined) {
+      const flight = this.contextFlights.get(partition)
+      if (!flight) return
+      flight.invalidated = true
+      this.contextFlights.delete(partition)
+      return
+    }
+    for (const flight of this.contextFlights.values()) flight.invalidated = true
+    this.contextFlights.clear()
   }
 
   async disposeBrowserContext(partition: string): Promise<void> {
+    this.invalidateContextFlights(partition)
     const id = this.browserContexts.get(partition)
     if (!id) return
     this.browserContexts.delete(partition)
@@ -289,11 +392,8 @@ export class ChromiumManager {
     try {
       await this.ensureConnected()
       const epoch = this.connectionEpoch
-      const isCurrent = (): boolean =>
-        this.connectionEpoch === epoch &&
-        this.running &&
-        this.socket !== null &&
-        this.isSocketOpen(this.socket)
+      const socket = this.socket
+      const isCurrent = (): boolean => this.isConnectionCurrent(epoch, socket)
       const ensureCurrent = (): void => {
         if (!isCurrent()) throw new Error('Chromium connection changed during page creation')
       }
@@ -310,12 +410,11 @@ export class ChromiumManager {
 
       ensureCurrent()
       const browserContextId = opts.partition
-        ? await this.createBrowserContext(
-            opts.partition,
-            (method, params) => sendCurrent(method, params),
-            ensureCurrent,
-          )
+        ? await this.resolveBrowserContext(opts.partition, epoch, socket)
         : undefined
+      if (opts.partition && !browserContextId) {
+        throw new Error(`Chromium browser context id missing for partition ${opts.partition}`)
+      }
       ensureCurrent()
       const createParams: Record<string, unknown> = { url: 'about:blank' }
       if (browserContextId) createParams.browserContextId = browserContextId
@@ -441,6 +540,7 @@ export class ChromiumManager {
     const onChildExit = (code: number | null, signal: string | null): void => {
       if (this.child !== child) return
       this.connectionEpoch++
+      this.invalidateContextFlights()
       this.clearIdleTimer()
       this.child = null
       this.running = false
@@ -467,6 +567,7 @@ export class ChromiumManager {
     const onChildError = (err: unknown): void => {
       if (this.child !== child) return
       this.connectionEpoch++
+      this.invalidateContextFlights()
       this.clearIdleTimer()
       this.child = null
       this.running = false
@@ -533,6 +634,7 @@ export class ChromiumManager {
     } catch (err) {
       if (this.child === child) {
         this.connectionEpoch++
+        this.invalidateContextFlights()
         this.child = null
         this.running = false
         this.killChildProcess(child)
@@ -647,6 +749,7 @@ export class ChromiumManager {
   private handleSocketClosed(socket: WsLike): void {
     if (this.socket !== socket) return
     this.connectionEpoch++
+    this.invalidateContextFlights()
     this.socket = null
     this.rejectAllPending(new Error('Chromium CDP connection closed'))
     this.targets.clear()
@@ -779,6 +882,7 @@ export class ChromiumManager {
   private teardownChild(child: ChildProcessLike): void {
     if (this.child === child) {
       this.connectionEpoch++
+      this.invalidateContextFlights()
       this.clearIdleTimer()
       this.child = null
       this.running = false
@@ -801,6 +905,7 @@ export class ChromiumManager {
 
   private teardown(removeTemp: boolean): void {
     this.connectionEpoch++
+    this.invalidateContextFlights()
     this.clearIdleTimer()
     const child = this.child
     this.child = null
