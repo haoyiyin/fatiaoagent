@@ -373,6 +373,47 @@ check('8b reducer honors activate:false (open of a known session keeps the main 
   assert.equal(stolen.activeSessionId, 'old-chat', '不带 activate:false 的 open 会抢选中（负向对照的语义前提）')
 })
 
+check('8c session/open adopts a valid disk modelOverride into an absent selection without stealing focus', () => {
+  const model = { providerId: 'fatiaoai-oauth', modelId: 'qwen3-0.6b-qa' }
+  const state = {
+    version: 1,
+    activeSessionId: MAIN_CHAT_ID,
+    sessions: [mkRow(MAIN_CHAT_ID, 3000, { title: MAIN_CHAT_TITLE }), mkRow('old-chat', 2000)],
+  }
+  const next = reducer(state, {
+    type: 'session/open',
+    sessionId: 'old-chat',
+    modelOverride: model,
+    activate: false,
+  })
+  assert.equal(next.activeSessionId, MAIN_CHAT_ID, 'adopting a model must keep the current focus')
+  assert.deepEqual(next.sessions.find((s) => s.id === 'old-chat').modelOverride, model)
+  // Negative control: an existing interactive choice wins over the disk snapshot.
+  const local = { providerId: 'local', modelId: 'picked' }
+  const withChoice = {
+    ...state,
+    sessions: [state.sessions[0], mkRow('old-chat', 2000, { modelOverride: local })],
+  }
+  const kept = reducer(withChoice, { type: 'session/open', sessionId: 'old-chat', modelOverride: model, activate: false })
+  assert.deepEqual(kept.sessions.find((s) => s.id === 'old-chat').modelOverride, local)
+  // Malformed pairs are ignored; a missing row still carries a valid pair.
+  const rejected = reducer(state, {
+    type: 'session/open',
+    sessionId: 'old-chat',
+    modelOverride: { providerId: ' ', modelId: 'bad' },
+    activate: false,
+  })
+  assert.equal(rejected.sessions.find((s) => s.id === 'old-chat').modelOverride ?? null, null)
+  const created = reducer(state, {
+    type: 'session/open',
+    sessionId: 'new-from-disk',
+    modelOverride: model,
+    activate: false,
+  })
+  assert.equal(created.activeSessionId, MAIN_CHAT_ID)
+  assert.deepEqual(created.sessions.find((s) => s.id === 'new-from-disk').modelOverride, model)
+})
+
 // 主 chat 不挂项目文件夹（用户决定 2026-10-24）：选择器整块不渲染，send 时也回
 // null，reducer 命中主 chat 直接返回同一 state 引用——三处齐备才算数，漏一处
 // 就会出现「选择器没了但历史 projectPath 还在绑」或者「灰掉的框还能被插件改写」。

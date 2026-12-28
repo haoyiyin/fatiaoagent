@@ -329,6 +329,8 @@ export type SessionAction =
       createdAt?: number
       projectPath?: string | null
       firstMessageAt?: number
+      /** Adopt: validated disk model pick; fills an absent local selection only. */
+      modelOverride?: ModelOverride | null
       /** false ⇒ do not steal the active session (boot adopt of background runs). */
       activate?: boolean
     }

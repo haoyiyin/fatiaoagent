@@ -12,11 +12,14 @@
 
 import { spawnSync } from 'node:child_process'
 import {
+  chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
-  symlinkSync
+  symlinkSync,
+  writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -56,14 +59,36 @@ function findBin(name) {
   return null
 }
 
+function healthTestCommand(text) {
+  const line = text
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => l.startsWith('test:'))
+  if (!line) return { raw: null, argv: null }
+  const raw = line.slice('test:'.length).trim()
+  let argv = null
+  try {
+    argv = JSON.parse(raw)
+  } catch {
+    argv = null
+  }
+  return { raw, argv }
+}
+
 const scratch = mkdtempSync(join(tmpdir(), 'fatiao-deploy-selfcheck-'))
 let tmpPaths = [scratch]
+const spawnedPids = []
 
 try {
   const bashBin = findBin('bash') || 'bash'
   const shBin = findBin('sh') || 'sh'
   const installScript = join(HERE, 'install.sh')
   const entrypointScript = join(HERE, 'entrypoint.sh')
+  const shellQuote = (value) => {
+    const quoted = run(bashBin, ['-c', 'printf "%q" "$1"', '_', value])
+    if (quoted.status !== 0) throw new Error(`failed to shell-quote ${value}: ${quoted.stderr}`)
+    return quoted.stdout
+  }
 
   // -------------------------------------------------------------------------
   // 1. Shell syntax gates
@@ -239,6 +264,12 @@ try {
   check(dockerfile.includes('tini'), 'Dockerfile runtime must install/use tini')
   check(/HEALTHCHECK\b/.test(dockerfile), 'Dockerfile must declare HEALTHCHECK')
   check(dockerfile.includes('/api/health'), 'Dockerfile healthcheck must hit /api/health')
+  const dockerfileHealth = dockerfile.split('\n').find((line) => /\bCMD\s+curl\b/.test(line)) || ''
+  eq(
+    dockerfileHealth.trim(),
+    "CMD curl --noproxy '*' -fsS http://127.0.0.1:${FATIAO_WEB_PORT:-18790}/api/health || exit 1",
+    'Dockerfile healthcheck must ignore inherited proxies with curl --noproxy'
+  )
   check(/^USER\s+fatiao\s*$/m.test(dockerfile), 'Dockerfile must run as non-root USER fatiao')
   check(!/^USER\s+root\s*$/m.test(dockerfile), 'Dockerfile must not switch back to USER root')
   check(dockerfile.includes('10001'), 'Dockerfile must create fatiao uid/gid 10001')
@@ -274,6 +305,22 @@ try {
   check(compose.includes('FATIAO_CHROMIUM_IDLE_MS'), 'docker-compose.yml must reference FATIAO_CHROMIUM_IDLE_MS')
   check(compose.includes('FATIAO_WEB_TOKEN'), 'docker-compose.yml must pass FATIAO_WEB_TOKEN')
   check(compose.includes('/api/health'), 'docker-compose.yml healthcheck must hit /api/health')
+  const composeHealth = healthTestCommand(compose)
+  eq(
+    composeHealth.raw,
+    `["CMD-SHELL", "curl --noproxy '*' -fsS http://127.0.0.1:18790/api/health >/dev/null || exit 1"]`,
+    'docker-compose.yml healthcheck must render exact proxy-safe CMD-SHELL JSON'
+  )
+  if (Array.isArray(composeHealth.argv)) {
+    eq(composeHealth.argv[0], 'CMD-SHELL', 'docker-compose.yml healthcheck must use CMD-SHELL')
+    eq(
+      composeHealth.argv[1],
+      "curl --noproxy '*' -fsS http://127.0.0.1:18790/api/health >/dev/null || exit 1",
+      'docker-compose.yml healthcheck command must ignore inherited proxies'
+    )
+  } else {
+    check(false, 'docker-compose.yml healthcheck test must be a JSON array')
+  }
   check(compose.includes('ghcr.io/haoyiyin/fatiaoagent-linux'), 'docker-compose.yml must reference published GHCR image')
   check(compose.includes('dockerfile: deploy/linux/Dockerfile'), 'docker-compose.yml must reference deploy/linux/Dockerfile')
 
@@ -433,7 +480,254 @@ try {
     const checksumRowCount = text.split('`SHA256SUMS.txt`').length - 1
     check(checksumRowCount === 1, `${rel} must contain exactly one SHA256SUMS.txt Checksums row (found ${checksumRowCount})`)
   }
+
+  // -------------------------------------------------------------------------
+  // 9. Installer addressing, dry-run, no-start, systemd units, health status
+  // -------------------------------------------------------------------------
+  const secretToken = 'super-secret-token-227'
+  const fakeSource = join(scratch, 'fake-source')
+  mkdirSync(join(fakeSource, 'apps/desktop/out/web'), { recursive: true })
+  writeFileSync(join(fakeSource, 'apps/desktop/out/web/server.cjs'), '// fixture\n')
+  const writeExec = (path, text) => { writeFileSync(path, text); chmodSync(path, 0o755) }
+  const mkHome = (base) => { const home = join(base, 'home'); mkdirSync(home, { recursive: true }); return home }
+  const fakeEnv = (bin, home, extra = {}) => { const env = { ...process.env, PATH: bin, HOME: home, XDG_CONFIG_HOME: join(home, '.config'), ...extra }; delete env.FATIAO_CHROMIUM_PATH; return env }
+  const invoke = (script, args, env) => run(bashBin, [script, ...args], { env })
+  const symlinkCmds = ['uname', 'rm', 'ln', 'mkdir', 'chmod', 'cat', 'pwd', 'sleep', 'dirname', 'nohup', 'tail', 'wc', 'mv', 'openssl', 'od', 'tr']
+  const makeBin = (name, { uid, systemctlLog, dockerLog } = {}) => {
+    const dir = join(scratch, name)
+    mkdirSync(dir, { recursive: true })
+    for (const cmd of symlinkCmds) { const src = findBin(cmd); if (src) symlinkSync(src, join(dir, cmd)) }
+    symlinkSync(bashBin, join(dir, 'bash'))
+    if (uid === undefined) { const idSrc = findBin('id'); if (idSrc) symlinkSync(idSrc, join(dir, 'id')) } else writeExec(join(dir, 'id'), `#!${shBin}\nprintf '%s\\n' ${uid}\n`)
+    writeExec(join(dir, 'node'), `#!${shBin}\nif [ "\${1:-}" = "-v" ]; then echo v24.22.3; exit 0; fi\nexec sleep 30\n`)
+    writeExec(join(dir, 'chromium'), `#!${shBin}\nexit 0\n`)
+    if (systemctlLog) writeExec(join(dir, 'systemctl'), `#!${shBin}\nprintf '%s\\n' "$*" >> ${JSON.stringify(systemctlLog)}\nexit 0\n`)
+    if (dockerLog) writeExec(join(dir, 'docker'), `#!${shBin}\nprintf '%s\\n' "$*" >> ${JSON.stringify(dockerLog)}\nif [ "$1" = compose ] && [ "$2" = version ]; then exit 0; fi\nexit 99\n`)
+    return dir
+  }
+  const logOf = (path) => (existsSync(path) ? readFileSync(path, 'utf8') : '')
+  // Dry-run address matrix, URL formatting, publish mapping, token redaction.
+  const addressCases = [
+    ['127.0.0.1', '127.0.0.1', '127.0.0.1'], ['0.0.0.0', '127.0.0.1', '0.0.0.0'],
+    ['::1', '[::1]', '[::1]'], ['[::1]', '[::1]', '[::1]'],
+    ['::', '[::1]', '[::]'], ['2001:db8::5', '[2001:db8::5]', '[2001:db8::5]']
+  ]
+  for (const [bind, urlHost, publishHost] of addressCases) {
+    const slug = bind.replace(/[^a-z0-9]/gi, '_')
+    const dry = invoke(installScript, ['--dry-run', '--mode', 'docker', '--bind', bind, '--port', '19327', '--token', secretToken, '--dir', join(scratch, `addr-${slug}`), '--data-dir', join(scratch, `addr-data-${slug}`)])
+    eq(dry.status, 0, `docker dry-run for --bind ${bind} failed: ${dry.stderr}`)
+    check(dry.stdout.includes(`http://${urlHost}:19327/api/health`), `--bind ${bind} dry-run must use formatted health URL`)
+    check(!dry.stdout.includes('http://::1:19327'), `--bind ${bind} dry-run must not emit unbracketed IPv6 URLs`)
+    check(dry.stdout.includes(`publish: ${publishHost}:19327:18790`), `--bind ${bind} dry-run must report bracketed publish mapping`)
+    check(dry.stdout.includes("--noproxy '*'"), `--bind ${bind} dry-run probe must use curl --noproxy`)
+    check(!dry.stdout.includes(secretToken) && dry.stdout.includes('<provided> (redacted)'), `--bind ${bind} dry-run must redact a provided token`)
+  }
+  const nativeIpv6Dry = invoke(installScript, ['--dry-run', '--mode', 'native', '--bind', '::1', '--port', '19328', '--token', secretToken, '--source-dir', ROOT])
+  eq(nativeIpv6Dry.status, 0, `native IPv6 dry-run failed: ${nativeIpv6Dry.stderr}`)
+  check(nativeIpv6Dry.stdout.includes('http://[::1]:19328/api/health') && !nativeIpv6Dry.stdout.includes(secretToken), 'native IPv6 dry-run must bracket URL and redact token')
+  check(invoke(installScript, ['--dry-run', '--mode', 'native']).stdout.includes('token: <auto-generated 32-char hex>'), 'dry-run without --token must show auto-generated token placeholder')
+  for (const bind of ['', '[]']) {
+    const empty = invoke(installScript, ['--dry-run', '--mode', 'native', '--bind', bind, '--dir', join(scratch, 'empty-bind')])
+    check(empty.status !== 0, `--bind ${JSON.stringify(bind)} must be rejected`)
+    check(`${empty.stderr}${empty.stdout}`.includes('--bind must not be empty'), `--bind ${JSON.stringify(bind)} must report an empty bind`)
+  }
+  // Docker no-start matrix: .env bind formatting, safe compose defaults, flags,
+  // token persistence, normal/space instructions, and no daemon mutation.
+  const dockerCases = [
+    ['v4', '127.0.0.1', '127.0.0.1', 'docker-v4'], ['v4wild', '0.0.0.0', '0.0.0.0', 'docker v4 wild'],
+    ['v6', '::1', '[::1]', 'docker-v6'], ['v6bracket', '[::1]', '[::1]', 'docker v6 bracket'],
+    ['v6wild', '::', '[::]', 'docker-v6-wild'], ['v6wildbracket', '[::]', '[::]', 'docker v6 wild bracket']
+  ]
+  for (const [label, bind, envBind, dirName] of dockerCases) {
+    const base = join(scratch, `docker-${label}`)
+    const home = mkHome(base)
+    const dir = join(base, dirName)
+    const log = join(base, 'docker.log')
+    const res = invoke(installScript, ['--mode', 'docker', '--no-start', '--bind', bind, '--port', '19329', '--dir', dir, '--data-dir', join(base, 'data')], fakeEnv(makeBin(`docker-bin-${label}`, { dockerLog: log }), home))
+    eq(res.status, 0, `docker --no-start ${bind} failed: ${res.stderr}`)
+    check(res.stdout.includes('Fatiao Agent is configured but not started.') && !/Fatiao Agent is ready\./.test(res.stdout), `docker ${bind} --no-start must be configured not ready`)
+    const qdir = shellQuote(dir)
+    check(res.stdout.includes(`Start manually with: (cd ${qdir} && docker compose -f docker-compose.yml up -d)`), `docker ${bind} --no-start must print compose start command`)
+    check(res.stdout.includes(`Logs:  (cd ${qdir} && docker compose -f docker-compose.yml logs -f)`), `docker ${bind} access summary must quote compose logs command`)
+    if (dirName.includes(' ')) check(!res.stdout.includes(`(cd ${dir} &&`), `docker ${bind} --no-start must not print an unquoted cd path`)
+    const envText = readFileSync(join(dir, '.env'), 'utf8')
+    const composeText = readFileSync(join(dir, 'docker-compose.yml'), 'utf8')
+    const generatedToken = envText.match(/^FATIAO_WEB_TOKEN=(.+)$/m)?.[1] || ''
+    check(/^[0-9a-f]{32}$/.test(generatedToken) && res.stdout.includes(`Token: ${generatedToken}`), `docker ${bind} must persist and print a 32-char hex token`)
+    check(envText.includes(`FATIAO_WEB_BIND=${envBind}`) && envText.includes('FATIAO_WEB_PORT=19329'), `docker ${bind} .env must persist formatted bind and port`)
+    check(composeText.includes('${FATIAO_WEB_BIND:-127.0.0.1}:${FATIAO_WEB_PORT:-18790}:18790'), `docker ${bind} compose must retain literal safe defaults`)
+    check(!composeText.includes('19329') && (!envBind.startsWith('[') || !composeText.includes(envBind)), `docker ${bind} compose must not inject selected bind/port`)
+    check(composeText.includes("--noproxy '*'"), `docker ${bind} compose healthcheck must use --noproxy`)
+    const renderedHealth = healthTestCommand(composeText)
+    eq(
+      renderedHealth.raw,
+      `["CMD-SHELL", "curl --noproxy '*' -fsS http://127.0.0.1:18790/api/health >/dev/null || exit 1"]`,
+      `docker ${bind} rendered compose YAML healthcheck row must be exact`
+    )
+    check(
+      Array.isArray(renderedHealth.argv) &&
+        renderedHealth.argv[0] === 'CMD-SHELL' &&
+        renderedHealth.argv[1] === "curl --noproxy '*' -fsS http://127.0.0.1:18790/api/health >/dev/null || exit 1",
+      `docker ${bind} rendered compose healthcheck command must ignore inherited proxies`
+    )
+    const calls = logOf(log)
+    check(!/\b(up|pull|run|start)\b/.test(calls), `docker ${bind} --no-start must not call compose up/pull/run: ${JSON.stringify(calls)}`)
+  }
+  const drySpaceDir = join(scratch, 'docker dry space')
+  const drySpace = invoke(installScript, ['--dry-run', '--mode', 'docker', '--dir', drySpaceDir, '--data-dir', join(scratch, 'docker dry space data')], fakeEnv(makeBin('docker-dry-bin'), mkHome(join(scratch, 'docker-dry'))))
+  eq(drySpace.status, 0, `docker space-path dry-run failed: ${drySpace.stderr}`)
+  const qDrySpace = shellQuote(drySpaceDir)
+  check(drySpace.stdout.includes(`(cd ${qDrySpace} && docker compose -f docker-compose.yml pull)`), 'docker dry-run must quote cd paths with spaces (pull)')
+  check(drySpace.stdout.includes(`(cd ${qDrySpace} && docker compose -f docker-compose.yml up -d)`), 'docker dry-run must quote cd paths with spaces (up)')
+  // Native dry-run background start command must use printf %q exactly like
+  // --no-start, protecting spaces and shell punctuation without writing files.
+  const nativeDryRunCases = [
+    ['repro', '/tmp/a b', false],
+    ['punct', join(scratch, "native dry run $HOME;touch pwn & 'quote' \"double\" (paren) #hash"), true]
+  ]
+  for (const [label, dir, checkNotCreated] of nativeDryRunCases) {
+    const dry = invoke(installScript, ['--dry-run', '--mode', 'native', '--dir', dir])
+    eq(dry.status, 0, `native ${label} dry-run failed: ${dry.stderr}`)
+    const launcher = join(dir, 'bin/fatiao-agent-web')
+    const prefix = '  else: '
+    const suffix = '  # background PID + rotating log'
+    const line = dry.stdout.split('\n').find((l) => l.startsWith(prefix)) || ''
+    eq(
+      line,
+      `${prefix}${shellQuote(launcher)} start${suffix}`,
+      `native ${label} dry-run must print the printf %q quoted background start command`
+    )
+    const command = line.startsWith(prefix) && line.endsWith(suffix) ? line.slice(prefix.length, -suffix.length) : ''
+    check(Boolean(command), `native ${label} dry-run must include the background start command`)
+    if (command) {
+      eq(
+        run(bashBin, ['-n', '-c', command]).status,
+        0,
+        `native ${label} dry-run background start command must be shell-parseable`
+      )
+    }
+    if (checkNotCreated) check(!existsSync(dir), `native ${label} dry-run must not create install dir`)
+  }
+  // Native background no-start matrix: host normalization, bracketed URLs,
+  // token persistence, quoted launcher for spaces, and no started PID.
+  const nativeCases = [
+    ['v6', 'native-v6', '::1', '::1', '[::1]', 19330], ['bracket', 'native-bracket', '[::1]', '::1', '[::1]', 19334],
+    ['space', 'native space install', '[::1]', '::1', '[::1]', 19336], ['v4wild', 'native-v4wild', '0.0.0.0', '0.0.0.0', '127.0.0.1', 19337],
+    ['v6wild', 'native-v6wild', '::', '::', '[::1]', 19338]
+  ]
+  for (const [label, dirName, bind, host, urlHost, port] of nativeCases) {
+    const base = join(scratch, `native-${label}`)
+    const home = mkHome(base)
+    const dir = join(base, dirName)
+    const res = invoke(installScript, ['--mode', 'native', '--no-start', '--source-dir', fakeSource, '--dir', dir, '--data-dir', join(base, 'data'), '--bind', bind, '--port', String(port)], fakeEnv(makeBin(`native-bin-${label}`), home))
+    eq(res.status, 0, `native ${label} --no-start failed: ${res.stderr}`)
+    check(res.stdout.includes('Fatiao Agent is configured but not started.') && !/Fatiao Agent is ready\./.test(res.stdout), `native ${label} --no-start must be configured not ready`)
+    const launcher = join(dir, 'bin/fatiao-agent-web')
+    check(res.stdout.includes(`Start manually with: ${shellQuote(launcher)} start`), `native ${label} --no-start must print quoted launcher start command`)
+    check(res.stdout.includes(`http://${urlHost}:${port}/`), `native ${label} --no-start must print formatted access URL`)
+    const envText = readFileSync(join(dir, 'env'), 'utf8')
+    const generatedToken = envText.match(/FATIAO_WEB_TOKEN='([^']+)'/)?.[1] || ''
+    check(/^[0-9a-f]{32}$/.test(generatedToken) && res.stdout.includes(`Token: ${generatedToken}`), `native ${label} must persist and print a 32-char hex token`)
+    check(envText.includes(`FATIAO_WEB_HOST='${host}'`), `native ${label} env must persist normalized host ${host}`)
+    if (bind.includes('[')) check(!envText.includes("FATIAO_WEB_HOST='["), `native ${label} env must not persist a bracketed host`)
+    if (dirName.includes(' ')) {
+      check(!res.stdout.includes(`Start manually with: ${launcher} start`), 'native space path must not print an unquoted launcher')
+      const line = res.stdout.split('\n').find((l) => l.startsWith('Start manually with: ')) || ''
+      eq(run(bashBin, ['-n', '-c', line.slice('Start manually with: '.length)]).status, 0, 'native space launcher command must be shell-parseable')
+    }
+    if (bind === '0.0.0.0') check(res.stdout.includes(`Bind:  0.0.0.0:${port} (put an HTTPS reverse proxy`), 'native IPv4 wildcard must warn about reverse proxy')
+    if (bind === '::') check(res.stdout.includes(`Bind:  [::]:${port} (put an HTTPS reverse proxy`), 'native IPv6 wildcard must warn about reverse proxy')
+    check(!existsSync(join(dir, 'run/fatiao-agent-web.pid')), `native ${label} --no-start must not start a background process`)
+  }
+  // Systemd unit matrix: run real install.sh from a temp copy with patched
+  // detection/unit-dir paths, fake systemctl flags, root/user + no-start/start.
+  const patchSystemd = (base) => {
+    const marker = join(base, 'run-systemd'); mkdirSync(marker, { recursive: true })
+    const etcDir = join(base, 'etc-systemd'); const script = join(base, 'install.sh')
+    writeExec(script, readFileSync(installScript, 'utf8').replaceAll('/run/systemd/system', marker).replaceAll('/etc/systemd/system', etcDir))
+    return { script, etcDir }
+  }
+  const escPct = (s) => s.replaceAll('%', '%%')
+  const expectedUnit = (mode, launcher, appDir, envFile) => `[Unit]\nDescription=Fatiao Agent WebUI\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nEnvironmentFile=${escPct(envFile)}\nExecStart="${escPct(launcher)}" foreground\nWorkingDirectory=${escPct(appDir)}\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=${mode === 'system' ? 'multi-user.target' : 'default.target'}\n`
+  const pathFixtures = [['spaces', 'my test install'], ['normal', 'plain-install'], ['percent', 'normal-%s-100%']]
+  for (const [pathName, dirName] of pathFixtures) {
+    for (const mode of ['system', 'user']) {
+      for (const noStart of [false, true]) {
+        const label = `${pathName}-${mode}-${noStart ? 'nostart' : 'start'}`
+        const base = join(scratch, `sys-${label}`)
+        const home = mkHome(base)
+        const { script, etcDir } = patchSystemd(base)
+        const log = join(base, 'systemctl.log')
+        const bin = makeBin(`sys-bin-${label}`, { uid: mode === 'system' ? 0 : 1000, systemctlLog: log })
+        const dir = join(base, dirName)
+        const args = ['--mode', 'native', '--source-dir', fakeSource, '--dir', dir, '--data-dir', join(base, 'data'), '--port', '19331', ...(noStart ? ['--no-start'] : [])]
+        const res = invoke(script, args, fakeEnv(bin, home))
+        eq(res.status, 0, `${label} install failed: ${res.stderr}`)
+        const launcher = join(dir, 'bin/fatiao-agent-web')
+        const appDir = join(dir, 'app')
+        const envFile = join(dir, 'env')
+        const unitFile = mode === 'system' ? join(etcDir, 'fatiao-agent.service') : join(home, '.config/systemd/user/fatiao-agent.service')
+        check(existsSync(unitFile), `${label} must write unit inside temp location`)
+        const unit = existsSync(unitFile) ? readFileSync(unitFile, 'utf8') : ''
+        eq(unit, expectedUnit(mode, launcher, appDir, envFile), `${label} generated unit must escape paths correctly`)
+        const lines = unit.split('\n')
+        const envLine = lines.find((l) => l.startsWith('EnvironmentFile=')) || ''
+        const workLine = lines.find((l) => l.startsWith('WorkingDirectory=')) || ''
+        const execLine = lines.find((l) => l.startsWith('ExecStart=')) || ''
+        eq(envLine, `EnvironmentFile=${escPct(envFile)}`, `${label} EnvironmentFile must be unquoted with %% specifiers`)
+        eq(workLine, `WorkingDirectory=${escPct(appDir)}`, `${label} WorkingDirectory must be unquoted with %% specifiers`)
+        eq(execLine, `ExecStart="${escPct(launcher)}" foreground`, `${label} ExecStart must quote executable and escape %% specifiers`)
+        check(!envLine.includes("'") && !workLine.includes("'"), `${label} env/work paths must not use shell single quotes`)
+        if (pathName === 'percent') check(!unit.includes(`${dirName}/`) && unit.includes('normal-%%s-100%%'), `${label} must double percent specifiers`)
+        if (pathName === 'spaces') check(execLine.includes(`"${escPct(launcher)}"`), `${label} spaced executable must stay one quoted argv[0]`)
+        const userFlag = mode === 'system' ? '' : '--user '
+        eq(logOf(log), `${userFlag}daemon-reload\n${userFlag}enable ${noStart ? '' : '--now '}fatiao-agent.service\n`, `${label} systemctl flags must be correct`)
+        check(res.stdout.includes(`Service mode: systemd ${mode} unit`), `${label} must identify systemd ${mode} unit`)
+        if (noStart) {
+          check(res.stdout.includes('Fatiao Agent is configured but not started.') && !/Fatiao Agent is ready\./.test(res.stdout), `${label} must report configured not ready`)
+          check(res.stdout.includes(`Start manually with: systemctl ${userFlag}start fatiao-agent.service`), `${label} must print systemd manager start command`)
+          check(!res.stdout.includes(`Start manually with: ${launcher} start`), `${label} must not suggest a second launcher process`)
+        }
+      }
+    }
+  }
+  // Unsupported unit path characters fail before writing any unit or calling systemctl.
+  const badPaths = [['quote', 'bad"quote', /unsupported path character/i], ['singlequote', "bad'quote", /unsupported path character/i], ['backslash', 'bad\\slash', /unsupported path character/i], ['newline', 'bad\nline', /unsupported control character/i]]
+  for (const [name, dirName, pattern] of badPaths) {
+    const base = join(scratch, `bad-${name}`)
+    const home = mkHome(base)
+    const { script, etcDir } = patchSystemd(base)
+    const log = join(base, 'systemctl.log')
+    const bin = makeBin(`bad-bin-${name}`, { uid: 0, systemctlLog: log })
+    const res = invoke(script, ['--mode', 'native', '--no-start', '--source-dir', fakeSource, '--dir', join(base, dirName), '--data-dir', join(base, 'data')], fakeEnv(bin, home))
+    const combined = `${res.stdout}\n${res.stderr}`
+    check(res.status !== 0, `invalid ${name}: unsupported path must fail`)
+    check(pattern.test(combined), `invalid ${name}: failure must explain unsupported path: ${combined.trim()}`)
+    check(!existsSync(join(etcDir, 'fatiao-agent.service')), `invalid ${name}: must not write a unit`)
+    eq(logOf(log), '', `invalid ${name}: must not invoke systemctl`)
+  }
+  // Missing curl: background start succeeds, warns, never claims ready.
+  const noCurlBase = join(scratch, 'no-curl')
+  const noCurlHome = mkHome(noCurlBase)
+  const noCurlDir = join(noCurlBase, 'install')
+  const noCurl = invoke(installScript, ['--mode', 'native', '--source-dir', fakeSource, '--dir', noCurlDir, '--data-dir', join(noCurlBase, 'data'), '--bind', '127.0.0.1', '--port', '19332'], fakeEnv(makeBin('no-curl-bin'), noCurlHome))
+  const pidFile = join(noCurlDir, 'run/fatiao-agent-web.pid')
+  if (existsSync(pidFile)) {
+    const pid = Number(readFileSync(pidFile, 'utf8').trim())
+    if (Number.isInteger(pid) && pid > 0) spawnedPids.push(pid)
+  }
+  eq(noCurl.status, 0, `missing-curl native install failed: ${noCurl.stderr}`)
+  check(`${noCurl.stdout}${noCurl.stderr}`.toLowerCase().includes('skipping health check'), 'missing curl must report skipped health check')
+  check(!/Fatiao Agent is ready\./.test(noCurl.stdout) && !/Fatiao Agent has been started\./.test(noCurl.stdout), 'skipped health check must not claim ready')
+  check(noCurl.stdout.includes('health check was skipped'), 'skipped health check must be visible in access summary')
 } finally {
+  for (const pid of spawnedPids) {
+    try {
+      process.kill(pid, 'SIGTERM')
+    } catch {
+      // already exited
+    }
+  }
   for (const p of tmpPaths) {
     try {
       rmSync(p, { recursive: true, force: true })

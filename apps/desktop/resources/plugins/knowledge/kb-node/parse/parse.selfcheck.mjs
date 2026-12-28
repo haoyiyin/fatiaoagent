@@ -9,8 +9,8 @@
 // OCR and whisper need the staged <pack>/vendor payload; when it is absent the
 // recognition assertions SKIP (the explicit-error assertion still runs).
 
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { availableParallelism, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
@@ -26,6 +26,7 @@ const { extractPdf } = await import(pathToFileURL(join(HERE, 'pdf.mjs')).href)
 const { KbError, KB_ERROR } = await import(pathToFileURL(join(HERE, '..', 'errors.mjs')).href)
 const { ocrStatus } = await import(pathToFileURL(join(HERE, 'ocr.mjs')).href)
 const { whisperStatus } = await import(pathToFileURL(join(HERE, 'audio.mjs')).href)
+const { onnxCpuThreads, onnxCpuSessionOptions } = await import(pathToFileURL(join(HERE, 'onnxCpu.mjs')).href)
 
 const JSZip = require('jszip')
 let canvas = null
@@ -41,6 +42,32 @@ function check(label, cond, detail) {
 function skip(label, why) { skipped++; console.log('SKIP:', label, why ? `(${why})` : '') }
 
 const TMP = mkdtempSync(join(tmpdir(), 'l2-parse-'))
+
+// ── ONNX CPU thread cap (real option values for small/large CPU sizes) ──────
+{
+  check('ONNX thread cap: 1 CPU yields intraOpNumThreads 1', onnxCpuSessionOptions(1).intraOpNumThreads === 1)
+  check('ONNX thread cap: small CPU count is preserved', onnxCpuSessionOptions(2).intraOpNumThreads === 2)
+  check('ONNX thread cap: large CPU count 160 clamps to 4', onnxCpuSessionOptions(160).intraOpNumThreads === 4)
+  check('ONNX thread cap: floor is 1 for non-positive counts', onnxCpuThreads(0) === 1 && onnxCpuThreads(-8) === 1)
+  const opts = onnxCpuSessionOptions(160)
+  check(
+    'ONNX session options keep graph optimization and CPU provider',
+    opts.graphOptimizationLevel === 'all' &&
+      Array.isArray(opts.executionProviders) &&
+      opts.executionProviders.length === 1 &&
+      opts.executionProviders[0] === 'cpu',
+  )
+  const expected = Math.min(4, Math.max(1, availableParallelism()))
+  check(
+    'ONNX default option value matches availableParallelism() clamp',
+    onnxCpuSessionOptions().intraOpNumThreads === expected,
+    `expected ${expected}, got ${onnxCpuSessionOptions().intraOpNumThreads}`,
+  )
+  for (const file of ['audio.mjs', 'ocr.mjs']) {
+    const src = readFileSync(join(HERE, file), 'utf8')
+    check(`${file} uses shared bounded ONNX CPU options`, /const opts = onnxCpuSessionOptions\(\)/.test(src))
+  }
+}
 
 // ── fixture builders ────────────────────────────────────────────────────────
 async function writeZip(files, out) {

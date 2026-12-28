@@ -1047,7 +1047,7 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
 
   const adapter: OAuthSubscriptionAdapter = {
     id: 'fatiaoai-oauth',
-    displayName: 'FatiaoAI',
+    displayName: 'Fatiao AI',
     authKinds: ['email_password'] as const,
     quotaSupport: 'active' as const,
     usageUrl: `${origin}/console`,

@@ -17,6 +17,7 @@ import {
   pickVersionGateNotice,
   sharingLimitBoundsForProvider,
   sharingMasterState,
+  sharingNeedsSubscription,
   sharingProviderState,
   type SharingProviderDisplayStateView,
 } from './FatiaoSharingModal'
@@ -1522,8 +1523,8 @@ export function OAuthProvidersSection(
             <span className={`ft-oauth-dot ${fatiaoStatusInfo.status === 'expired' ? 'ft-oauth-dot--danger' : fatiaoStatusInfo.status === 'action_required' || fatiaoStatusInfo.snapshot?.stale ? 'ft-oauth-dot--warn' : 'ft-oauth-dot--ok'}`} />
             <div className="ft-oauth-row-content">
               <div className="ft-oauth-row-name">
-                FatiaoAI
-                {fatiaoStatusInfo.planBadge && fatiaoStatusInfo.planBadge.trim().toLowerCase() !== 'fatiaoai' && <span className="ft-oauth-pill">{fatiaoStatusInfo.planBadge}</span>}
+                {t(locale, 'oauth.fatiao.sectionTitle')}
+                {fatiaoStatusInfo.planBadge && !['fatiaoai', 'fatiao ai'].includes(fatiaoStatusInfo.planBadge.trim().toLowerCase()) && <span className="ft-oauth-pill">{fatiaoStatusInfo.planBadge}</span>}
               </div>
               <div className="ft-oauth-row-meta">
                 {fatiaoStatusInfo.accountLabel && <span>{fatiaoStatusInfo.accountLabel}</span>}
@@ -1692,6 +1693,15 @@ export function OAuthProvidersSection(
             {t(locale, 'oauth.sharing.viewDetails')}
           </button>
           {sharingError && <span className="ft-oauth-error ft-sharing-error-inline" data-ft-sharing-error="1" role="alert">{sharingError}</span>}
+          {!sharingError && sharingNeedsSubscription(sharingStatus) && (
+            <span
+              className="ft-sharing-subscription-hint"
+              data-ft-sharing-needs-subscription="1"
+              role="status"
+            >
+              {t(locale, 'oauth.sharing.connectSubscriptionHint')}
+            </span>
+          )}
         </div>
       )}
       {fatiaoLoginOpen && (!fatiaoActiveConnected || fatiaoMode === 'steam_bind') && (

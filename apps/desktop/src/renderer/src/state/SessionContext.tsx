@@ -5,7 +5,7 @@ import { isBackgroundSessionId } from './sessionCap'
 import { MAIN_CHAT_ID, MAIN_CHAT_TITLE, DEFAULT_BOT_ID, botIdFromMainChatId, isMainChat, mainChatId, newSessionId } from './mainChat'
 import { projectSessionView } from '@fatiao/shared'
 import { attachArtifactsHeuristic, uniqueArtifactIds, mergeArtifactIntoSessions, isUserUploadArtifact } from './sessionHistory'
-import { dedupeSessionRows } from './sessionAdopt'
+import { dedupeSessionRows, normalizeAdoptModelOverride } from './sessionAdopt'
 import { applyWorkspaceState, mergeWorkspaceMirror } from './workspaceMirror'
 import { t } from '../i18n/i18n'
 // #177：主动消息已删除 ⇒ 不再 import normalizeProactivePayload / toProactiveChatMessage
@@ -683,6 +683,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
       // `activate: false` (boot adopt of background/plugin runs) must not steal
       // the active session：开机落在主 chat，后台跑的任务只是进历史列表。
       const activate = action.activate !== false
+      const adoptedOverride = normalizeAdoptModelOverride(action.modelOverride)
       if (idx >= 0) {
         return {
           ...state,
@@ -701,13 +702,19 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
               ...(action.messages !== undefined ? { messages: action.messages } : {}),
               ...(action.artifacts !== undefined ? { artifacts: action.artifacts } : {}),
               ...(action.botId !== undefined ? { botId: action.botId } : {}),
+              // Adopt fills an absent selection only; a local pick is never clobbered.
+              ...(adoptedOverride && s.modelOverride == null ? { modelOverride: adoptedOverride } : {}),
             }
             out = drainPendingToExistingAssistants(out)
             return out
           }),
         }
       }
-      const created = makeSession(action.sessionId, null, action.botId ?? botIdFromMainChatId(action.sessionId) ?? undefined)
+      const created = makeSession(
+        action.sessionId,
+        adoptedOverride,
+        action.botId ?? botIdFromMainChatId(action.sessionId) ?? undefined,
+      )
       if (action.title !== undefined) created.title = action.title
       if (action.projectPath !== undefined) created.projectPath = action.projectPath
       if (action.firstMessageAt !== undefined) created.firstMessageAt = action.firstMessageAt
@@ -1845,6 +1852,9 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
   const storeRef = useRef(store)
   storeRef.current = store
   const activeSessionIdRef = useRef<string | null>(null)
+  // Bumped on every local model-selection mutation (including an explicit clear)
+  // so a disk snapshot fetched before the change cannot resurrect a stale pick.
+  const modelChoiceSeqRef = useRef<Map<string, number>>(new Map())
 
   // F4 ui-events append queue — 200ms merge, fail-warn, never blocks render
   const uiQueueRef = useRef<Map<string, { id: string; patch: Record<string, unknown>; kind: 'msg' | 'ask' | 'title' | 'meta' }[]>>(new Map())
@@ -1921,6 +1931,10 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
   }
 
   const dispatch: Dispatch<SessionAction> = useCallback((action) => {
+    if (action.type === 'session/setModelOverride') {
+      const seq = modelChoiceSeqRef.current.get(action.sessionId) ?? 0
+      modelChoiceSeqRef.current.set(action.sessionId, seq + 1)
+    }
     if (action.type === 'session/delete') {
       const sess = storeRef.current.sessions.find((s) => s.id === action.sessionId)
       for (const tab of sess?.openedBrowserTabs ?? []) {
@@ -2314,6 +2328,12 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     if (adoptInFlightRef.current) return
     adoptInFlightRef.current = true
     try {
+      const snapshotChoices = new Map<string, ModelOverride | null>()
+      const snapshotSeq = new Map<string, number>()
+      for (const s of storeRef.current.sessions) {
+        snapshotChoices.set(s.id, s.modelOverride ?? null)
+        snapshotSeq.set(s.id, modelChoiceSeqRef.current.get(s.id) ?? 0)
+      }
       const raw = (await (window.api as unknown as { sessionListIndex: () => Promise<unknown> }).sessionListIndex()) as unknown as
         | { ok: true; value: { entries?: unknown[]; deleted?: string[] } }
         | { ok: false }
@@ -2325,11 +2345,24 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         ? ((raw as { ok: true; value: { deleted?: string[] } }).value?.deleted ?? [])
         : []
       if (!entries.length) return
-      const { computeAdoptEntries, adoptEntryToOpen } = await import('./sessionAdopt')
-      const localIds = new Set(storeRef.current.sessions.map((s) => s.id))
+      const { computeAdoptEntries, adoptEntryToOpen, adoptModelOverride } = await import('./sessionAdopt')
+      const currentById = new Map(storeRef.current.sessions.map((s) => [s.id, s]))
+      const localIds = new Set(currentById.keys())
       const deleted = new Set(Array.isArray(deletedArr) ? deletedArr.filter((x): x is string => typeof x === 'string') : [])
-      for (const entry of entries as { sessionId?: string; title?: string; projectPath?: string; firstMessageAt?: number; botId?: string }[]) {
+      const adoptedFor = (entry: import('./sessionAdopt').AdoptIndexEntry, sessionId: string): ModelOverride | null => {
+        const cur = currentById.get(sessionId)
+        return adoptModelOverride(entry, {
+          sessionId,
+          current: cur?.modelOverride ?? null,
+          snapshot: snapshotChoices.get(sessionId) ?? null,
+          deletedIds: deleted,
+          choiceChanged:
+            (modelChoiceSeqRef.current.get(sessionId) ?? 0) !== (snapshotSeq.get(sessionId) ?? 0),
+        }) as ModelOverride | null
+      }
+      for (const entry of entries as { sessionId?: string; title?: string; projectPath?: string; firstMessageAt?: number; botId?: string; draft?: boolean; modelOverride?: unknown }[]) {
         if (typeof entry?.sessionId !== 'string' || !localIds.has(entry.sessionId)) continue
+        const adoptedOverride = adoptedFor(entry as import('./sessionAdopt').AdoptIndexEntry, entry.sessionId)
         rawDispatch({
           type: 'session/open',
           sessionId: entry.sessionId,
@@ -2343,12 +2376,14 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
           ...(typeof entry.projectPath === 'string' ? { projectPath: entry.projectPath } : {}),
           ...(typeof entry.botId === 'string' && entry.botId ? { botId: entry.botId } : {}),
           ...(typeof entry.firstMessageAt === 'number' ? { firstMessageAt: entry.firstMessageAt } : {}),
+          ...(adoptedOverride ? { modelOverride: adoptedOverride } : {}),
         } as import('../types/session').SessionAction)
       }
       const toAdopt = computeAdoptEntries(localIds, entries as never, deleted)
       if (!toAdopt.length) return
       for (const e of toAdopt) {
         const opened = adoptEntryToOpen(e)
+        const adoptedOverride = adoptedFor(e, e.sessionId)
         rawDispatch({
           type: 'session/open',
           sessionId: e.sessionId,
@@ -2363,6 +2398,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
             : {}),
           ...(typeof e.firstMessageAt === 'number' ? { firstMessageAt: e.firstMessageAt } : {}),
           ...(typeof e.projectPath === 'string' ? { projectPath: e.projectPath } : {}),
+          ...(adoptedOverride ? { modelOverride: adoptedOverride } : {}),
         } as unknown as import('../types/session').SessionAction)
         if (typeof e.relativeDir === 'string' && e.relativeDir) {
           const parts = e.relativeDir.split('/')

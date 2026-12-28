@@ -346,7 +346,7 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       }
       return success({
         providerId: 'fatiaoai-oauth',
-        providerName: 'FatiaoAI',
+        providerName: 'Fatiao AI',
         signedIn,
         models,
         fromFallback,

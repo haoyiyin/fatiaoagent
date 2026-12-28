@@ -573,6 +573,105 @@ await check('(6h) download payloads resolve both fileName and filename keys', ()
   assert.equal(/typeof rec\.fileName === 'string'/.test(old), false)
 })
 
+function hasFatiaoAiBrand(value) {
+  return typeof value === 'string' && value.includes('Fatiao AI') && !value.includes('FatiaoAI')
+}
+
+await check('(6i) index.html title and localized account/sharing brand use Fatiao Agent / Fatiao AI', () => {
+  const html = readSource(resolve(rendererSrc, '..', 'index.html'))
+  assert.ok(html.includes('<title>Fatiao Agent</title>'), 'index.html title must be Fatiao Agent')
+  const i18n = readSource(resolve(rendererSrc, 'i18n', 'i18n.ts'))
+  assert.equal(i18n.split('\n').filter((line) => !line.trimStart().startsWith('//')).some((line) => line.includes('FatiaoAI')), false, 'i18n visible strings must not contain FatiaoAI')
+  assert.equal(i18n.match(/'oauth\.fatiao\.sectionTitle': 'Fatiao AI'/g)?.length, 2, 'zh/en sectionTitle brand')
+  const accountKeys = ['oauth.fatiao.sectionTitle', 'oauth.fatiao.sectionSubtitle', 'oauth.fatiao.signInButton', 'oauth.fatiao.loginHint', 'oauth.fatiao.balance.menuAria', 'oauth.fatiao.topup.title', 'oauth.fatiao.topup.error.E_OAUTH_EXPIRED', 'oauth.fatiao.topup.giftCard.description', 'oauth.sharing.helpDesc', 'oauth.sharing.transferWarning', 'oauth.sharing.giftCardShareText', 'oauth.sharing.giftCardShareTextNoAmount']
+  const localeDictionaries = []
+  for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
+    const dict = JSON.parse(readSource(join(resolve(rendererSrc, 'i18n', 'locales'), `${code}.json`)))
+    localeDictionaries.push([code, dict])
+    assert.equal(JSON.stringify(dict).includes('FatiaoAI'), false, `${code}.json must not contain FatiaoAI`)
+    for (const key of accountKeys) {
+      assert.ok(dict[key]?.includes('Fatiao AI'), `${code}.json ${key} must use Fatiao AI`)
+      assert.equal(hasFatiaoAiBrand(dict[key]), true, `${code}.json ${key} must pass the Fatiao AI label helper`)
+    }
+  }
+  // Negative control: mutate a real locale sectionTitle back to the superseded
+  // brand and verify the value changed and the same helper rejects it.
+  const [realCode, realDict] = localeDictionaries[localeDictionaries.length - 1]
+  const realSectionTitle = realDict['oauth.fatiao.sectionTitle']
+  assert.equal(hasFatiaoAiBrand(realSectionTitle), true, `${realCode}.json real sectionTitle must pass the helper`)
+  realDict['oauth.fatiao.sectionTitle'] = 'FatiaoAI'
+  assert.notEqual(
+    realDict['oauth.fatiao.sectionTitle'],
+    realSectionTitle,
+    `${realCode}.json sectionTitle mutation must change the value`,
+  )
+  assert.equal(realDict['oauth.fatiao.sectionTitle'], 'FatiaoAI')
+  assert.equal(
+    hasFatiaoAiBrand(realDict['oauth.fatiao.sectionTitle']),
+    false,
+    'helper must reject the old FatiaoAI brand',
+  )
+})
+
+const hasEndpoint = (src) => {
+  const match = src.match(/const ERR_KEYS = new Set\(\[([\s\S]*?)\]\)/)
+  return Boolean(match && match[1].includes("'E_MODEL_ENDPOINT'"))
+}
+
+await check('(6j) E_MODEL_ENDPOINT and connectSubscriptionHint are registered and localized in all 9 locales', async () => {
+  const bridge = readSource(resolve(rendererSrc, 'hooks', 'useAgentBridge.ts'))
+  const mutatedBridge = bridge.replace(/^\s*'E_MODEL_ENDPOINT',?\r?\n/m, '')
+  assert.notEqual(mutatedBridge, bridge, 'negative control must mutate useAgentBridge.ts by removing E_MODEL_ENDPOINT')
+  assert.equal(hasEndpoint(bridge), true, 'E_MODEL_ENDPOINT must be registered in ERR_KEYS')
+  assert.equal(hasEndpoint(mutatedBridge), false, 'ERR_KEYS check must reject E_MODEL_ENDPOINT when removed')
+
+  const { BUILTIN_LOCALE_IDS, MESSAGE_KEYS, t } = await import('../i18n/i18n.ts')
+  const locales = ['zh', 'en', 'zh-hant', 'ja', 'ko', 'ru', 'vi', 'ar', 'es']
+  assert.deepEqual([...BUILTIN_LOCALE_IDS], locales, 'built-in locale set must stay all 9 locales')
+  const expected = {
+    'chat.err.E_MODEL_ENDPOINT': {
+      zh: '模型服务地址不正确。请检查服务地址，或联系管理员。',
+      en: 'The model service address is incorrect. Check the address or contact your administrator.',
+    },
+    'oauth.sharing.connectSubscriptionHint': {
+      zh: '还没有可共享的订阅。请在下方登录支持共享的第三方订阅。',
+      en: 'No subscription is available to share. Sign in to a supported third-party subscription below.',
+    },
+  }
+  const keys = Object.keys(expected)
+  const jsonLocales = ['zh-hant', 'ja', 'ko', 'ru', 'vi', 'ar', 'es']
+  const dicts = new Map(
+    jsonLocales.map((code) => [
+      code,
+      JSON.parse(readSource(join(resolve(rendererSrc, 'i18n', 'locales'), `${code}.json`))),
+    ]),
+  )
+  const hasLocalizedCopy = (dict, key) =>
+    typeof dict[key] === 'string' && dict[key].trim().length > 0 && dict[key] !== key
+  for (const key of keys) {
+    assert.equal(MESSAGE_KEYS.has(key), true, `${key} must be registered in MESSAGE_KEYS`)
+    for (const locale of locales) {
+      const value = t(locale, key)
+      assert.ok(typeof value === 'string' && value.trim().length > 0 && value !== key, `${locale} ${key} must resolve to copy`)
+      if (locale === 'zh' || locale === 'en') {
+        assert.equal(value, expected[key][locale], `${locale} ${key} must match the required copy`)
+      } else {
+        assert.equal(hasLocalizedCopy(dicts.get(locale), key), true, `${locale}.json ${key} copy is missing`)
+        assert.equal(value, dicts.get(locale)[key], `${locale} ${key} must resolve from its own locale dictionary`)
+        assert.notEqual(value, expected[key].en, `${locale} ${key} must not fall back to English`)
+      }
+    }
+  }
+  // Real missing-key negative control: delete a key from a shipped locale payload
+  // and verify the same presence guard rejects it (not just a synthetic string).
+  const ru = dicts.get('ru')
+  const probeKey = keys[1]
+  assert.equal(hasLocalizedCopy(ru, probeKey), true, 'ru payload must contain the probe key before mutation')
+  const ruWithMissingKey = { ...ru }
+  delete ruWithMissingKey[probeKey]
+  assert.equal(hasLocalizedCopy(ruWithMissingKey, probeKey), false, 'missing-key guard must reject a deleted key')
+})
+
 // ── Summary ────────────────────────────────────────────────────────────────
 
 console.log(`\nwebUi.selfcheck.mjs: ${passed} passed / ${failed} failed`)

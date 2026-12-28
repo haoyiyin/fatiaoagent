@@ -218,7 +218,7 @@ export function applyFatiaoAiCatalogSnapshot(
     }
   }
 
-  const providerLabel = state.providerNames.get('fatiaoai-oauth')?.trim() || catalog.providerName || 'FatiaoAI'
+  const providerLabel = state.providerNames.get('fatiaoai-oauth')?.trim() || catalog.providerName || 'Fatiao AI'
   const providerNamesWithFatiao = new Map(state.providerNames)
   providerNamesWithFatiao.set('fatiaoai-oauth', providerLabel)
 
@@ -519,7 +519,7 @@ async function fetchOptions(force = false, locale?: string): Promise<ChatModelOp
   const loginPromptOptions: ChatModelOption[] = []
   if (!fatiaoSignedIn && catalogModels.length > 0) {
     const providerLabel =
-      providerNames.get('fatiaoai-oauth') || fatiaoCatalog?.providerName || 'FatiaoAI'
+      providerNames.get('fatiaoai-oauth') || fatiaoCatalog?.providerName || 'Fatiao AI'
     const providerNamesWithFatiao = new Map(providerNames)
     providerNamesWithFatiao.set('fatiaoai-oauth', providerLabel)
     for (const m of catalogModels) {

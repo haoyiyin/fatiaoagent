@@ -447,18 +447,40 @@ check('9 zero box-shadows in the multi-bot surfaces', () => {
   assert.deepEqual(nonNone, [], `box-shadow on a multi-bot surface: ${nonNone.join(' ')}`)
 })
 
+// A single terminal !important is a CSS priority, not part of the token value.
+const stripSingleTerminalImportant = (raw) => {
+  const value = raw.trim()
+  const match = value.match(/^(.*?)\s*!\s*important\s*$/i)
+  if (!match) return value
+  const base = match[1].trim()
+  // A priority-only or middle/duplicate priority is not a value the token guards may accept.
+  return base === '' || /!\s*important\b/i.test(base) ? value : base
+}
+const unexpectedRadius = (raw) => {
+  const r = stripSingleTerminalImportant(raw)
+  if (r === 'inherit') return ''
+  // A composite corner (tab top: sm sm 0 0) is still token radii + zero.
+  return r
+    .replace(/var\(--ft-radius-(sm|md|lg|pill)\)/g, '')
+    .replace(/(^|\s)0(?=\s|$)/g, ' ')
+    .trim()
+}
+const isRawColour = (raw) => {
+  const v = stripSingleTerminalImportant(raw)
+  return v !== '' && !/^var\(--ft-[a-z0-9-]+\)$/.test(v) && !['transparent', 'none', 'inherit'].includes(v)
+}
+
 check('9 radii stay within the 8/10/999 token set (<=10px)', () => {
   const radii = [...multiBotCss.matchAll(/border-radius:\s*([^;]+);/g)].map((m) => m[1].trim())
   assert.ok(radii.length > 0)
   for (const r of radii) {
-    if (r === 'inherit') continue
-    // A composite corner (tab top: sm sm 0 0) is still token radii + zero.
-    const rest = r
-      .replace(/var\(--ft-radius-(sm|md|lg|pill)\)/g, '')
-      .replace(/(^|\s)0(?=\s|$)/g, ' ')
-      .trim()
-    assert.equal(rest, '', `unexpected radius form: ${r}`)
+    assert.equal(unexpectedRadius(r), '', `unexpected radius form: ${r}`)
   }
+  // Negative controls through the same guard.
+  assert.notEqual(unexpectedRadius('12px !important'), '', '12px !important must fail')
+  assert.notEqual(unexpectedRadius('!important'), '', 'bare !important must fail')
+  assert.notEqual(unexpectedRadius('12px !important trailing'), '', 'malformed !important must fail')
+  assert.notEqual(unexpectedRadius('var(--ft-radius-md) !important !important'), '', 'duplicate !important must fail')
 })
 
 check('9 no hard-coded colours (dark/light parity is the token layer’s job)', () => {
@@ -466,8 +488,13 @@ check('9 no hard-coded colours (dark/light parity is the token layer’s job)', 
   assert.deepEqual(hex, [], `hex colours in multi-bot CSS: ${hex.join(' ')}`)
   const colours = [...multiBotCss.matchAll(/(?<![-\w])(?:color|background):\s*([^;]+);/g)]
     .map((m) => m[1].trim())
-    .filter((v) => v !== '' && !/^var\(--ft-[a-z0-9-]+\)$/.test(v) && !['transparent', 'none', 'inherit'].includes(v))
+    .filter(isRawColour)
   assert.deepEqual(colours, [], `raw colours: ${colours.join(' ')}`)
+  // Negative controls through the same guard.
+  assert.equal(isRawColour('red !important'), true, 'red !important must fail')
+  assert.equal(isRawColour('!important'), true, 'bare !important must fail')
+  assert.equal(isRawColour('red !important trailing'), true, 'malformed !important must fail')
+  assert.equal(isRawColour('var(--ft-text-title) !important !important'), true, 'duplicate !important must fail')
 })
 
 check('9 #276 the group surfaces left no dead CSS behind', () => {

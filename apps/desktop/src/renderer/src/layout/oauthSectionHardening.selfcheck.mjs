@@ -17,6 +17,16 @@ const oauth = read('OAuthProvidersSection.tsx')
 const custom = read('CustomModelsSection.tsx')
 const modal = read('OAuthModelsModal.tsx')
 const main = read('../main.tsx')
+const stripComments = (src) => src
+  .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/^\s*\/\/[^\n]*/gm, '')
+const assertAppNesting = (src) => {
+  const code = stripComments(src)
+  assert.match(code, /<GlobalErrorBoundary>\s*<WebLoginGate>\s*<SettingsProvider>\s*<ThemedApp\s*\/>\s*<\/SettingsProvider>\s*<\/WebLoginGate>\s*<\/GlobalErrorBoundary>/, 'expected GlobalErrorBoundary > WebLoginGate > SettingsProvider > ThemedApp')
+  assert.match(code, /function ThemedApp\(\)\s*\{[\s\S]*?<AntdApp>\s*<App\s*\/>\s*\{isWebRuntime\(\)\s*\?\s*<WebUiHostOverlay\s*\/>\s*:\s*null\}\s*<\/AntdApp>/, 'expected ThemedApp AntdApp > App + conditional WebUiHostOverlay')
+  return code
+}
 const boundary = read('GlobalErrorBoundary.tsx')
 const panel = read('SettingsPanel.tsx')
 
@@ -144,8 +154,13 @@ check('QuotaRing key uses idx not constant -1', () => {
 })
 check('unlimited legend dot aligned (flex 0 0 8px, alignSelf center)', () => assert.match(oauth, /ft-legend-dot--unlimited" style=\{\{[^}]*flex: '0 0 8px'/))
 
-check('main.tsx wraps SettingsProvider+ThemedApp INSIDE GlobalErrorBoundary', () => {
-  assert.match(main, /<GlobalErrorBoundary>\s*<SettingsProvider>\s*<ThemedApp \/>/)
+check('main.tsx nests GlobalErrorBoundary > WebLoginGate > SettingsProvider > ThemedApp from comment-stripped source', () => {
+  assertAppNesting(main)
+})
+check('NEG: removing WebLoginGate from real main.tsx fails the nesting guard', () => {
+  const withoutWebLoginGate = main.replace(/<WebLoginGate>\s*/, '').replace(/<\/WebLoginGate>\s*/, '')
+  assert.notEqual(withoutWebLoginGate, main)
+  assert.throws(() => assertAppNesting(withoutWebLoginGate), /WebLoginGate/)
 })
 check('main.tsx registers unhandledrejection logger', () => assert.match(main, /addEventListener\('unhandledrejection'/))
 check('main.tsx uses normalizeLocale for antdLocale', () => assert.match(main, /normalizeLocale\(settings\.locale\)/))

@@ -598,6 +598,16 @@ export function sharingMasterState(status: FatiaoSharingStatusSnapshot | null): 
   return normalizeDisplayState(status.state, status.enabled)
 }
 
+/** Master sharing is on but no sharing-eligible provider is signed in yet. */
+export function sharingNeedsSubscription(
+  status: FatiaoSharingStatusSnapshot | null | undefined,
+): boolean {
+  if (!status || sharingMasterState(status) !== 'on') return false
+  return !status.providers.some(
+    (provider) => provider.signedIn === true && isSharingEligibleProvider(provider.providerId),
+  )
+}
+
 export function sharingProviderState(
   status: FatiaoSharingStatusSnapshot | null,
   providerId: string,
