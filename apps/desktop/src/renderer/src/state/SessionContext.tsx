@@ -2346,10 +2346,11 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         : []
       if (!entries.length) return
       const { computeAdoptEntries, adoptEntryToOpen, adoptModelOverride } = await import('./sessionAdopt')
-      const localIds = new Set(storeRef.current.sessions.map((s) => s.id))
+      const currentById = new Map(storeRef.current.sessions.map((s) => [s.id, s]))
+      const localIds = new Set(currentById.keys())
       const deleted = new Set(Array.isArray(deletedArr) ? deletedArr.filter((x): x is string => typeof x === 'string') : [])
       const adoptedFor = (entry: import('./sessionAdopt').AdoptIndexEntry, sessionId: string): ModelOverride | null => {
-        const cur = storeRef.current.sessions.find((s) => s.id === sessionId)
+        const cur = currentById.get(sessionId)
         return adoptModelOverride(entry, {
           sessionId,
           current: cur?.modelOverride ?? null,
