@@ -639,6 +639,90 @@ try {
     await m.shutdown()
   }
 
+  // ── shutdown during partitioned context creation does not reconnect/cache ──
+  {
+    const h = makeHarness()
+    const m = new ChromiumManager({
+      binaryPath: fakeBin,
+      idleMs: 80,
+      spawnFn: h.spawnFn,
+      wsFactory: h.wsFactory,
+      startupTimeoutMs: 2000,
+      requestTimeoutMs: 2000,
+    })
+    await m.ensureConnected()
+    const creating = m.createPageTarget({ partition: 'shutdown-race' })
+    queueMicrotask(() => {
+      void m.shutdown()
+    })
+    await assert.rejects(
+      () => creating,
+      /Chromium connection changed|Chromium shutdown|not open/,
+    )
+    check(
+      h.state.spawned.length === 1 && !m.getStatus().running,
+      'shutdown during partitioned context creation does not relaunch Chromium',
+    )
+    const fresh = await m.getOrCreateBrowserContext('shutdown-race')
+    check(
+      h.state.spawned.length === 2 && m.getStatus().running,
+      'standalone getOrCreateBrowserContext lazily relaunches after shutdown race',
+    )
+    check(
+      typeof fresh === 'string' && fresh !== 'ctx-1',
+      'next launch gets a new valid browser context after shutdown race',
+    )
+    await m.shutdown()
+  }
+
+  // ── socket loss before context caching does not insert stale context ─────
+  {
+    const h = makeHarness()
+    const m = new ChromiumManager({
+      binaryPath: fakeBin,
+      idleMs: 80,
+      spawnFn: h.spawnFn,
+      wsFactory: h.wsFactory,
+      startupTimeoutMs: 2000,
+      requestTimeoutMs: 2000,
+    })
+    await m.ensureConnected()
+    let staleContextId = null
+    h.state.intercept = (msg, ctl) => {
+      if (msg.method === 'Target.createBrowserContext') {
+        staleContextId = 'ctx-stale'
+        ctl.respond({ browserContextId: staleContextId })
+        ctl.done()
+        ctl.socket.emit('close')
+        return true
+      }
+      return false
+    }
+    await assert.rejects(
+      () => m.createPageTarget({ partition: 'socket-loss-race' }),
+      /Chromium connection changed|Chromium CDP connection closed|not open/,
+    )
+    h.state.intercept = null
+    check(
+      h.state.spawned.length === 1 && !m.getStatus().running,
+      'socket loss during partitioned context creation leaves browser stopped',
+    )
+    const fresh = await m.getOrCreateBrowserContext('socket-loss-race')
+    check(
+      h.state.spawned.length === 2 && m.getStatus().running,
+      'standalone getOrCreateBrowserContext lazily relaunches after socket loss race',
+    )
+    check(
+      typeof fresh === 'string' && fresh !== staleContextId,
+      'socket-loss response context is not cached for next launch',
+    )
+    check(
+      h.state.spawned[0].killSignals.includes('SIGTERM'),
+      'socket loss during partitioned context creation kills launcher child',
+    )
+    await m.shutdown()
+  }
+
   console.log(`chromiumManager.selfcheck: ${checks} checks passed`)
 } finally {
   if (oldChromiumPath === undefined) delete process.env.FATIAO_CHROMIUM_PATH

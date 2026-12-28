@@ -248,9 +248,18 @@ export class ChromiumManager {
     const existing = this.browserContexts.get(partition)
     if (existing) return existing
     await this.ensureConnected()
+    return this.createBrowserContext(partition, (method, params) => this.send(method, params))
+  }
+
+  private async createBrowserContext(
+    partition: string,
+    send: (method: string, params?: Record<string, unknown>) => Promise<any>,
+    ensureCurrent?: () => void,
+  ): Promise<string | undefined> {
     const again = this.browserContexts.get(partition)
     if (again) return again
-    const res = await this.send('Target.createBrowserContext', { disposeOnDetach: true })
+    const res = await send('Target.createBrowserContext', { disposeOnDetach: true })
+    ensureCurrent?.()
     const id = res?.browserContextId as string | undefined
     if (id) this.browserContexts.set(partition, id)
     return id
@@ -301,7 +310,11 @@ export class ChromiumManager {
 
       ensureCurrent()
       const browserContextId = opts.partition
-        ? await this.getOrCreateBrowserContext(opts.partition)
+        ? await this.createBrowserContext(
+            opts.partition,
+            (method, params) => sendCurrent(method, params),
+            ensureCurrent,
+          )
         : undefined
       ensureCurrent()
       const createParams: Record<string, unknown> = { url: 'about:blank' }
