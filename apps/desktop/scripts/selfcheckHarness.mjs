@@ -22,12 +22,13 @@ export function installTsHooks() {
 
       // Resolve extensionless relative specifiers to '.ts'
       if (specifier.startsWith('./') || specifier.startsWith('../')) {
+        // Relative '.js' with an optional ?query/#hash still counts as an extension.
+        const jsSpec = /^(\.\.?\/.*)\.js([?#].*)?$/.exec(specifier);
         // Skip if already has known extension
-        if (/\.[tj]sx?$|\.mjs$|\.cjs$|\.json$/.test(specifier)) {
+        if (/\.[tj]sx?$|\.mjs$|\.cjs$|\.json$/.test(specifier) || jsSpec) {
           // TypeScript ESM imports write relative '.js' paths for '.ts' files.
           // Keep real '.js' files first; only fall back to the '.ts' stem on a
           // missing '.js' import from a TypeScript parent.
-          const jsSpec = /^(\.\.?\/.*)\.js([?#].*)?$/.exec(specifier);
           let parentIsTs = false;
           if (jsSpec && context.parentURL?.startsWith('file:')) {
             try {

@@ -453,8 +453,8 @@ const stripSingleTerminalImportant = (raw) => {
   const match = value.match(/^(.*?)\s*!\s*important\s*$/i)
   if (!match) return value
   const base = match[1].trim()
-  // Leave middle or duplicate priorities intact so the token guards reject them.
-  return /!\s*important\b/i.test(base) ? value : base
+  // A priority-only or middle/duplicate priority is not a value the token guards may accept.
+  return base === '' || /!\s*important\b/i.test(base) ? value : base
 }
 const unexpectedRadius = (raw) => {
   const r = stripSingleTerminalImportant(raw)
@@ -478,6 +478,8 @@ check('9 radii stay within the 8/10/999 token set (<=10px)', () => {
   }
   // Negative controls through the same guard.
   assert.notEqual(unexpectedRadius('12px !important'), '', '12px !important must fail')
+  assert.notEqual(unexpectedRadius('!important'), '', 'bare !important must fail')
+  assert.notEqual(unexpectedRadius('12px !important trailing'), '', 'malformed !important must fail')
   assert.notEqual(unexpectedRadius('var(--ft-radius-md) !important !important'), '', 'duplicate !important must fail')
 })
 
@@ -490,6 +492,8 @@ check('9 no hard-coded colours (dark/light parity is the token layer’s job)', 
   assert.deepEqual(colours, [], `raw colours: ${colours.join(' ')}`)
   // Negative controls through the same guard.
   assert.equal(isRawColour('red !important'), true, 'red !important must fail')
+  assert.equal(isRawColour('!important'), true, 'bare !important must fail')
+  assert.equal(isRawColour('red !important trailing'), true, 'malformed !important must fail')
   assert.equal(isRawColour('var(--ft-text-title) !important !important'), true, 'duplicate !important must fail')
 })
 
