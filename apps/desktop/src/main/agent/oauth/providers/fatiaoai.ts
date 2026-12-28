@@ -80,6 +80,8 @@ export const FATIAOAI_THINKING_LEVEL_MAP = Object.freeze({
 
 export const FATIAOAI_OPENAI_COMPAT = Object.freeze({ supportsDeveloperRole: false } as const)
 
+const FLASH_NAME = 'DeepSeek V4.1 Flash 1214'
+
 export const FATIAOAI_FALLBACK_MODELS: readonly OAuthModelDef[] = [
   {
     id: 'claude-sonnet-5-5',
@@ -105,7 +107,7 @@ export const FATIAOAI_FALLBACK_MODELS: readonly OAuthModelDef[] = [
   },
   {
     id: 'deepseek-v4.1-flash',
-    name: 'DeepSeek-V4.1-Flash',
+    name: FLASH_NAME,
     api: 'openai-completions',
     reasoning: true,
     thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP },
@@ -588,7 +590,10 @@ function parseCatalogModelRows(rows: unknown[]): ParsedFatiaoAiCatalogRow[] {
     if (item.active === false) continue
     seen.add(id)
     const rawName = typeof item.name === 'string' ? item.name.trim() : ''
-    const name = rawName.length > 0 ? rawName : id
+    // Older catalogs still return the hyphenated label. Keep the wire ID intact.
+    const name = id === 'deepseek-v4.1-flash' && (!rawName || /^deepseek[ -]v4\.1[ -]flash(?:-1214)?$/i.test(rawName))
+      ? FLASH_NAME
+      : rawName || id
     const modalities = Array.isArray(item.modalities) ? item.modalities : []
     const discount = extractFatiaoAiCatalogDiscount(item.pricing)
     const reasoning =
