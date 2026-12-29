@@ -72,6 +72,18 @@ export function requestComposerFocus(): void {
   })
 }
 
+/**
+ * Focus composer from an explicit keyboard shortcut (e.g. Shift+Escape, Mod+N).
+ * Unlike sidebar pointer timers, a keyboard shortcut is a fresh user gesture and
+ * must not be dropped because an outside pointer-down happened < 600ms ago.
+ */
+export function requestComposerFocusFromShortcut(): void {
+  if (suppressed) return
+  lastPointerWasOutsideComposer = false
+  lastPointerDownAt = 0
+  requestComposerFocus()
+}
+
 export function requestComposerFill(text: string): void {
   window.dispatchEvent(new CustomEvent(FILL_COMPOSER_EVENT, { detail: { text } }))
   requestComposerFocus()

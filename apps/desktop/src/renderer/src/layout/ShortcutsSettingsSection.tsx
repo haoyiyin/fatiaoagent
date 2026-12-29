@@ -392,6 +392,7 @@ export default function ShortcutsSettingsSection(): JSX.Element {
       <Modal
         open={Boolean(pendingConflict)}
         destroyOnHidden
+        centered
         title={t(locale, 'settings.shortcuts.conflictTitle')}
         okText={t(locale, 'settings.shortcuts.conflictReplace')}
         cancelText={t(locale, 'common.cancel')}
@@ -415,6 +416,7 @@ export default function ShortcutsSettingsSection(): JSX.Element {
       <Modal
         open={resetAllOpen}
         destroyOnHidden
+        centered
         title={t(locale, 'settings.shortcuts.resetAll')}
         okText={t(locale, 'settings.shortcuts.resetAll')}
         okButtonProps={{ danger: true }}

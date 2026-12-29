@@ -11043,10 +11043,12 @@ html[data-platform="darwin"] .ft-bot-rail {
   padding-block: 2px;
   padding-inline: 8px;
   border: var(--ft-border);
+  border-color: var(--ft-primary);
   border-radius: var(--ft-radius-pill);
   background: var(--ft-accent-soft);
-  color: var(--ft-text-secondary);
+  color: var(--ft-primary);
   font-size: 12px;
+  font-weight: 500;
   white-space: nowrap;
 }
 .ft-shortcuts-send-card {
@@ -11107,17 +11109,15 @@ html[data-platform="darwin"] .ft-bot-rail {
   width: 28px;
   height: 28px;
   padding: 0;
-  border: var(--ft-border);
-  border-color: var(--ft-border-color);
+  border: none;
   border-radius: var(--ft-radius-sm);
   background: transparent;
   color: var(--ft-text-secondary);
   cursor: pointer;
-  transition: background-color var(--ft-ease), border-color var(--ft-ease), color var(--ft-ease);
+  transition: background-color var(--ft-ease), color var(--ft-ease);
 }
 .ft-shortcuts-search-btn:hover {
   background: var(--ft-bg-hover);
-  border-color: var(--ft-border-strong-color);
   color: var(--ft-text);
 }
 .ft-shortcuts-search-btn:focus-visible {
@@ -11147,6 +11147,7 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-shortcuts-category {
   margin: 0;
+  padding-inline: 2px;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -11155,26 +11156,32 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-shortcuts-group-rows {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-surface);
+  overflow: hidden;
 }
 .ft-shortcut-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding-block: 8px;
-  padding-inline: 12px;
-  border: var(--ft-border);
-  border-radius: var(--ft-radius-sm);
-  background: var(--ft-bg-surface);
-  transition: background-color var(--ft-ease), border-color var(--ft-ease);
+  padding-block: 9px;
+  padding-inline: 14px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  transition: background-color var(--ft-ease);
+}
+.ft-shortcut-row + .ft-shortcut-row {
+  border-top: var(--ft-border);
 }
 .ft-shortcut-row:hover {
   background: var(--ft-bg-hover);
-  border-color: var(--ft-border-strong-color);
 }
 .ft-shortcut-row[data-ft-shortcut-customized="1"] {
-  border-color: var(--ft-primary);
+  background: var(--ft-accent-soft);
 }
 .ft-shortcut-label {
   flex: 1;
@@ -11193,13 +11200,14 @@ html[data-platform="darwin"] .ft-bot-rail {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-width: 96px;
+  min-width: 88px;
   min-height: 28px;
-  padding-block: 4px;
-  padding-inline: 10px;
+  padding-block: 2px;
+  padding-inline: 8px;
   border: var(--ft-border);
+  border-color: transparent;
   border-radius: var(--ft-radius-sm);
-  background: var(--ft-bg-code);
+  background: transparent;
   color: var(--ft-text);
   font: inherit;
   font-size: 12px;
@@ -11222,6 +11230,7 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-shortcut-keybtn.is-customized {
   border-color: var(--ft-primary);
+  background: var(--ft-bg-surface);
 }
 .ft-shortcut-keys {
   display: inline-flex;
@@ -11234,16 +11243,18 @@ html[data-platform="darwin"] .ft-bot-rail {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  padding-block: 1px;
-  padding-inline: 5px;
+  min-width: 24px;
+  height: 24px;
+  padding-block: 0;
+  padding-inline: 7px;
   border: var(--ft-border-strong);
   border-radius: var(--ft-radius-sm);
-  background: var(--ft-bg-surface);
-  color: var(--ft-text);
+  background: var(--ft-bg-code);
+  color: var(--ft-text-title);
   font-family: var(--ft-mono);
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
 }
 .ft-shortcut-recording-label {
   font-size: 12px;
@@ -11260,16 +11271,15 @@ html[data-platform="darwin"] .ft-bot-rail {
   width: 28px;
   height: 28px;
   padding: 0;
-  border: var(--ft-border);
+  border: none;
   border-radius: var(--ft-radius-sm);
   background: transparent;
   color: var(--ft-text-secondary);
   cursor: pointer;
-  transition: background-color var(--ft-ease), border-color var(--ft-ease), color var(--ft-ease);
+  transition: background-color var(--ft-ease), color var(--ft-ease);
 }
 .ft-shortcut-icon-btn:hover {
   background: var(--ft-bg-hover);
-  border-color: var(--ft-border-strong-color);
   color: var(--ft-text);
 }
 .ft-shortcut-icon-btn:focus-visible {

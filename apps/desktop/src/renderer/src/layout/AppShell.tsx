@@ -26,7 +26,11 @@ import { DEFAULT_OVERLAY_PCT, clampOverlayPct, hostWidthForWindow } from './over
 import { shouldCollapseOutputOnEscape } from './overlayEscape'
 import { FATIAOAI_OAUTH_PROVIDER_ID } from './quotaRingModel'
 import type { LayoutState } from '../types/session'
-import { requestComposerFill, requestComposerFocus } from '../chat/composerFocus'
+import {
+  requestComposerFill,
+  requestComposerFocus,
+  requestComposerFocusFromShortcut,
+} from '../chat/composerFocus'
 import { buildSidebarRows } from '../state/sidebarRows'
 import { isBackgroundSessionId } from '../state/sessionCap'
 import { useGlobalThinkingLevel } from '../chat/ThinkingLevelPicker'
@@ -706,7 +710,7 @@ export default function AppShell(): JSX.Element {
         : (idx + delta + ordered.length) % ordered.length
     dispatch({ type: 'session/select', sessionId: ordered[nextIdx].id })
     setMainView('chat')
-    requestComposerFocus()
+    requestComposerFocusFromShortcut()
     return true
   }
 
@@ -714,19 +718,19 @@ export default function AppShell(): JSX.Element {
     'chat.newSession': () => {
       dispatch({ type: 'session/create', sessionId: newSessionId(), botId: activeBotId })
       setMainView('chat')
-      requestComposerFocus()
+      requestComposerFocusFromShortcut()
     },
     'chat.mainChat': () => {
       dispatch({ type: 'session/select', sessionId: mainChatId(activeBotId) })
       setMainView('chat')
-      requestComposerFocus()
+      requestComposerFocusFromShortcut()
     },
     'chat.prevSession': () => stepSession(-1),
     'chat.nextSession': () => stepSession(1),
     'chat.focusComposer': () => {
       if (mainView !== 'chat') setMainView('chat')
-      requestComposerFocus()
-      window.setTimeout(() => requestComposerFocus(), 40)
+      requestComposerFocusFromShortcut()
+      window.setTimeout(() => requestComposerFocusFromShortcut(), 40)
     },
     'chat.stopGeneration': () => {
       if (!running) return false

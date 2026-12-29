@@ -197,7 +197,7 @@ export default function SearchPanel({
   const onInputKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       if (e.nativeEvent.isComposing || e.keyCode === 229) return
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault()
         onClose()
         return
@@ -215,7 +215,7 @@ export default function SearchPanel({
 
   const onRowKeyDown = useCallback(
     (e: React.KeyboardEvent, index: number) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault()
         onClose()
         return

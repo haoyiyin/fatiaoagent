@@ -62,6 +62,9 @@ function componentHygieneFailures(source) {
   if ((source.match(/\bdestroyOnHidden\b/g) ?? []).length < 2) {
     failures.push('both controlled modals must set destroyOnHidden')
   }
+  if ((source.match(/\bcentered\b/g) ?? []).length < 2) {
+    failures.push('both controlled modals must set centered')
+  }
   if (/\p{Extended_Pictographic}/u.test(source)) {
     failures.push('ShortcutsSettingsSection contains an emoji pictograph')
   }
@@ -99,8 +102,8 @@ function panelIntegrationFailures(source) {
   if (!/import ShortcutsSettingsSection from '\.\/ShortcutsSettingsSection'/.test(source)) {
     failures.push('SettingsPanel does not import ShortcutsSettingsSection')
   }
-  if (!/import \{[^}]*KeyOutlined[^}]*\} from '@ant-design\/icons'/.test(source)) {
-    failures.push('SettingsPanel does not import KeyOutlined from @ant-design/icons')
+  if (!/import \{[^}]*MacCommandOutlined[^}]*\} from '@ant-design\/icons'/.test(source)) {
+    failures.push('SettingsPanel does not import MacCommandOutlined from @ant-design/icons')
   }
   if (/\bCloseOutlined\b/.test(source)) failures.push('SettingsPanel must not import CloseOutlined')
   if (/data-ft-settings-close/.test(source)) failures.push('SettingsPanel must not carry a close control')
@@ -119,7 +122,7 @@ function panelIntegrationFailures(source) {
     if (at < 0 || at <= previous) failures.push(`tab order must place ${value} after the previous tab`)
     previous = at
   }
-  if (!/KeyOutlined/.test(seg)) failures.push('shortcuts tab option does not use KeyOutlined')
+  if (!/MacCommandOutlined/.test(seg)) failures.push('shortcuts tab option does not use MacCommandOutlined')
   if ((source.match(/document\.addEventListener\('keydown'/g) ?? []).length !== 1) {
     failures.push('SettingsPanel must keep exactly one document keydown listener')
   }
@@ -177,13 +180,13 @@ function shortcutCssFailures(css) {
   }
   for (const match of section.matchAll(/\bborder(?:-(?:top|bottom|left|right|inline-start|inline-end))?\s*:\s*([^;]+);/g)) {
     const value = match[1].trim()
-    if (!/^var\(--ft-border(?:-strong)?\)$/.test(value)) {
+    if (!/^(?:var\(--ft-border(?:-strong)?\)|none)$/.test(value)) {
       failures.push(`invalid border shorthand: ${match[0].trim()}`)
     }
   }
   for (const match of section.matchAll(/\bborder-color\s*:\s*([^;]+);/g)) {
     const value = match[1].trim()
-    if (!/^var\(--ft-(?:border-color|border-strong-color|primary|focus|danger)\)$/.test(value)) {
+    if (!/^(?:var\(--ft-(?:border-color|border-strong-color|primary|focus|danger)\)|transparent)$/.test(value)) {
       failures.push(`invalid border-color token: ${value}`)
     }
   }

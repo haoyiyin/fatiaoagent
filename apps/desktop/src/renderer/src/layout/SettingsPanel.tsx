@@ -8,7 +8,7 @@ import {
   GlobalOutlined,
   SafetyCertificateOutlined,
   SoundOutlined,
-  KeyOutlined,
+  MacCommandOutlined,
 } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t, listLocales, subscribeLocales, localeDisplayName } from '../i18n/i18n'
@@ -137,7 +137,7 @@ export default function SettingsPanel({
             options={[
               { label: t(locale, 'settings.tabGeneral'), value: 'general', icon: <SettingOutlined /> },
               { label: t(locale, 'settings.tabModel'), value: 'model', icon: <CloudOutlined /> },
-              { label: t(locale, 'settings.tabShortcuts'), value: 'shortcuts', icon: <KeyOutlined /> },
+              { label: t(locale, 'settings.tabShortcuts'), value: 'shortcuts', icon: <MacCommandOutlined /> },
               { label: t(locale, 'settings.tabAbout'), value: 'about', icon: <InfoCircleOutlined /> },
               ...tabEntries.map((entry) => ({
                 label: <HostSlotOutlet name="settings.tab" opts={{ filterId: entry.id }} />,

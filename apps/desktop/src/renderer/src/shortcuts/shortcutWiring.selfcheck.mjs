@@ -17,6 +17,13 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { hasOpenBlockingModal } from './useGlobalShortcuts.ts'
 import { SHORTCUT_DEFINITIONS } from './shortcutModel.ts'
+import {
+  __resetComposerGestureForTest,
+  FOCUS_COMPOSER_EVENT,
+  noteComposerPointerDown,
+  requestComposerFocus,
+  requestComposerFocusFromShortcut,
+} from '../chat/composerFocus.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const rendererRoot = resolve(here, '..')
@@ -279,6 +286,76 @@ check('zero emoji pictographs in the 7 touched shortcut wiring files', () => {
   ]
   for (const [label, src] of files) {
     assert.equal(emoji.test(src), false, `emoji pictograph found in ${label}`)
+  }
+})
+
+// ── 6. E2E bugfix regressions: Shift+Escape, hero focus, shortcut gesture ─────
+check('SearchPanel only swallows plain Escape so Shift+Escape reaches global shortcuts', () => {
+  const guard = /e\.key === 'Escape' && !e\.shiftKey && !e\.ctrlKey && !e\.metaKey && !e\.altKey/g
+  assert.ok((searchPanel.match(guard) ?? []).length >= 2, 'both Escape handlers must ignore modifier chords')
+  const broken = searchPanel.replace(guard, "e.key === 'Escape'")
+  assert.ok((broken.match(guard) ?? []).length < 2, 'negative control: removing the modifier guard must be detected')
+})
+
+check('NewTaskPage subscribes to FOCUS_COMPOSER_EVENT', () => {
+  assert.match(newTaskPage, /from '\.\/composerFocus'/)
+  assert.match(newTaskPage, /window\.addEventListener\(FOCUS_COMPOSER_EVENT,/)
+  assert.match(newTaskPage, /window\.removeEventListener\(FOCUS_COMPOSER_EVENT,/)
+  const broken = newTaskPage.replace(/window\.addEventListener\(FOCUS_COMPOSER_EVENT,[^\n]*\n/, '')
+  assert.equal(/window\.addEventListener\(FOCUS_COMPOSER_EVENT,/.test(broken), false)
+})
+
+check('AppShell routes shortcut composer focus through requestComposerFocusFromShortcut', () => {
+  assert.match(appShell, /requestComposerFocusFromShortcut/)
+  const handlersStart = appShell.indexOf('const shortcutHandlers')
+  const handlersEnd = appShell.indexOf('useGlobalShortcuts({', handlersStart)
+  assert.ok(handlersStart >= 0 && handlersEnd > handlersStart, 'shortcutHandlers block missing')
+  const block = appShell.slice(handlersStart, handlersEnd)
+  assert.ok(block.includes('requestComposerFocusFromShortcut()'), 'shortcut handlers must use shortcut focus')
+  assert.equal(/\brequestComposerFocus\(\)/.test(block), false, 'shortcut handlers must not use deferred focus')
+  const stepStart = appShell.indexOf('const stepSession')
+  const stepEnd = appShell.indexOf('const shortcutHandlers', stepStart)
+  assert.ok(stepStart >= 0 && stepEnd > stepStart, 'stepSession block missing')
+  const stepBlock = appShell.slice(stepStart, stepEnd)
+  assert.ok(stepBlock.includes('requestComposerFocusFromShortcut()'), 'stepSession must use shortcut focus')
+  assert.equal(/\brequestComposerFocus\(\)/.test(stepBlock), false, 'stepSession must not use deferred focus')
+})
+
+check('requestComposerFocusFromShortcut dispatches FOCUS_COMPOSER_EVENT after a recent outside pointerdown', () => {
+  const dispatched = []
+  const prevWindow = globalThis.window
+  const prevDocument = globalThis.document
+  globalThis.window = {
+    dispatchEvent: (event) => {
+      dispatched.push(event)
+      return true
+    },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  }
+  globalThis.document = {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }
+  try {
+    __resetComposerGestureForTest()
+    const outside = { nodeType: 1, parentNode: null, isConnected: true, closest: () => null }
+    noteComposerPointerDown(outside, Date.now() - 100)
+    requestComposerFocus()
+    assert.equal(
+      dispatched.filter((event) => event.type === FOCUS_COMPOSER_EVENT).length,
+      0,
+      'plain requestComposerFocus must defer during the 30..600ms window',
+    )
+    requestComposerFocusFromShortcut()
+    assert.ok(
+      dispatched.filter((event) => event.type === FOCUS_COMPOSER_EVENT).length >= 1,
+      'shortcut request must dispatch FOCUS_COMPOSER_EVENT immediately',
+    )
+  } finally {
+    __resetComposerGestureForTest()
+    globalThis.window = prevWindow
+    globalThis.document = prevDocument
   }
 })
 

@@ -10,6 +10,7 @@ import { ComposerSeatMenu } from './ComposerSeatMenu'
 import type { ModelOverride, Attachment, SessionPermissionMode } from '../types/session'
 import {
   FILL_COMPOSER_EVENT,
+  FOCUS_COMPOSER_EVENT,
   clearComposerFocusRequest,
   requestComposerFocus,
   scheduleComposerFocus,
@@ -411,6 +412,14 @@ export default function NewTaskPage({ onSubmit, peerBots, botDefaultModel = null
       stop?.()
     }
   }, [focusChipInput])
+
+  useEffect(() => {
+    const onFocusComposer = (): void => {
+      chipInputRef.current?.focus()
+    }
+    window.addEventListener(FOCUS_COMPOSER_EVENT, onFocusComposer)
+    return () => window.removeEventListener(FOCUS_COMPOSER_EVENT, onFocusComposer)
+  }, [])
 
   // Warmup the agent sandbox as soon as a session exists so the pool is ready
   // before the first Send. Silent, throttled, fire-and-forget — never blocks mount.
