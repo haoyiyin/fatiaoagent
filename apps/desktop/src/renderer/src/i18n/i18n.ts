@@ -1062,6 +1062,25 @@ export type MessageKey =
   | 'chat.fatiao.topupAction'
   | 'chat.fatiao.balanceBannerTitle'
   | 'chat.fatiao.balanceBannerDismiss'
+  | 'chat.ads.sponsored'
+  | 'chat.ads.adBadge'
+  | 'chat.ads.learnMore'
+  | 'chat.ads.dismiss'
+  | 'chat.freeQuota.bannerTitle'
+  | 'chat.freeQuota.bannerHint'
+  | 'chat.freeQuota.voucherProgress'
+  | 'chat.freeQuota.resetNow'
+  | 'chat.freeQuota.resetting'
+  | 'chat.freeQuota.resetSuccess'
+  | 'chat.freeQuota.resetFailed'
+  | 'chat.freeQuota.resetDailyLimit'
+  | 'chat.freeQuota.noVoucher'
+  | 'chat.freeQuota.retryNow'
+  | 'chat.freeQuota.switchPaid'
+  | 'chat.freeQuota.switchedPaid'
+  | 'chat.freeQuota.copyInvite'
+  | 'chat.freeQuota.inviteCopied'
+  | 'chat.freeQuota.dismiss'
   | 'chat.notice.modelSwitched'
   | 'chat.notice.outputTruncated'
   | 'chat.err.E_NO_CREDENTIALS'
@@ -2596,6 +2615,25 @@ const zh: Record<MessageKey, string> = {
   'chat.fatiao.topupAction': '前往 Steam 钱包充值',
   'chat.fatiao.balanceBannerTitle': 'Fatiao AI 余额不足',
   'chat.fatiao.balanceBannerDismiss': '关闭',
+  'chat.ads.sponsored': '赞助',
+  'chat.ads.adBadge': '广告',
+  'chat.ads.learnMore': '了解详情',
+  'chat.ads.dismiss': '关闭赞助卡片',
+  'chat.freeQuota.bannerTitle': '今日免费模型额度已用完',
+  'chat.freeQuota.bannerHint': '切换付费模型立即继续，或邀请好友完成首次调用获取重置券。',
+  'chat.freeQuota.voucherProgress': '可用重置券：{available} 张（今日已用 {used}/{limit}）· 已成功邀请 {qualified} 人',
+  'chat.freeQuota.resetNow': '立即重置额度（{count}）',
+  'chat.freeQuota.resetting': '正在重置…',
+  'chat.freeQuota.resetSuccess': '今日免费额度已重置，可立即重试上一条消息。',
+  'chat.freeQuota.resetFailed': '重置失败，请稍后重试。',
+  'chat.freeQuota.resetDailyLimit': '今日重置次数已达上限（每日最多 3 次）。',
+  'chat.freeQuota.noVoucher': '暂无可用重置券，邀请好友完成首次调用即可获赠 1 张。',
+  'chat.freeQuota.retryNow': '立即重试',
+  'chat.freeQuota.switchPaid': '切付费模型',
+  'chat.freeQuota.switchedPaid': '已切换至 {model}，可继续发送。',
+  'chat.freeQuota.copyInvite': '邀请好友得重置券',
+  'chat.freeQuota.inviteCopied': '已复制邀请链接',
+  'chat.freeQuota.dismiss': '关闭',
   // One neutral line after a silent model fallback (the user's model could not
   // hold even the smallest request). No model name, no window, no jargon —
   // `MODEL_SWITCHED_NOTICE_KEY` in main emits the KEY, the renderer resolves it.
@@ -4137,6 +4175,25 @@ const en: Record<MessageKey, string> = {
   'chat.fatiao.topupAction': 'Top up via Steam Wallet',
   'chat.fatiao.balanceBannerTitle': 'Fatiao AI balance exhausted',
   'chat.fatiao.balanceBannerDismiss': 'Dismiss',
+  'chat.ads.sponsored': 'Sponsored',
+  'chat.ads.adBadge': 'Ad',
+  'chat.ads.learnMore': 'Learn more',
+  'chat.ads.dismiss': 'Dismiss sponsor card',
+  'chat.freeQuota.bannerTitle': 'Daily free model quota reached',
+  'chat.freeQuota.bannerHint': 'Switch to a paid model to continue now, or invite a friend to earn a reset voucher.',
+  'chat.freeQuota.voucherProgress': 'Reset vouchers: {available} (used {used}/{limit} today) · {qualified} qualified friends',
+  'chat.freeQuota.resetNow': 'Reset quota now ({count})',
+  'chat.freeQuota.resetting': 'Resetting…',
+  'chat.freeQuota.resetSuccess': "Today's free quota has been reset. You can retry your last message now.",
+  'chat.freeQuota.resetFailed': 'Reset failed. Please try again later.',
+  'chat.freeQuota.resetDailyLimit': 'Daily reset limit reached (max 3 per day).',
+  'chat.freeQuota.noVoucher': 'No reset vouchers available. Invite a friend to complete their first call to earn one.',
+  'chat.freeQuota.retryNow': 'Retry now',
+  'chat.freeQuota.switchPaid': 'Switch to paid model',
+  'chat.freeQuota.switchedPaid': 'Switched to {model}. You can continue now.',
+  'chat.freeQuota.copyInvite': 'Invite friends for reset',
+  'chat.freeQuota.inviteCopied': 'Invite link copied',
+  'chat.freeQuota.dismiss': 'Dismiss',
   // One neutral line after a silent model fallback. No model name, no window,
   // no jargon (see MODEL_SWITCHED_NOTICE_KEY in main).
   'chat.notice.modelSwitched': 'This turn had a lot of content, so it was completed with a different model.',

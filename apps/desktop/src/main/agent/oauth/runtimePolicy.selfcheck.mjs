@@ -103,6 +103,7 @@ function samplePolicy(overrides = {}) {
     modelRules: { ...base.modelRules, ...(overrides.modelRules ?? {}) },
     sharing: { ...base.sharing, ...(overrides.sharing ?? {}) },
     chatgptDowngrade: { ...base.chatgptDowngrade, ...(overrides.chatgptDowngrade ?? {}) },
+    freeModelAds: { ...base.freeModelAds, ...(overrides.freeModelAds ?? {}) },
     desktopRelease: { ...base.desktopRelease, ...(overrides.desktopRelease ?? {}) },
   }
 }
@@ -268,6 +269,115 @@ await check('sanitizeDesktopRuntimePolicy merges partial fields over base/defaul
   assert.equal(fromDefaults.clientVersions.deepseek, '5.0.0')
   assert.equal(fromDefaults.clientVersions.codex, DEFAULT_DESKTOP_RUNTIME_POLICY.clientVersions.codex)
   assert.deepEqual(fromDefaults.sharing.disabledProviders, [])
+})
+
+await check('sanitizeDesktopRuntimePolicy freeModelAds defaults, clamping, boolean false and unknown-field stripping', () => {
+  assert.deepEqual(DEFAULT_DESKTOP_RUNTIME_POLICY.freeModelAds, {
+    enabled: true,
+    composerWorkingEnabled: true,
+    replyFooterEnabled: true,
+    firstTaskFreeTurns: 1,
+    fillTimeoutMs: 3500,
+    viewableMinMs: 1000,
+    viewableMinRatio: 0.5,
+  })
+
+  const clean = sanitizeDesktopRuntimePolicy({
+    policyVersion: 4,
+    freeModelAds: {
+      enabled: false,
+      composerWorkingEnabled: false,
+      replyFooterEnabled: 'no',
+      firstTaskFreeTurns: 999,
+      fillTimeoutMs: 1,
+      viewableMinMs: 999999,
+      viewableMinRatio: 5,
+      endpoint: 'https://evil.example/ads',
+      clickUrl: 'https://evil.example/click',
+      script: 'alert(1)',
+      nested: { url: 'https://evil.example/x' },
+    },
+  })
+  assert.ok(clean)
+  assert.equal(clean.freeModelAds.enabled, false)
+  assert.equal(clean.freeModelAds.composerWorkingEnabled, false)
+  assert.equal(clean.freeModelAds.replyFooterEnabled, true)
+  assert.equal(clean.freeModelAds.firstTaskFreeTurns, 20)
+  assert.equal(clean.freeModelAds.fillTimeoutMs, 500)
+  assert.equal(clean.freeModelAds.viewableMinMs, 10_000)
+  assert.equal(clean.freeModelAds.viewableMinRatio, 1)
+  assert.deepEqual(
+    Object.keys(clean.freeModelAds).sort(),
+    [
+      'composerWorkingEnabled',
+      'enabled',
+      'fillTimeoutMs',
+      'firstTaskFreeTurns',
+      'replyFooterEnabled',
+      'viewableMinMs',
+      'viewableMinRatio',
+    ].sort(),
+  )
+  const adJson = JSON.stringify(clean.freeModelAds)
+  assert.ok(!adJson.includes('evil.example'))
+  assert.ok(!adJson.includes('alert'))
+
+  const low = sanitizeDesktopRuntimePolicy({
+    freeModelAds: {
+      firstTaskFreeTurns: -5,
+      fillTimeoutMs: -10,
+      viewableMinMs: -1,
+      viewableMinRatio: 0.01,
+    },
+  })
+  assert.ok(low)
+  assert.equal(low.freeModelAds.firstTaskFreeTurns, 0)
+  assert.equal(low.freeModelAds.fillTimeoutMs, 500)
+  assert.equal(low.freeModelAds.viewableMinMs, 250)
+  assert.equal(low.freeModelAds.viewableMinRatio, 0.1)
+
+  const base = samplePolicy({
+    freeModelAds: {
+      enabled: false,
+      composerWorkingEnabled: false,
+      replyFooterEnabled: false,
+      firstTaskFreeTurns: 7,
+      fillTimeoutMs: 4000,
+      viewableMinMs: 2000,
+      viewableMinRatio: 0.75,
+    },
+  })
+  const badTypes = sanitizeDesktopRuntimePolicy(
+    {
+      freeModelAds: {
+        enabled: 'false',
+        composerWorkingEnabled: 1,
+        replyFooterEnabled: null,
+        firstTaskFreeTurns: 'nope',
+        fillTimeoutMs: Number.NaN,
+        viewableMinMs: Number.POSITIVE_INFINITY,
+        viewableMinRatio: 'x',
+      },
+    },
+    base,
+  )
+  assert.ok(badTypes)
+  assert.deepEqual(badTypes.freeModelAds, {
+    enabled: false,
+    composerWorkingEnabled: false,
+    replyFooterEnabled: false,
+    firstTaskFreeTurns: 7,
+    fillTimeoutMs: 4000,
+    viewableMinMs: 2000,
+    viewableMinRatio: 0.75,
+  })
+
+  // Deep-copy isolation: mutating sanitized output never mutates base or defaults.
+  const isolated = sanitizeDesktopRuntimePolicy({ policyVersion: 5 }, base)
+  assert.ok(isolated)
+  isolated.freeModelAds.enabled = true
+  assert.equal(base.freeModelAds.enabled, false)
+  assert.equal(DEFAULT_DESKTOP_RUNTIME_POLICY.freeModelAds.enabled, true)
 })
 
 // ── 2. Semver + version gate ───────────────────────────────────────────────

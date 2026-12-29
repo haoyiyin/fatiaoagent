@@ -292,6 +292,14 @@ const api = {
     ipcRenderer.invoke('modelAuth:sharingCopyGiftCardImage', params),
   modelAuthFatiaoAiRedeemGiftCard: (params: { code: string }): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:fatiaoaiRedeemGiftCard', params),
+  modelAuthFatiaoAiAdsFill: (params: Record<string, unknown>): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:fatiaoaiAdsFill', params),
+  modelAuthFatiaoAiAdsEvent: (params: Record<string, unknown>): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:fatiaoaiAdsEvent', params),
+  modelAuthFatiaoAiFreeQuotaStatus: (params?: { modelId?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:fatiaoaiFreeQuotaStatus', params ?? {}),
+  modelAuthFatiaoAiFreeQuotaReset: (): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:fatiaoaiFreeQuotaReset'),
   modelAuthListModels: (
     providerId?: string,
     keep?: { providerId: string; modelId: string },
