@@ -1476,6 +1476,16 @@ export function useAgentBridge(opts?: { onUploadWarnings?: (warnings: string[]) 
    * must not overtake the first send's slow ensureDir/warmup preflight and
    * become the run goal (main's submit gate only preserves main arrival order). */
   const runFireChainRef = useRef(new Map<string, Promise<void>>())
+  /** One-shot waiters resolved when main starts emitting live events for a
+   * newly fired idle run (or on Stop), so a rapid mid-run steer over HTTP/WebUI
+   * cannot overtake the initial idle `agent:run` across parallel sockets. */
+  const runFireAckRef = useRef(new Map<string, () => void>())
+  const notifyRunFireAck = (sid: string): void => {
+    const fn = runFireAckRef.current.get(sid)
+    if (!fn) return
+    runFireAckRef.current.delete(sid)
+    fn()
+  }
   // Pi-native queue mirror: full snapshot per session, driven by agent:log
   // 'queue_update' events (steering + followUp). The renderer never holds the
   // queue body — main is the source of truth and drains it.
@@ -1851,6 +1861,10 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         return
       }
       const runKey = `${event.sessionId}:${event.runId}`
+      // Any live event from main for a non-sealed run proves the fired idle
+      // `agent:run` reached main's run loop; release a pending fire waiter so
+      // a rapid steer cannot overtake it across parallel HTTP/WebUI sockets.
+      if (!sealedRunRef.current.has(runKey)) notifyRunFireAck(event.sessionId)
       const live = liveRunRef.current.get(event.sessionId)
       if (event.kind === 'todo' && Array.isArray(event.tasks)) {
         // Drop superseded-run snapshots (same guard as subagent events).
@@ -3388,6 +3402,14 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         rollbackDirectSteer()
         return true
       }
+      let idleFireAckPromise: Promise<void> | null = null
+      if (!wasBusy) {
+        idleFireAckPromise = new Promise<void>((resolve) => {
+          const prev = runFireAckRef.current.get(sid)
+          if (prev) prev()
+          runFireAckRef.current.set(sid, resolve)
+        })
+      }
       const runPromise = window.api.agentRun({
         sessionId: sid,
         goal,
@@ -3416,6 +3438,21 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           }),
         ])
         if (fireWaitTimer !== undefined) window.clearTimeout(fireWaitTimer)
+      } else if (idleFireAckPromise) {
+        // An idle fire has no immediate ack: wait (bounded) until main starts
+        // emitting live events for this run, or until agentRun settles, before
+        // releasing the next send. Over WebUI HTTP a rapid mid-run steer skips
+        // preflight and could otherwise reach main first on a parallel socket.
+        let fireAckTimer: number | undefined
+        await Promise.race([
+          idleFireAckPromise,
+          runPromise.then(() => undefined, () => undefined),
+          new Promise<void>((r) => {
+            fireAckTimer = window.setTimeout(r, 1000)
+          }),
+        ])
+        if (fireAckTimer !== undefined) window.clearTimeout(fireAckTimer)
+        notifyRunFireAck(sid)
       }
       // Next send may fire now — send order preserved by the chain.
       releaseFire()
@@ -4032,6 +4069,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     runGenRef.current.set(sid, stopGen)
     // Cancel current only; queue cleared above.
     kickoffRef.current.delete(sid)
+    notifyRunFireAck(sid)
     void window.api.agentCancel({ sessionId: sid }).finally(() => {
       if (runGenRef.current.get(sid) !== stopGen) return
       void syncSessionBusy(sid, dispatch, localBusy(sid))

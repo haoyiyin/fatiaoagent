@@ -183,6 +183,60 @@ function strictOrderOk(src) {
   ok('busy steer waits (bounded 1500ms) for its ack before releaseFire; releaseFire stays before the res await')
 }
 
+// Wave 2f: an idle fire followed immediately by a mid-run steer must not
+// reorder over HTTP/WebUI. runOne registers a one-shot ack waiter BEFORE firing
+// agentRun, waits (bounded 1000ms) for main's first live event or the runPromise
+// settling, then releases the next send — and Stop wakes any pending waiter.
+{
+  const helper = between(bridge, 'const runFireAckRef = useRef(new Map<string, () => void>())', '// Pi-native queue mirror:')
+  assert.ok(helper.includes('const notifyRunFireAck = (sid: string): void => {'), 'notifyRunFireAck helper is defined beside runFireAckRef')
+  assert.ok(helper.includes('const fn = runFireAckRef.current.get(sid)'), 'ack helper looks up the one-shot waiter')
+  assert.ok(helper.includes('runFireAckRef.current.delete(sid)'), 'ack helper removes the waiter before firing it')
+  assert.ok(helper.includes('fn()'), 'ack helper resolves the waiter')
+
+  const logBlock = between(bridge, 'unsubRef.current = window.api.onAgentLog((payload) => {', '  }, [dispatch])\n\n  // Generic plugin annotations')
+  const logRunKeyAt = logBlock.indexOf('const runKey = `${event.sessionId}:${event.runId}`')
+  const logNotifyAt = logBlock.indexOf('notifyRunFireAck(event.sessionId)')
+  const logSealedAt = logBlock.indexOf('sealedRunRef.current.has(runKey)', logRunKeyAt)
+  const logUserMsgAt = logBlock.indexOf("event.kind === 'user_message'")
+  assert.ok(logRunKeyAt >= 0 && logSealedAt > logRunKeyAt, 'onAgentLog checks sealedRunRef after computing runKey')
+  assert.ok(
+    logNotifyAt > logSealedAt - 1 && logBlock.slice(logSealedAt, logNotifyAt).includes('sealedRunRef.current.has(runKey)'),
+    'onAgentLog notifies the fire ack only for a non-sealed run',
+  )
+  assert.ok(logNotifyAt < logUserMsgAt, 'live-event ack fires before user_message handling (covers it, prompt and terminals)')
+
+  const stopBlock = between(bridge, 'const onStop = useCallback(() => {', 'const onAskUserAnswer = useCallback(')
+  assert.ok(stopBlock.includes('notifyRunFireAck(sid)'), 'onStop wakes a pending idle fire waiter immediately')
+
+  const idleSetup = between(bridge, 'let idleFireAckPromise: Promise<void> | null = null', 'const runPromise = window.api.agentRun')
+  assert.ok(idleSetup.includes('if (!wasBusy) {'), 'idle fire ack waiter is gated on !wasBusy')
+  assert.ok(idleSetup.includes('runFireAckRef.current.get(sid)'), 'setup resolves any stale waiter for the session')
+  assert.ok(idleSetup.includes('runFireAckRef.current.set(sid, resolve)'), 'setup registers the one-shot resolve callback')
+
+  const runCall = between(bridge, 'const runPromise = window.api.agentRun', 'const res = await runPromise')
+  const idleBranch = between(runCall, '} else if (idleFireAckPromise) {', 'releaseFire()')
+  const idleBranchAt = runCall.indexOf('} else if (idleFireAckPromise) {')
+  const releaseAt = runCall.indexOf('releaseFire()')
+  const resAt = bridge.indexOf('const res = await runPromise', bridge.indexOf('const runPromise = window.api.agentRun'))
+  assert.ok(idleBranchAt >= 0, 'idle fire ack wait sits in the else-if branch after the busy wait')
+  assert.ok(idleBranch.includes('await Promise.race(['), 'idle ack wait races a bounded timer')
+  assert.ok(idleBranch.includes('idleFireAckPromise,'), 'idle ack wait races the one-shot ack promise')
+  assert.ok(idleBranch.includes('runPromise.then(() => undefined, () => undefined)'), 'idle ack wait also settles when agentRun resolves/rejects')
+  assert.match(idleBranch, /fireAckTimer = window\.setTimeout\(r, 1000\)/, 'idle ack wait is bounded at 1000ms')
+  assert.ok(idleBranch.includes('if (fireAckTimer !== undefined) window.clearTimeout(fireAckTimer)'), 'idle ack wait clears its timer after settling')
+  assert.ok(idleBranch.includes('notifyRunFireAck(sid)'), 'idle ack wait clears any still-registered waiter after settling')
+  assert.ok(releaseAt > idleBranchAt, 'idle ack wait completes before releaseFire()')
+  assert.ok(resAt > bridge.indexOf('releaseFire()', bridge.indexOf('} else if (idleFireAckPromise) {')), 'releaseFire() stays strictly before `const res = await runPromise`')
+
+  // Negative control: releasing right after the idle fire (no ack wait) lets a
+  // rapid HTTP/WebUI busy steer overtake the initial idle agent:run.
+  const oldIdleShape = `${runCall.slice(0, idleBranchAt)}releaseFire()\n      const res = await runPromise`
+  assert.equal(oldIdleShape.includes('} else if (idleFireAckPromise) {'), false, 'negative control: old idle shape has no idle ack wait')
+  assert.equal(oldIdleShape.includes('fireAckTimer'), false, 'negative control: old idle shape releases the next send immediately')
+  ok('idle fire waits (bounded 1000ms) for a live-event ack before releaseFire; Stop wakes the waiter')
+}
+
 {
   const warm = between(bridge, 'A direct steer lands while the session is already running', 'const runPromise = window.api.agentRun')
   assert.ok(warm.includes('if (!wasBusy) try {'), 'agentWarmup is skipped while the session is already running')
