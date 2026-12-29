@@ -55,7 +55,7 @@ import { setAgentGoalRunner, announceUserTurn } from './agent/runAgentGoal'
 import { clearHiddenRun, registerHiddenRun, withHiddenTurn } from './agent/hiddenTurnStamp'
 import { createBackgroundNotifier, isBackgroundRun, type BackgroundNotifier } from './notify/backgroundNotice'
 import type { EventAttachmentView } from './agent/types'
-import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued, editResidentQueued, initialTurnId } from './agent/residentSessions'
+import { setResidentEventSink, getResident, followUpResident, steerResident, promoteResident, clearResidentQueue, removeResidentQueued, editResidentQueued, initialTurnId } from './agent/residentSessions'
 import {
   createChannelRunObserver,
   beginActiveChannelContext,
@@ -1304,7 +1304,7 @@ export function registerAgentIpc(
     const inprocLive =
       runRegistry.modeOf(sessionId) === 'agent' &&
       !(getMainSettings().agentSandbox && sandboxSupported())
-    if (!hasMentions && (getResident(sessionId) || inprocLive)) {
+    if (!hasMentions && hiddenUserTurn !== true && (getResident(sessionId) || inprocLive)) {
       const residentStart = Date.now()
       const residentDeadlineMs = residentStart + KICKOFF_DEADLINE_MS
       let residentAttempt = 0
@@ -1315,7 +1315,7 @@ export function registerAgentIpc(
       for (;;) {
         const resident = getResident(sessionId)
         if (resident?.session.isStreaming) {
-          r = await followUpResident(sessionId, text)
+          r = await steerResident(sessionId, text)
           if (r.ok || r.fatiaoCode !== 'E_SESSION_IDLE') break
         } else if (!resident && !inprocLive) {
           break
@@ -1338,7 +1338,7 @@ export function registerAgentIpc(
         appendDiag(resolveLlmDataRoot(), {
           phase: 'submit.route',
           sessionId,
-          route: 'resident.native',
+          route: 'resident.steer',
           attempts: residentAttempt,
           textLen: text.length,
           ts: Date.now(),
@@ -1370,9 +1370,9 @@ export function registerAgentIpc(
     // Phase 3 / Slice 3.1: sandboxed-worker resident session follow-up.
     // Sandbox sessions have no main-side resident, so route a streaming sandbox
     // session's follow-up to its resident worker (which now owns a native queue).
-    if (!hasMentions && getMainSettings().agentSandbox && sandboxSupported()) {
-      const { sandboxFollowUp } = await import('./agent/sandbox/workerHost')
-      let sb = await sandboxFollowUp(sessionId, text)
+    if (!hasMentions && hiddenUserTurn !== true && getMainSettings().agentSandbox && sandboxSupported()) {
+      const { sandboxSteer } = await import('./agent/sandbox/workerHost')
+      let sb = await sandboxSteer(sessionId, text)
       // Kickoff window: the submit gate releases at beginRun, but the worker's
       // session.prompt starts seconds later on slow boxes, so a follow-up frame
       // can beat the start frame and be rejected with 'no-session' (no
@@ -1399,7 +1399,7 @@ export function registerAgentIpc(
       ) {
         await new Promise((r) => setTimeout(r, kickoffBackoffMs(kickoffAttempt)))
         kickoffAttempt++
-        sb = await sandboxFollowUp(sessionId, text)
+        sb = await sandboxSteer(sessionId, text)
       }
       const kickoffWaitedMs = Date.now() - kickoffStart
       if (sb.ok) {

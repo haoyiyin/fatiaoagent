@@ -1869,6 +1869,27 @@ export async function sandboxFollowUp(
   return sendSandboxOp(entry, 'followUp', { text, ...(attachments ? { attachments } : {}) })
 }
 
+/** Steer directly into the live sandboxed worker session (mid-run injection). */
+export async function sandboxSteer(
+  sessionId: string,
+  text: string,
+  attachments?: { name: string; relPath: string; size?: number }[],
+): Promise<{ ok: boolean; reason?: string }> {
+  const entry = workerPool.get(sessionId)
+  if (!entry || entry.child.exited()) return { ok: false, reason: 'no-worker' }
+  const res = await sendSandboxOp(entry, 'steer', { text, ...(attachments ? { attachments } : {}) })
+  if (!res.ok) {
+    const reason =
+      res.reason === 'no-active-run'
+        ? 'no-session'
+        : res.reason === 'not-streaming'
+          ? 'idle'
+          : res.reason
+    return { ok: false, reason }
+  }
+  return { ok: true }
+}
+
 /** Promote a queued item in the live sandboxed worker session. */
 export async function sandboxPromote(
   sessionId: string,

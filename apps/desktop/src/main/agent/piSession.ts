@@ -100,7 +100,7 @@ import { setBridgeDataRoot } from './bridgePolicy'
 import { clearRun } from './toolCircuitBreaker'
 import { runRegistry } from './runRegistry'
 import { buildAttachmentContext } from './attachmentContext'
-import { abortKeepingQueue, type QueueSnapshot } from './queueOps'
+import { abortKeepingQueue, clearSteeringKeepingFollowUp, type QueueSnapshot } from './queueOps'
 import {
   MODEL_IDLE_TIMEOUT_DIAG_PHASE,
   installModelStreamIdleTimeout,
@@ -836,6 +836,7 @@ export async function runPiGoal(
     modelRequestSettings({
       compaction: { enabled: true },
       retry: { enabled: true, maxRetries: 2 },
+      steeringMode: 'all',
       ...(shellRuntime.shellPath ? { shellPath: shellRuntime.shellPath } : {}),
     }),
   )
@@ -1372,14 +1373,29 @@ export async function runPiGoal(
   const onAbort = () => {
     // Child draining is pack-owned: the abort settles this pi session, which
     // fires the subagent pack's `agent_settled` hook in the same process.
-    // Hold the queue across the abort so pi's post-run auto-continue can't send it.
-    void abortKeepingQueue(session).catch(() => {})
+    // Drop unconsumed steering (the user stopped) but keep follow-ups, then hold
+    // the queue across the abort so pi's post-run auto-continue can't send it.
+    const pendingClear = clearSteeringKeepingFollowUp(session)
+    if (pendingClear) {
+      void pendingClear.catch(() => {}).finally(() => {
+        void abortKeepingQueue(session).catch(() => {})
+      })
+    } else {
+      void abortKeepingQueue(session).catch(() => {})
+    }
   }
 
   if (signal.aborted) {
     endAgentToolRunContext(sessionId, runId)
     unsubscribe()
-    void abortKeepingQueue(session).catch(() => {})
+    const pendingClear = clearSteeringKeepingFollowUp(session)
+    if (pendingClear) {
+      void pendingClear.catch(() => {}).finally(() => {
+        void abortKeepingQueue(session).catch(() => {})
+      })
+    } else {
+      void abortKeepingQueue(session).catch(() => {})
+    }
     // Do NOT dispose(): the resident session stays open across runs
     // (see residentSessions cache / computePromptInputsFingerprint).
     const c = getResident(sessionId)

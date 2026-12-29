@@ -305,6 +305,11 @@ export function getResidentLockCount(): number {
   return residentLocks.size
 }
 
+// Single queue-full notice site (queueFullNotice.selfcheck pins occurrence === 1).
+function queueFullError(): { ok: false; message: string; fatiaoCode: 'E_QUEUE_FULL' } {
+  return { ok: false, message: `会话排队已满（最多 ${MAX_SESSION_QUEUE} 条）`, fatiaoCode: 'E_QUEUE_FULL' }
+}
+
 // Queue a follow-up into a live inproc run. Idle → E_SESSION_IDLE (caller falls
 // through to executeGoal). No prompt kick: pi drains the native queue itself.
 export async function followUpResident(
@@ -319,14 +324,36 @@ export async function followUpResident(
       return { ok: false, fatiaoCode: 'E_SESSION_IDLE' }
     }
     if (resident.session.pendingMessageCount >= MAX_SESSION_QUEUE) {
-      // zh line kept for non-UI consumers; the renderer localizes via `fatiaoCode`.
-      return { ok: false, message: `会话排队已满（最多 ${MAX_SESSION_QUEUE} 条）`, fatiaoCode: 'E_QUEUE_FULL' }
+      return queueFullError()
     }
     try {
       // Native queue is string-only: no attachments/KB mounts travel here; the
       // caller bakes any attachment prefix into `text`, and KB scope is unchanged
       // (the current run's mounts stay fixed while streaming).
       await resident.session.followUp(text)
+      return { ok: true, queued: true }
+    } catch (e) {
+      return { ok: false, message: e instanceof Error ? e.message : String(e) }
+    }
+  })
+}
+
+// Steer directly into a live inproc run (pi injects at the next turn/tool
+// boundary). Idle → E_SESSION_IDLE (caller falls through to executeGoal).
+export async function steerResident(
+  sessionId: string,
+  text: string,
+): Promise<{ ok: true; queued: true } | { ok: false; message?: string; fatiaoCode?: string }> {
+  return withResidentLock(sessionId, async () => {
+    const resident = getResident(sessionId)
+    if (!resident || !resident.session.isStreaming) {
+      return { ok: false, fatiaoCode: 'E_SESSION_IDLE' }
+    }
+    if (resident.session.pendingMessageCount >= MAX_SESSION_QUEUE) {
+      return queueFullError()
+    }
+    try {
+      await resident.session.steer(text)
       return { ok: true, queued: true }
     } catch (e) {
       return { ok: false, message: e instanceof Error ? e.message : String(e) }
