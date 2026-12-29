@@ -1,7 +1,14 @@
 /** Open Settings → Model tab (composer “add custom model” jump). */
 export const OPEN_SETTINGS_MODEL_EVENT = 'fatiao:open-settings-model'
 
-export type SettingsTabKey = 'general' | 'model' | 'about'
+export type SettingsTabKey = 'general' | 'model' | 'shortcuts' | 'about'
+
+/** Open Settings on the keyboard-shortcuts tab. */
+export const OPEN_SETTINGS_SHORTCUTS_EVENT = 'fatiao:open-settings-shortcuts'
+
+export function openSettingsShortcutsPage(): void {
+  window.dispatchEvent(new Event(OPEN_SETTINGS_SHORTCUTS_EVENT))
+}
 
 /** Detail carried on the model-page jump: which OAuth provider to pre-select. */
 export interface OpenSettingsModelDetail {

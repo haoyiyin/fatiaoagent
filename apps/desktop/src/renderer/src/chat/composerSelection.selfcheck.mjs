@@ -296,10 +296,17 @@ check('(d/unit) select-all and delete keys are left to the browser (native edit 
   eq(composerKeyIntent({ key: 'Enter', shiftKey: true }), 'native', 'Shift+Enter is a newline (native)')
   eq(composerKeyIntent({ key: 'Escape' }), 'escape', 'Escape is ours')
 })
+check('(d/unit) mod-enter send key mode keeps Enter native and Ctrl/Cmd+Enter submits', () => {
+  eq(composerKeyIntent({ key: 'Enter' }, 'mod-enter'), 'native', 'Enter is native in mod-enter mode')
+  eq(composerKeyIntent({ key: 'Enter', ctrlKey: true }, 'mod-enter'), 'submit', 'Ctrl+Enter submits')
+  eq(composerKeyIntent({ key: 'Enter', metaKey: true }, 'mod-enter'), 'submit', 'Cmd+Enter submits')
+  eq(composerKeyIntent({ key: 'Enter', shiftKey: true }, 'mod-enter'), 'native', 'Shift+Enter stays native')
+  eq(composerKeyIntent({ key: 'Escape' }, 'mod-enter'), 'escape', 'Escape is still ours')
+})
 check('(d/src) handleKeyDown preventDefaults only the submit branch', () => {
   const body = fnBody(chipSrc, 'const handleKeyDown = useCallback')
   ok(body.length > 0, 'handleKeyDown body found')
-  ok(body.includes('composerKeyIntent(e)'), 'the key intent comes from the pure helper')
+  ok(/composerKeyIntent\(e\b/.test(body), 'the key intent comes from the pure helper')
   const preventDefaults = body.match(/preventDefault\(\)/g) || []
   eq(preventDefaults.length, 1, 'exactly one preventDefault site')
   const pd = body.indexOf('preventDefault()')

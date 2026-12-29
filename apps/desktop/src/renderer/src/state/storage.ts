@@ -4,6 +4,7 @@ import type { AppSettings } from '../types/settings'
 import { defaultSettings } from '../types/settings'
 import { capSessions } from './sessionCap'
 import { getCurrentLocale, normalizeLocale, t } from '../i18n/i18n'
+import { sanitizeSendKeyMode, sanitizeShortcutOverrides } from '../shortcuts/shortcutModel'
 const STORAGE_KEY_SESSIONS = 'fatiao.sessions.v1'
 const STORAGE_KEY_LAYOUT = 'fatiao.layout.v1'
 const STORAGE_KEY_SETTINGS = 'fatiao.settings.v1'
@@ -675,6 +676,7 @@ export function loadSettings(): AppSettings {
           : rawLastPermission === 'default' || rawLastPermission === 'full'
             ? migratePermissionMode(rawLastPermission)
             : defaultSettings.lastPermissionMode ?? null
+    const platform = typeof window !== 'undefined' ? (window as { api?: { platform?: string } }).api?.platform : undefined
     return {
       version: 1,
       theme: parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'system' ? parsed.theme : defaultSettings.theme,
@@ -685,6 +687,8 @@ export function loadSettings(): AppSettings {
       completionChime: typeof parsed.completionChime === 'boolean' ? parsed.completionChime : (defaultSettings.completionChime ?? true),
       lastChatModel,
       lastPermissionMode,
+      sendKeyMode: sanitizeSendKeyMode(parsed.sendKeyMode),
+      shortcuts: sanitizeShortcutOverrides(parsed.shortcuts, platform),
     }
   } catch {
     return { ...defaultSettings }
