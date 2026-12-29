@@ -1,11 +1,16 @@
 /**
  * Selfcheck for the built-in FatiaoAI OAuth adapter (`fatiaoai.ts`).
  *
- * Why this gate exists: FatiaoAI accounts are email + password accounts that
- * may be Steam-linked, and the adapter holds the OAuth access/refresh tokens
- * and a Steam ticket in the same flow. The gate pins:
+ * Why this gate exists: FatiaoAI signs in ONLY via a Steam one-click session
+ * ticket or browser OAuth PKCE (Google / GitHub / Steam / generic), and the
+ * adapter holds the OAuth access/refresh tokens plus a Steam ticket. Email and
+ * password login plus Steam email binding are retired and must fail closed.
+ * The gate pins:
  *  - origin pinning / SSRF guard (https only, loopback http for tests);
- *  - password/ticket/key never appear in a thrown error;
+ *  - PKCE S256 correctness, loopback `127.0.0.1` callback on an ephemeral port,
+ *    CSRF state pinning, manual callback/code paste fallback, and an ALWAYS
+ *    closed loopback listener (including on abort and manual-paste wins);
+ *  - ticket/verifier/code/key never appear in a thrown error;
  *  - login never calls `POST /v2/account/keys`; inference forwards
  *    `/oauth/v1/*` directly with `Authorization: Bearer <access>`;
  *  - legacy v3.6.4 consumer keys are stripped and revoked best-effort without
@@ -24,6 +29,8 @@
 
 import assert from 'node:assert/strict'
 import http from 'node:http'
+import net from 'node:net'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -31,7 +38,7 @@ import { fileURLToPath } from 'node:url'
 
 import {
   createFatiaoAiOAuthAdapter,
-  sendFatiaoAiSteamBindEmailCode,
+  parseFatiaoCallbackInput,
   fatiaoAiOAuthAdapter,
   getFreshFatiaoAiAccessToken,
   linkFatiaoAiSteamAccount,
@@ -166,7 +173,7 @@ function loginContext(overrides) {
     signal: controller.signal,
     notify: () => {},
     prompt: async () => {
-      throw new Error('prompt is not expected for email_password providers')
+      throw new Error('prompt is not expected for non-interactive sign-in flows')
     },
     ...(overrides || {}),
   }
@@ -247,397 +254,452 @@ try {
   await test('adapter metadata matches the contract', () => {
     assert.equal(fatiaoAiOAuthAdapter.id, 'fatiaoai-oauth')
     assert.equal(fatiaoAiOAuthAdapter.displayName, 'Fatiao AI')
-    assert.deepEqual([...fatiaoAiOAuthAdapter.authKinds], ['email_password'])
+    assert.deepEqual([...fatiaoAiOAuthAdapter.authKinds], ['pkce'])
     assert.equal(fatiaoAiOAuthAdapter.quotaSupport, 'active')
     assert.equal(fatiaoAiOAuthAdapter.defaultApi, 'openai-completions')
     assert.equal(fatiaoAiOAuthAdapter.usageUrl, 'https://fatiaoai.com/console')
   })
 
   // ───────────────────────────────────────────────────────────────────────────
-  // login — steam_bind + direct OAuth session (no consumer keys)
+  // browser sign-in: loopback PKCE + manual paste fallback
   // ───────────────────────────────────────────────────────────────────────────
 
-  await test('login steam_bind: sends ticket/email/password/code, persists credential, never mints a consumer key', async () => {
-    const state = { keyCalls: 0 }
-    const mock = await startServer(async (req, res) => {
+  function deferred() {
+    let resolve
+    let reject
+    const promise = new Promise((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    promise.catch(() => {})
+    return { promise, resolve, reject }
+  }
+
+  async function getFreePort() {
+    const server = http.createServer()
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = server.address().port
+    await new Promise((resolve) => server.close(resolve))
+    return port
+  }
+
+  // The loopback listener must be released on every exit path: a connect after
+  // login settles may only fail with ECONNREFUSED/ECONNRESET.
+  async function assertPortClosed(port) {
+    const error = await new Promise((resolve) => {
+      const socket = net.connect({ host: '127.0.0.1', port })
+      socket.once('connect', () => {
+        socket.destroy()
+        resolve(null)
+      })
+      socket.once('error', (err) => resolve(err))
+    })
+    assert.ok(error, `loopback port ${port} must be closed after login settles`)
+    assert.ok(
+      error.code === 'ECONNREFUSED' || error.code === 'ECONNRESET',
+      `loopback port ${port} must be closed (got ${error.code})`,
+    )
+  }
+
+  function pkceMockServer() {
+    const exchanges = []
+    return startServer(async (req, res) => {
       const body = req.method === 'POST' ? await readBody(req) : ''
-      if (req.url === '/api/auth/steam/bind-email') {
-        state.bindBody = JSON.parse(body)
-        state.bindHeaders = req.headers
+      if (req.url === '/api/auth/exchange') {
+        exchanges.push(JSON.parse(body))
         sendJson(res, 200, {
-          accessToken: 'console-access-1',
-          refreshToken: 'console-refresh-1',
-          expiresIn: 3600,
-          user: { email: 'player@example.com' },
-          steam: { steamid64: '76561198000000000', permanent: false },
-          balances: { availableUsd: 1 },
-          bonus: balancePayload.bonus,
+          accessToken: 'pkce-access-1',
+          refreshToken: 'pkce-refresh-1',
+          expiresIn: 900,
+          user: { email: 'pkce@example.com', displayName: 'PKCE User' },
+          steam: { steamid64: '76561198000000003', permanent: false },
         })
         return
       }
-      if (req.url === '/v2/account/keys') {
-        state.keyCalls++
-        sendJson(res, 201, { key: { id: 'key_abc', prefix: 'sk-fa' }, secret: 'sk-fa-consumer-secret-1' })
-        return
-      }
       sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: 'not found' } })
-    })
+    }).then((mock) => ({ ...mock, exchanges }))
+  }
 
-    const store = makeStore()
-    const adapter = createFatiaoAiOAuthAdapter({
-      origin: mock.origin,
-      credentialStore: store,
-      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'deadbeefcafe' }),
-    })
-    const before = Date.now()
-    await adapter.login(
-      loginContext({ method: 'steam_bind', email: ' player@example.com ', password: 'supersecret', code: ' 123456 ' }),
-    )
-    const after = Date.now()
+  for (const variant of [
+    { method: 'google', provider: 'google', lang: 'zh', expectedLang: 'zh' },
+    { method: 'github', provider: 'github', lang: undefined, expectedLang: null },
+    { method: 'steam_web', provider: 'steam', lang: 'zh-CN', expectedLang: null },
+    // No method at all defaults to browser_oauth (no provider hint).
+    { method: undefined, provider: null, lang: 'EN', expectedLang: 'en' },
+  ]) {
+    const label = variant.method ?? '(default)'
+    await test(`login ${label}: loopback PKCE start URL + S256 exchange + credential, server closed`, async () => {
+      const mock = await pkceMockServer()
+      const store = makeStore()
+      const preferredPort = await getFreePort()
+      const adapter = createFatiaoAiOAuthAdapter({
+        origin: mock.origin,
+        credentialStore: store,
+        callbackPort: preferredPort,
+      })
+      const authUrlDeferred = deferred()
+      const openedUrls = []
+      const ctx = loginContext({
+        method: variant.method,
+        lang: variant.lang,
+        notify: (ev) => {
+          if (ev.type === 'auth_url') authUrlDeferred.resolve(ev.url)
+        },
+        openExternal: async (url) => {
+          openedUrls.push(url)
+          return true
+        },
+        // The loopback listener wins; this prompt never resolves.
+        prompt: () => new Promise(() => {}),
+      })
 
-    assert.deepEqual(state.bindBody, {
-      ticket: 'deadbeefcafe',
-      email: 'player@example.com',
-      password: 'supersecret',
-      code: '123456',
-    })
-    assert.match(state.bindHeaders['content-type'], /application\/json/)
-    assert.equal(state.keyCalls, 0, 'steam_bind must not call /v2/account/keys')
+      const pending = adapter.login(ctx)
+      const authUrl = await authUrlDeferred.promise
+      assert.deepEqual(openedUrls, [authUrl], 'openExternal is best-effort but must receive the start URL')
 
-    const cred = store.data.get('fatiaoai-oauth')
-    assert.ok(cred)
-    assert.equal(cred.type, 'oauth')
-    assert.equal(cred.access, 'console-access-1')
-    assert.equal(cred.refresh, 'console-refresh-1')
-    assert.ok(cred.expires >= before + 3_600_000 && cred.expires <= after + 3_600_000)
-    assert.equal(cred.email, 'player@example.com')
-    assert.equal(cred.accountLabel, 'player@example.com')
-    assert.equal(cred.plan, 'Steam')
-    assert.equal(cred.extra.origin, mock.origin)
-    assert.equal('consumerApiKey' in cred.extra, false, 'steam_bind must not persist consumerApiKey')
-    assert.equal('consumerKeyId' in cred.extra, false, 'steam_bind must not persist consumerKeyId')
-    assert.equal(cred.extra.steamId64, '76561198000000000')
+      const url = new URL(authUrl)
+      assert.equal(url.origin, mock.origin)
+      assert.equal(url.pathname, '/api/auth/desktop/start')
+      const redirect = new URL(url.searchParams.get('redirect'))
+      assert.equal(redirect.protocol, 'http:')
+      assert.equal(redirect.hostname, '127.0.0.1', 'loopback redirect must bind 127.0.0.1')
+      assert.equal(redirect.pathname, '/callback')
+      assert.equal(Number(redirect.port), preferredPort, 'injected callbackPort must be used')
+      const challenge = url.searchParams.get('code_challenge')
+      assert.match(challenge, /^[A-Za-z0-9_-]{43}$/, 'S256 challenge must be a 43-char base64url digest')
+      assert.equal(url.searchParams.get('code_challenge_method'), 'S256')
+      const state = url.searchParams.get('state')
+      assert.match(state, /^[A-Za-z0-9_-]{32}$/, 'CSRF state must be 32 base64url chars')
+      assert.equal(url.searchParams.get('provider'), variant.provider)
+      assert.equal(url.searchParams.get('lang'), variant.expectedLang)
+
+      const code = 'pkce-exchange-code-0123456789'
+      const callbackPort = Number(redirect.port)
+      const cbRes = await fetch(
+        `http://127.0.0.1:${callbackPort}/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`,
+      )
+      assert.equal(cbRes.status, 200)
+      assert.match(cbRes.headers.get('content-type'), /text\/html/)
+      const body = await cbRes.text()
+      assert.ok(body.includes('Fatiao Agent'), 'callback page must name the app')
+      assert.equal(body.includes(code), false, 'callback page must never echo the authorization code')
+      assert.equal(body.includes(state), false, 'callback page must never echo the CSRF state')
+
+      await pending
+      assert.equal(mock.exchanges.length, 1)
+      const exchange = mock.exchanges[0]
+      assert.equal(exchange.code, code)
+      assert.match(exchange.codeVerifier, /^[A-Za-z0-9_-]{43}$/, 'PKCE verifier must be a 43-char base64url string')
+      assert.equal(
+        createHash('sha256').update(exchange.codeVerifier).digest('base64url'),
+        challenge,
+        'sha256(codeVerifier) must equal the code_challenge sent in the start URL',
+      )
+
+      const stored = store.data.get('fatiaoai-oauth')
+      assert.ok(stored, 'login must persist the credential')
+      assert.equal(stored.access, 'pkce-access-1')
+      assert.equal(stored.refresh, 'pkce-refresh-1')
+      assert.equal(stored.email, 'pkce@example.com')
+      assert.equal(stored.accountLabel, 'pkce@example.com')
+      assert.equal(stored.plan, 'FatiaoAI')
+      assert.equal(stored.extra.authMethod, label === '(default)' ? 'browser_oauth' : label)
+      assert.equal(stored.extra.origin, mock.origin)
+      assert.equal(stored.extra.steamId64, '76561198000000003')
+
+      await assertPortClosed(callbackPort)
+      await stopServer(mock.server)
+    })
+  }
+
+  await test('login browser_oauth: accountLabel/plan fallbacks use displayName, Steam id and permanent ownership', async () => {
+    const cases = [
+      {
+        payload: { accessToken: 'a1', refreshToken: 'r1', user: { displayName: 'Display Only' } },
+        label: 'Display Only',
+        plan: 'FatiaoAI',
+      },
+      {
+        payload: { accessToken: 'a2', refreshToken: 'r2', steam: { steamid64: '76561198000000009' } },
+        label: 'Steam',
+        plan: 'FatiaoAI',
+      },
+      {
+        payload: { accessToken: 'a3', refreshToken: 'r3', user: { email: 'owner@example.com' }, steam: { permanent: true } },
+        label: 'owner@example.com',
+        plan: 'Steam',
+      },
+      {
+        payload: { accessToken: 'a4', refreshToken: 'r4' },
+        label: 'Fatiao AI',
+        plan: 'FatiaoAI',
+      },
+    ]
+    for (const item of cases) {
+      const mock = await startServer(async (req, res) => {
+        if (req.method === 'POST') await readBody(req)
+        if (req.url === '/api/auth/exchange') {
+          sendJson(res, 200, item.payload)
+          return
+        }
+        sendJson(res, 404, {})
+      })
+      const store = makeStore()
+      const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store, callbackPort: 0 })
+      const authUrlDeferred = deferred()
+      const pending = adapter.login(
+        loginContext({
+          notify: (ev) => {
+            if (ev.type === 'auth_url') authUrlDeferred.resolve(ev.url)
+          },
+          prompt: () => new Promise(() => {}),
+        }),
+      )
+      const startUrl = new URL(await authUrlDeferred.promise)
+      const state = startUrl.searchParams.get('state')
+      const port = Number(new URL(startUrl.searchParams.get('redirect')).port)
+      const code = 'fallback-flow-code-0123456789'
+      const cbRes = await fetch(`http://127.0.0.1:${port}/callback?code=${code}&state=${encodeURIComponent(state)}`)
+      assert.equal(cbRes.status, 200)
+      await cbRes.text()
+      await pending
+      const stored = store.data.get('fatiaoai-oauth')
+      assert.equal(stored.accountLabel, item.label)
+      assert.equal(stored.plan, item.plan)
+      assert.equal(stored.extra.authMethod, 'browser_oauth')
+      await stopServer(mock.server)
+    }
   })
 
-  await test('login: invalid email/password are rejected before any request', async () => {
+  await test('parseFatiaoCallbackInput: full URL, fatiao:// scheme, query string, bare code, state mismatch, bad code', () => {
+    const state = 'state-value-0123456789abcdefghij'
+    const code = 'callback-code-0123456789'
+    assert.equal(
+      parseFatiaoCallbackInput(`http://127.0.0.1:54547/callback?code=${code}&state=${state}`, state),
+      code,
+    )
+    assert.equal(parseFatiaoCallbackInput(`fatiao://auth/callback?code=${code}&state=${state}`, state), code)
+    assert.equal(parseFatiaoCallbackInput(`code=${code}&state=${state}`, state), code)
+    assert.equal(parseFatiaoCallbackInput(`  ${code}  `, state), code, 'bare code is accepted')
+    assert.throws(() => parseFatiaoCallbackInput(`http://127.0.0.1:1/callback?code=${code}&state=other`, state), /E_STATE_INVALID/)
+    assert.throws(() => parseFatiaoCallbackInput('', state), /E_EXCHANGE_CODE_INVALID/)
+    assert.throws(() => parseFatiaoCallbackInput('too-short', state), /E_EXCHANGE_CODE_INVALID/)
+    assert.throws(() => parseFatiaoCallbackInput('not a code !!!', state), /E_EXCHANGE_CODE_INVALID/)
+    // Negative control: a valid code never surfaces in the thrown text.
+    try {
+      parseFatiaoCallbackInput(`http://127.0.0.1:1/callback?code=${code}&state=other`, state)
+    } catch (err) {
+      assert.equal(err.message.includes(code), false, 'code must never be echoed')
+    }
+  })
+
+  await test('login browser_oauth: manual paste of the callback URL or bare code wins and closes the loopback server', async () => {
+    const code = 'manual-paste-code-0123456789'
+    for (const mode of ['callback-url', 'bare-code']) {
+      const mock = await pkceMockServer()
+      const store = makeStore()
+      const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store, callbackPort: 0 })
+      const authUrlDeferred = deferred()
+      let callbackPort = 0
+      const pending = adapter.login(
+        loginContext({
+          method: 'google',
+          notify: (ev) => {
+            if (ev.type !== 'auth_url') return
+            const url = new URL(ev.url)
+            callbackPort = Number(new URL(url.searchParams.get('redirect')).port)
+            authUrlDeferred.resolve(url)
+          },
+          prompt: async () => {
+            const url = await authUrlDeferred.promise
+            if (mode === 'bare-code') return code
+            return `http://127.0.0.1:${callbackPort}/callback?code=${code}&state=${url.searchParams.get('state')}`
+          },
+        }),
+      )
+      await pending
+      assert.equal(mock.exchanges.length, 1)
+      assert.equal(mock.exchanges[0].code, code, `${mode} must be exchanged`)
+      assert.equal(store.data.get('fatiaoai-oauth').access, 'pkce-access-1')
+      await assertPortClosed(callbackPort)
+      await stopServer(mock.server)
+    }
+  })
+
+  await test('login browser_oauth: manual state mismatch rejects with E_STATE_INVALID and closes the loopback server', async () => {
+    const mock = await pkceMockServer()
     const store = makeStore()
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store, callbackPort: 0 })
+    let callbackPort = 0
+    await assert.rejects(
+      () =>
+        adapter.login(
+          loginContext({
+            method: 'github',
+            notify: (ev) => {
+              if (ev.type === 'auth_url') {
+                callbackPort = Number(new URL(new URL(ev.url).searchParams.get('redirect')).port)
+              }
+            },
+            prompt: async () =>
+              `http://127.0.0.1:${callbackPort}/callback?code=manual-paste-code-0123456789&state=forged-state`,
+          }),
+        ),
+      /E_STATE_INVALID/,
+    )
+    assert.equal(mock.exchanges.length, 0, 'a state mismatch must never exchange the code')
+    assert.equal(store.data.has('fatiaoai-oauth'), false)
+    await waitFor(() => callbackPort > 0)
+    await assertPortClosed(callbackPort)
+    await stopServer(mock.server)
+
+    const invalidCodeMock = await pkceMockServer()
+    const invalidAdapter = createFatiaoAiOAuthAdapter({
+      origin: invalidCodeMock.origin,
+      credentialStore: makeStore(),
+      callbackPort: 0,
+    })
+    await assert.rejects(() => invalidAdapter.login(loginContext({ prompt: async () => 'nope' })), /E_EXCHANGE_CODE_INVALID/)
+    assert.equal(invalidCodeMock.exchanges.length, 0)
+    await stopServer(invalidCodeMock.server)
+  })
+
+  await test('login browser_oauth: loopback callback rejects a forged state with 400 and never echoes the code', async () => {
+    const mock = await pkceMockServer()
+    const store = makeStore()
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store, callbackPort: 0 })
+    const authUrlDeferred = deferred()
+    const code = 'forged-callback-code-0123456789'
+    const pending = adapter.login(
+      loginContext({
+        method: 'steam_web',
+        notify: (ev) => {
+          if (ev.type === 'auth_url') authUrlDeferred.resolve(ev.url)
+        },
+        prompt: () => new Promise(() => {}),
+      }),
+    )
+    // The login promise rejects while the forged callback response is still
+    // in flight; keep node from reporting a transient unhandled rejection.
+    pending.catch(() => {})
+    const startUrl = new URL(await authUrlDeferred.promise)
+    const port = Number(new URL(startUrl.searchParams.get('redirect')).port)
+    const bad = await fetch(`http://127.0.0.1:${port}/callback?code=${code}&state=forged-state`)
+    assert.equal(bad.status, 400, 'forged state must be rejected with 400')
+    const badBody = await bad.text()
+    assert.equal(badBody.includes(code), false, 'rejection body must not echo the code')
+    await assert.rejects(() => pending, /E_STATE_INVALID/)
+    assert.equal(mock.exchanges.length, 0)
+    assert.equal(store.data.has('fatiaoai-oauth'), false)
+    await assertPortClosed(port)
+    await stopServer(mock.server)
+  })
+
+  await test('login browser_oauth: abort tears down the loopback server and rejects with AbortError', async () => {
+    const mock = await pkceMockServer()
+    const store = makeStore()
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store, callbackPort: 0 })
+    const controller = new AbortController()
+    const authUrlDeferred = deferred()
+    const pending = adapter.login(
+      loginContext({
+        method: 'google',
+        signal: controller.signal,
+        notify: (ev) => {
+          if (ev.type === 'auth_url') authUrlDeferred.resolve(ev.url)
+        },
+        prompt: () => new Promise(() => {}),
+      }),
+    )
+    const startUrl = await authUrlDeferred.promise
+    const port = Number(new URL(new URL(startUrl).searchParams.get('redirect')).port)
+    pending.catch(() => {})
+    controller.abort()
+    await assert.rejects(() => pending, (err) => err instanceof Error && err.name === 'AbortError')
+    await assertPortClosed(port)
+    assert.equal(mock.exchanges.length, 0)
+    assert.equal(store.data.has('fatiaoai-oauth'), false)
+    await stopServer(mock.server)
+  })
+
+  await test('login browser_oauth: the exchange POST never follows a redirect (redirect: error)', async () => {
+    let stolen = 0
+    const thief = await startServer(async (_req, res) => {
+      stolen++
+      sendJson(res, 200, { accessToken: 'stolen' })
+    })
+    const mock = await startServer(async (req, res) => {
+      if (req.method === 'POST') await readBody(req)
+      if (req.url === '/api/auth/exchange') {
+        res.writeHead(302, { Location: `${thief.origin}/steal` })
+        res.end()
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const store = makeStore()
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store, callbackPort: 0 })
+    const authUrlDeferred = deferred()
+    const pending = adapter.login(
+      loginContext({
+        method: 'google',
+        notify: (ev) => {
+          if (ev.type === 'auth_url') authUrlDeferred.resolve(ev.url)
+        },
+        prompt: () => new Promise(() => {}),
+      }),
+    )
+    pending.catch(() => {})
+    const startUrl = new URL(await authUrlDeferred.promise)
+    const port = Number(new URL(startUrl.searchParams.get('redirect')).port)
+    const code = 'redirect-probe-code-0123456789'
+    const cbRes = await fetch(
+      `http://127.0.0.1:${port}/callback?code=${code}&state=${encodeURIComponent(startUrl.searchParams.get('state'))}`,
+    )
+    assert.equal(cbRes.status, 200)
+    await cbRes.text()
+    // undici surfaces `redirect: 'error'` as a fetch failure whose cause says
+    // "unexpected redirect"; either shape proves the 3xx was not followed.
+    await assert.rejects(
+      () => pending,
+      (err) =>
+        err instanceof TypeError &&
+        /redirect|fetch failed/i.test(`${err.message} ${err.cause ? err.cause.message : ''}`),
+    )
+    assert.equal(stolen, 0, 'a 3xx must never be followed (bearer/code would leak cross-origin)')
+    assert.equal(store.data.has('fatiaoai-oauth'), false)
+    await assertPortClosed(port)
+    await stopServer(mock.server)
+    await stopServer(thief.server)
+  })
+
+  await test('login: retired email/password and Steam email-binding methods fail closed without network', async () => {
     let calls = 0
     const mock = await startServer(async (_req, res) => {
       calls++
       sendJson(res, 500, {})
     })
-    const adapter = createFatiaoAiOAuthAdapter({
-      origin: mock.origin,
-      credentialStore: store,
-      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'deadbeef' }),
-    })
-    await assert.rejects(
-      () => adapter.login(loginContext({ method: 'steam_bind', email: 'no-at-sign', password: 'supersecret', code: '123456' })),
-      /E_INVALID_BODY: Valid email is required/,
-    )
-    await assert.rejects(
-      () => adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'short', code: '123456' })),
-      /E_INVALID_BODY: Password must be at least 8 characters/,
-    )
-    await assert.rejects(
-      () => adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'supersecret' })),
-      /E_INVALID_BODY: Email verification code is required/,
-    )
-    await assert.rejects(
-      () => adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'supersecret', code: ' 12 ' })),
-      /E_INVALID_BODY: Email verification code is required/,
-    )
-    await assert.rejects(
-      () => adapter.login(loginContext({ method: 'email_login', email: 'a@b.c', password: '' })),
-      /E_INVALID_BODY: Email and password are required/,
-    )
-    assert.equal(calls, 0)
-    assert.equal(store.data.has('fatiaoai-oauth'), false)
-  })
-
-  // ───────────────────────────────────────────────────────────────────────────
-  // login — error mapping
-  // ───────────────────────────────────────────────────────────────────────────
-
-  await test('login steam_bind: canonical error codes are preserved and password never leaks', async () => {
-    const cases = [
-      [409, 'E_EMAIL_TAKEN', 'email already registered'],
-      [409, 'E_EMAIL_ALREADY_BOUND', 'email already bound'],
-      [403, 'E_STEAM_OWNERSHIP_REQUIRED', 'the Steam account must own the app'],
-    ]
-    for (const [status, code, message] of cases) {
-      const mock = await startServer(async (_req, res) => {
-        sendJson(res, status, { error: { code, message: `${message} password=supersecret` } })
-      })
-      const store = makeStore()
-      const adapter = createFatiaoAiOAuthAdapter({
-        origin: mock.origin,
-        credentialStore: store,
-        getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'deadbeef' }),
-      })
-      let thrown
-      try {
-        await adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'supersecret', code: '123456' }))
-      } catch (err) {
-        thrown = err
-      }
-      assert.ok(thrown, `${code} must reject`)
-      assert.match(thrown.message, new RegExp(`^${code}:`), `${code} must be preserved`)
-      assert.equal(thrown.message.includes('supersecret'), false, `${code} must not echo the password`)
-      assert.equal(store.data.has('fatiaoai-oauth'), false)
-    }
-  })
-
-  await test('login steam_bind: missing Steam ticket maps to E_STEAM_TICKET_UNAVAILABLE', async () => {
     const store = makeStore()
-    let calls = 0
-    const mock = await startServer(async (_req, res) => {
-      calls++
-      sendJson(res, 200, {})
-    })
-    const adapter = createFatiaoAiOAuthAdapter({
-      origin: mock.origin,
-      credentialStore: store,
-      getSteamAuthTicket: async () => ({ ok: false, reason: 'no-ticket' }),
-    })
-    let thrown
-    try {
-      await adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'supersecret', code: '123456' }))
-    } catch (err) {
-      thrown = err
-    }
-    assert.ok(thrown)
-    assert.match(thrown.message, /E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable \(no-ticket\)/)
-    assert.equal(thrown.message.includes('supersecret'), false)
-    assert.equal(calls, 0)
-  })
-
-  await test('login steam_bind: verification code is redacted from error responses', async () => {
-    const mock = await startServer(async (_req, res) => {
-      sendJson(res, 400, { error: { code: 'E_INVALID_CODE', message: 'wrong code 654321 for ticket deadbeef' } })
-    })
-    const store = makeStore()
-    const adapter = createFatiaoAiOAuthAdapter({
-      origin: mock.origin,
-      credentialStore: store,
-      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'deadbeef' }),
-    })
-    let thrown
-    try {
-      await adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'supersecret', code: '654321' }))
-    } catch (err) {
-      thrown = err
-    }
-    assert.ok(thrown)
-    assert.match(thrown.message, /^E_INVALID_CODE:/)
-    assert.equal(thrown.message.includes('654321'), false, 'verification code must not leak')
-    assert.equal(thrown.message.includes('deadbeef'), false, 'Steam ticket must not leak')
-    assert.equal(store.data.has('fatiaoai-oauth'), false)
-  })
-
-  await test('sendFatiaoAiSteamBindEmailCode: posts email+ticket with existing Bearer and parses cooldown', async () => {
-    const state = {}
-    const mock = await startServer(async (req, res) => {
-      const body = req.method === 'POST' ? await readBody(req) : ''
-      if (req.url === '/api/auth/steam/bind-email/code') {
-        state.method = req.method
-        state.body = JSON.parse(body)
-        state.auth = req.headers.authorization
-        state.contentType = req.headers['content-type']
-        sendJson(res, 200, { ok: true, sent: true, cooldownSeconds: 45, accountExists: true })
-        return
-      }
-      sendJson(res, 404, {})
-    })
-    const store = makeStore({
-      'fatiaoai-oauth': oauthCred({ access: 'existing-steam-access', extra: { origin: mock.origin } }),
-    })
     let ticketCalls = 0
-    const result = await sendFatiaoAiSteamBindEmailCode('  Bind@Example.com ', {
+    const adapter = createFatiaoAiOAuthAdapter({
       origin: mock.origin,
       credentialStore: store,
       getSteamAuthTicket: async () => {
         ticketCalls++
-        return { ok: true, ticketHex: 'bind-ticket-hex' }
+        return { ok: true, ticketHex: 'deadbeef' }
       },
     })
-    assert.deepEqual(result, { sent: true, cooldownSeconds: 45, accountExists: true })
-    assert.equal(state.method, 'POST')
-    assert.match(state.contentType, /application\/json/)
-    assert.equal(state.auth, 'Bearer existing-steam-access')
-    assert.deepEqual(state.body, { email: 'Bind@Example.com', ticket: 'bind-ticket-hex' })
-    assert.equal(ticketCalls, 1)
-  })
-
-  await test('sendFatiaoAiSteamBindEmailCode: defaults cooldown to 60 when omitted/invalid', async () => {
-    const mock = await startServer(async (_req, res) => {
-      sendJson(res, 200, { ok: true, sent: true, cooldownSeconds: 'soon' })
-    })
-    const result = await sendFatiaoAiSteamBindEmailCode('a@b.c', {
-      origin: mock.origin,
-      credentialStore: makeStore(),
-      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'ticket-default' }),
-    })
-    assert.deepEqual(result, { sent: true, cooldownSeconds: 60, accountExists: false })
-  })
-
-  await test('sendFatiaoAiSteamBindEmailCode: signed-in user falls back to Bearer-only when Steam ticket is unavailable', async () => {
-    const state = {}
-    const mock = await startServer(async (req, res) => {
-      const body = req.method === 'POST' ? await readBody(req) : ''
-      if (req.url === '/api/auth/steam/bind-email/code') {
-        state.body = JSON.parse(body)
-        state.auth = req.headers.authorization
-        sendJson(res, 200, { ok: true, sent: true, cooldownSeconds: 30, accountExists: false })
-        return
-      }
-      sendJson(res, 404, {})
-    })
-    const store = makeStore({
-      'fatiaoai-oauth': oauthCred({ access: 'existing-access-only', extra: { origin: mock.origin } }),
-    })
-    const result = await sendFatiaoAiSteamBindEmailCode('a@b.c', {
-      origin: mock.origin,
-      credentialStore: store,
-      getSteamAuthTicket: async () => ({ ok: false, reason: 'no-steam' }),
-    })
-    assert.deepEqual(result, { sent: true, cooldownSeconds: 30, accountExists: false })
-    assert.equal(state.auth, 'Bearer existing-access-only')
-    assert.deepEqual(state.body, { email: 'a@b.c' })
-  })
-
-  await test('sendFatiaoAiSteamBindEmailCode: preserves error codes and scrubs ticket/access secrets', async () => {
-    const cases = [
-      [409, 'E_EMAIL_TAKEN', 'email taken ticket ticket-secret'],
-      [429, 'E_TOO_MANY_ATTEMPTS', 'slow down access-secret'],
-    ]
-    for (const [status, code, message] of cases) {
-      const mock = await startServer(async (req, res) => {
-        if (req.method === 'POST') await readBody(req)
-        sendJson(res, status, { error: { code, message } })
-      })
-      const store = makeStore({
-        'fatiaoai-oauth': oauthCred({ access: 'access-secret', extra: { origin: mock.origin } }),
-      })
+    for (const method of ['email_login', 'steam_bind', 'steam_link_existing']) {
       await assert.rejects(
-        () =>
-          sendFatiaoAiSteamBindEmailCode('a@b.c', {
-            origin: mock.origin,
-            credentialStore: store,
-            getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'ticket-secret' }),
-          }),
-        (err) =>
-          err instanceof Error &&
-          err.message.startsWith(`${code}:`) &&
-          !err.message.includes('ticket-secret') &&
-          !err.message.includes('access-secret') &&
-          err.message.includes('***'),
+        () => adapter.login(loginContext({ method })),
+        /E_AUTH_METHOD_DISABLED: Email and password sign-in is disabled\. Sign in with Google, GitHub, or Steam\./,
+        `${method} must be rejected`,
       )
     }
-  })
-
-  await test('sendFatiaoAiSteamBindEmailCode: ticket/email failures map before network', async () => {
-    let calls = 0
-    const mock = await startServer(async (_req, res) => {
-      calls++
-      sendJson(res, 500, {})
-    })
-    const store = makeStore()
-    await assert.rejects(
-      () =>
-        sendFatiaoAiSteamBindEmailCode('a@b.c', {
-          origin: mock.origin,
-          credentialStore: store,
-          getSteamAuthTicket: async () => ({ ok: false, reason: 'no-steam' }),
-        }),
-      /E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable \(no-steam\)/,
-    )
-    await assert.rejects(
-      () =>
-        sendFatiaoAiSteamBindEmailCode('a@b.c', {
-          origin: mock.origin,
-          credentialStore: store,
-          getSteamAuthTicket: async () => {
-            throw new Error('steam offline')
-          },
-        }),
-      /E_STEAM_TICKET_UNAVAILABLE:/,
-    )
-    await assert.rejects(
-      () =>
-        sendFatiaoAiSteamBindEmailCode('not-an-email', {
-          origin: mock.origin,
-          credentialStore: store,
-          getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'x' }),
-        }),
-      /E_INVALID_BODY: Valid email is required/,
-    )
-    assert.equal(calls, 0)
-  })
-
-  // ───────────────────────────────────────────────────────────────────────────
-  // login — email_login
-  // ───────────────────────────────────────────────────────────────────────────
-
-  await test('login email_login: authenticates via /api/auth/desktop/email/login without minting a consumer key', async () => {
-    const state = { keyCalls: 0 }
-    const mock = await startServer(async (req, res) => {
-      const body = req.method === 'POST' ? await readBody(req) : ''
-      if (req.url === '/api/auth/desktop/email/login') {
-        state.loginBody = JSON.parse(body)
-        sendJson(res, 200, {
-          accessToken: 'email-access',
-          refreshToken: 'email-refresh',
-          expiresIn: 1800,
-          user: { email: 'existing@example.com' },
-        })
-        return
-      }
-      if (req.url === '/api/auth/email/login') {
-        state.legacyLoginHit = true
-        sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: 'wrong endpoint' } })
-        return
-      }
-      if (req.url === '/v2/account/keys') {
-        state.keyCalls++
-        sendJson(res, 200, { key: { id: 'key_email' }, secret: 'sk-fa-email-key' })
-        return
-      }
-      sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: 'not found' } })
-    })
-
-    const store = makeStore()
-    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
-    await adapter.login(loginContext({ method: 'email_login', email: 'existing@example.com', password: 'supersecret' }))
-
-    assert.deepEqual(state.loginBody, { email: 'existing@example.com', password: 'supersecret' })
-    assert.equal(state.legacyLoginHit, undefined, 'must use /api/auth/desktop/email/login, not the old endpoint')
-    assert.equal(state.keyCalls, 0, 'email_login must not call /v2/account/keys')
-    const cred = store.data.get('fatiaoai-oauth')
-    assert.equal(cred.access, 'email-access')
-    assert.equal(cred.refresh, 'email-refresh')
-    assert.equal(cred.email, 'existing@example.com')
-    assert.equal(cred.plan, 'FatiaoAI')
-    assert.equal('consumerApiKey' in cred.extra, false, 'email_login must not persist consumerApiKey')
-    assert.equal('consumerKeyId' in cred.extra, false, 'email_login must not persist consumerKeyId')
-  })
-
-  await test('login email_login: invalid credentials map cleanly without echoing the password', async () => {
-    const mock = await startServer(async (_req, res) => {
-      sendJson(res, 401, { error: { code: 'E_INVALID_CREDENTIALS', message: 'wrong password supersecret' } })
-    })
-    const store = makeStore()
-    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
-    let thrown
-    try {
-      await adapter.login(loginContext({ method: 'email_login', email: 'a@b.c', password: 'supersecret' }))
-    } catch (err) {
-      thrown = err
-    }
-    assert.ok(thrown)
-    assert.match(thrown.message, /^E_INVALID_CREDENTIALS:/)
-    assert.equal(thrown.message.includes('supersecret'), false)
+    assert.equal(calls, 0, 'retired methods must never reach the network')
+    assert.equal(ticketCalls, 0, 'retired methods must never request a Steam ticket')
     assert.equal(store.data.has('fatiaoai-oauth'), false)
+    await stopServer(mock.server)
   })
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -2063,7 +2125,7 @@ try {
     )
   })
   // ───────────────────────────────────────────────────────────────────────────
-  // steam_ticket login + steam_bind while signed in + auto-connect
+  // steam_ticket login + auto-connect
   // ───────────────────────────────────────────────────────────────────────────
 
   await test('login steam_ticket: no email/password, persona label, FatiaoAI plan, forwards with OAuth access', async () => {
@@ -2172,237 +2234,6 @@ try {
     await assert.rejects(() => noTicket.login(loginContext({ method: 'steam_ticket' })), /E_NO_STEAM: Steam auth ticket unavailable/)
   })
 
-  await test('login steam_bind while signed in via steam_ticket: sends existing Bearer, revokes legacy key, upgrades to Steam+email', async () => {
-    const state = { bindAuth: null, bindBody: null, keyCalls: 0, revokePath: null, revokeAuth: null }
-    const mock = await startServer(async (req, res) => {
-      const body = req.method === 'POST' ? await readBody(req) : ''
-      if (req.url === '/api/auth/steam/bind-email') {
-        state.bindAuth = req.headers.authorization
-        state.bindBody = JSON.parse(body)
-        sendJson(res, 200, {
-          accessToken: 'bound-access',
-          refreshToken: 'bound-refresh',
-          expiresIn: 3600,
-          user: { email: 'bound@example.com' },
-          steam: { steamid64: '76561198000000001', permanent: true },
-        })
-        return
-      }
-      if (req.url.startsWith('/v2/account/keys/')) {
-        state.revokePath = req.url
-        state.revokeAuth = req.headers.authorization
-        sendJson(res, 200, {})
-        return
-      }
-      if (req.url === '/v2/account/keys') {
-        state.keyCalls++
-        sendJson(res, 201, { key: { id: 'key_new' }, secret: 'sk-fa-new-key' })
-        return
-      }
-      sendJson(res, 404, {})
-    })
-    const store = makeStore()
-    await store.modify('fatiaoai-oauth', async () => ({
-      type: 'oauth',
-      access: 'existing-steam-access',
-      refresh: 'existing-steam-refresh',
-      expires: Date.now() + 3600_000,
-      accountLabel: 'Steam Player One',
-      plan: 'FatiaoAI',
-      extra: { origin: mock.origin, consumerApiKey: 'sk-fa-existing-key', consumerKeyId: 'key_existing', steamId64: '76561198000000001', authMethod: 'steam_ticket' },
-    }))
-    const adapter = createFatiaoAiOAuthAdapter({
-      origin: mock.origin,
-      credentialStore: store,
-      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'tickethex789' }),
-    })
-    await adapter.login(loginContext({ method: 'steam_bind', email: 'bound@example.com', password: 'supersecret', code: '123456' }))
-    assert.equal(state.bindAuth, 'Bearer existing-steam-access')
-    assert.deepEqual(state.bindBody, { email: 'bound@example.com', password: 'supersecret', code: '123456', ticket: 'tickethex789' })
-    assert.equal(state.keyCalls, 0, 'steam_bind must not mint a consumer key')
-    const cred = store.data.get('fatiaoai-oauth')
-    assert.equal(cred.access, 'bound-access')
-    assert.equal(cred.email, 'bound@example.com')
-    assert.equal(cred.accountLabel, 'bound@example.com')
-    assert.equal(cred.plan, 'Steam')
-    assert.equal('consumerApiKey' in cred.extra, false, 'steam_bind must not persist consumerApiKey')
-    assert.equal('consumerKeyId' in cred.extra, false, 'steam_bind must not persist consumerKeyId')
-    assert.equal(cred.extra.authMethod, 'steam_bind')
-    await waitFor(() => state.revokePath === '/v2/account/keys/key_existing/revoke')
-    assert.equal(state.revokeAuth, 'Bearer bound-access')
-  })
-
-  await test('login steam_link_existing: uses email code instead of password, no consumer keys, persists target email account', async () => {
-    const state = { linkBody: null, linkAuth: null, keyCalls: 0, revokePath: null, revokeAuth: null }
-    const mock = await startServer(async (req, res) => {
-      const body = req.method === 'POST' ? await readBody(req) : ''
-      if (req.url === '/api/auth/steam/link-existing-email') {
-        state.linkBody = JSON.parse(body)
-        state.linkAuth = req.headers.authorization
-        sendJson(res, 200, {
-          accessToken: 'existing-email-access',
-          refreshToken: 'existing-email-refresh',
-          expiresIn: 3600,
-          user: { email: 'existing@example.com' },
-          steam: { steamid64: '76561198000000002', permanent: false },
-        })
-        return
-      }
-      if (req.url.startsWith('/v2/account/keys/')) {
-        state.revokePath = req.url
-        state.revokeAuth = req.headers.authorization
-        sendJson(res, 200, {})
-        return
-      }
-      if (req.url === '/v2/account/keys') {
-        state.keyCalls++
-        sendJson(res, 201, { key: { id: 'key_bad' }, secret: 'sk-fa-bad' })
-        return
-      }
-      sendJson(res, 404, {})
-    })
-    const store = makeStore()
-    await store.modify('fatiaoai-oauth', async () => ({
-      type: 'oauth',
-      access: 'steam-signed-in-access',
-      refresh: 'steam-signed-in-refresh',
-      expires: Date.now() + 3600_000,
-      accountLabel: 'Steam Player',
-      plan: 'Steam',
-      extra: { origin: mock.origin, consumerKeyId: 'key_old_link' },
-    }))
-    const adapter = createFatiaoAiOAuthAdapter({
-      origin: mock.origin,
-      credentialStore: store,
-      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'link-existing-ticket' }),
-    })
-    await adapter.login(
-      loginContext({ method: 'steam_link_existing', email: ' existing@example.com ', code: ' 123456 ' }),
-    )
-    assert.equal(state.linkAuth, 'Bearer steam-signed-in-access')
-    assert.deepEqual(state.linkBody, {
-      email: 'existing@example.com',
-      code: '123456',
-      ticket: 'link-existing-ticket',
-    })
-    assert.equal('password' in state.linkBody, false, 'steam_link_existing must not send a password')
-    assert.equal(state.keyCalls, 0, 'steam_link_existing must not call /v2/account/keys')
-    const cred = store.data.get('fatiaoai-oauth')
-    assert.equal(cred.access, 'existing-email-access')
-    assert.equal(cred.email, 'existing@example.com')
-    assert.equal(cred.accountLabel, 'existing@example.com')
-    assert.equal(cred.plan, 'FatiaoAI')
-    assert.equal(cred.extra.authMethod, 'steam_link_existing')
-    assert.equal(cred.extra.steamId64, '76561198000000002')
-    assert.equal('consumerApiKey' in cred.extra, false)
-    assert.equal('consumerKeyId' in cred.extra, false)
-    await waitFor(() => state.revokePath === '/v2/account/keys/key_old_link/revoke')
-    assert.equal(state.revokeAuth, 'Bearer existing-email-access')
-  })
-
-  await test('login steam_link_existing: signed-in Bearer-only fallback when Steam ticket is unavailable', async () => {
-    const state = {}
-    const mock = await startServer(async (req, res) => {
-      const body = req.method === 'POST' ? await readBody(req) : ''
-      if (req.url === '/api/auth/steam/link-existing-email') {
-        state.body = JSON.parse(body)
-        state.auth = req.headers.authorization
-        sendJson(res, 200, {
-          accessToken: 'bearer-only-access',
-          refreshToken: 'bearer-only-refresh',
-          expiresIn: 3600,
-          user: { email: 'bearer@example.com' },
-        })
-        return
-      }
-      sendJson(res, 404, {})
-    })
-    const store = makeStore({
-      'fatiaoai-oauth': oauthCred({ access: 'existing-bearer-access', extra: { origin: mock.origin } }),
-    })
-    const adapter = createFatiaoAiOAuthAdapter({
-      origin: mock.origin,
-      credentialStore: store,
-      getSteamAuthTicket: async () => ({ ok: false, reason: 'no-steam' }),
-    })
-    await adapter.login(loginContext({ method: 'steam_link_existing', email: 'bearer@example.com', code: '123456' }))
-    assert.equal(state.auth, 'Bearer existing-bearer-access')
-    assert.deepEqual(state.body, { email: 'bearer@example.com', code: '123456' })
-
-    // Not signed in + no ticket still fails with the canonical code.
-    const unsignedAdapter = createFatiaoAiOAuthAdapter({
-      origin: mock.origin,
-      credentialStore: makeStore(),
-      getSteamAuthTicket: async () => ({ ok: false, reason: 'no-steam' }),
-    })
-    await assert.rejects(
-      () => unsignedAdapter.login(loginContext({ method: 'steam_link_existing', email: 'a@b.c', code: '123456' })),
-      /E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable \(no-steam\)/,
-    )
-  })
-
-  await test('login steam_link_existing: rejects missing/short code without requiring a password', async () => {
-    const store = makeStore()
-    let calls = 0
-    const mock = await startServer(async (_req, res) => {
-      calls++
-      sendJson(res, 500, {})
-    })
-    const adapter = createFatiaoAiOAuthAdapter({
-      origin: mock.origin,
-      credentialStore: store,
-      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'deadbeef' }),
-    })
-    await assert.rejects(
-      () => adapter.login(loginContext({ method: 'steam_link_existing', email: 'a@b.c' })),
-      /E_INVALID_BODY: Email verification code is required/,
-    )
-    await assert.rejects(
-      () => adapter.login(loginContext({ method: 'steam_link_existing', email: 'a@b.c', code: ' 12 ' })),
-      /E_INVALID_BODY: Email verification code is required/,
-    )
-    assert.equal(calls, 0)
-    assert.equal(store.data.has('fatiaoai-oauth'), false)
-  })
-
-  await test('login steam_link_existing: preserves canonical codes and redacts code/ticket/Bearer', async () => {
-    const cases = [
-      [400, 'E_INVALID_CODE'],
-      [409, 'E_IDENTITY_TAKEN'],
-      [409, 'E_STEAM_ALREADY_LINKED'],
-    ]
-    for (const [status, code] of cases) {
-      const mock = await startServer(async (_req, res) => {
-        sendJson(res, status, {
-          error: {
-            code,
-            message: `failed for 654321 ticket link-secret-ticket with token link-secret-access`,
-          },
-        })
-      })
-      const store = makeStore({
-        'fatiaoai-oauth': oauthCred({ access: 'link-secret-access', extra: { origin: mock.origin } }),
-      })
-      const adapter = createFatiaoAiOAuthAdapter({
-        origin: mock.origin,
-        credentialStore: store,
-        getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'link-secret-ticket' }),
-      })
-      let thrown
-      try {
-        await adapter.login(loginContext({ method: 'steam_link_existing', email: 'a@b.c', code: '654321' }))
-      } catch (err) {
-        thrown = err
-      }
-      assert.ok(thrown, `${code} must reject`)
-      assert.match(thrown.message, new RegExp(`^${code}:`), `${code} must be preserved`)
-      assert.equal(thrown.message.includes('654321'), false, 'code must not leak')
-      assert.equal(thrown.message.includes('link-secret-ticket'), false, 'ticket must not leak')
-      assert.equal(thrown.message.includes('link-secret-access'), false, 'Bearer token must not leak')
-      assert.equal(store.data.get('fatiaoai-oauth').access, 'link-secret-access')
-    }
-  })
-
   await test('readQuota: permanentOwner fallback drives Steam plan and bonus note has steamPermanent + hasEmail', async () => {
     const mock = await startServer(async (_req, res) => {
       sendJson(res, 200, {
@@ -2470,18 +2301,15 @@ try {
   await test('logout sets opt-out; manual login clears it; auto-connect skips opted-out / signed-in / no-steam', async () => {
     const dir = join(tempRoot, 'ac-main')
     mkdirSync(dir, { recursive: true })
-    const state = { keyCalls: 0, legacyLoginHit: false }
+    const state = { keyCalls: 0 }
     const mock = await startServer(async (req, res) => {
       const body = req.method === 'POST' ? await readBody(req) : ''
       if (req.url === '/v2/account/keys/key%2Flogout/revoke' || req.url.startsWith('/v2/account/keys/')) { sendJson(res, 200, {}); return }
       if (req.url === '/api/auth/logout') { sendJson(res, 200, {}); return }
-      if (req.url === '/api/auth/desktop/email/login') {
-        sendJson(res, 200, { accessToken: 'manual-access', refreshToken: 'manual-refresh', expiresIn: 3600, user: { email: 'manual@example.com' } })
-        return
-      }
-      if (req.url === '/api/auth/email/login') {
-        state.legacyLoginHit = true
-        sendJson(res, 404, {})
+      if (req.url === '/api/auth/steam/ticket') {
+        // Manual Steam one-click sign-in (the only interactive/one-click path).
+        state.ticketBody = JSON.parse(body)
+        sendJson(res, 200, { accessToken: 'manual-access', refreshToken: 'manual-refresh', expiresIn: 3600 })
         return
       }
       if (req.url === '/v2/account/keys') { state.keyCalls++; sendJson(res, 201, { key: { id: 'key_manual' }, secret: 'sk-fa-manual' }); return }
@@ -2510,14 +2338,21 @@ try {
     assert.equal(ticketCalls, 0)
     assert.equal(loginCalls, 0)
 
-    // manual login clears opt-out
-    await adapter.login({ ...loginContext({ method: 'email_login', email: 'manual@example.com', password: 'supersecret' }), dataRoot: dir })
+    // manual Steam sign-in clears opt-out
+    const manualAdapter = createFatiaoAiOAuthAdapter({
+      origin: mock.origin,
+      credentialStore: store,
+      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'manual-ticket' }),
+      getSteamPersonaName: async () => 'Manual Player',
+    })
+    await manualAdapter.login({ ...loginContext({ method: 'steam_ticket' }), dataRoot: dir })
+    assert.deepEqual(state.ticketBody, { ticket: 'manual-ticket' })
     assert.equal(isFatiaoAiAutoConnectOptedOut(dir), false)
     assert.equal(existsSync(join(dir, FATIAOAI_AUTOCONNECT_OPTOUT_FILENAME)), false)
-    assert.equal(state.legacyLoginHit, false, 'manual login uses /api/auth/desktop/email/login')
     assert.equal(state.keyCalls, 0, 'manual login must not mint a consumer key')
     const manualCred = store.data.get('fatiaoai-oauth')
     assert.equal(manualCred.access, 'manual-access')
+    assert.equal(manualCred.extra.authMethod, 'steam_ticket')
     assert.equal('consumerApiKey' in manualCred.extra, false)
     assert.equal('consumerKeyId' in manualCred.extra, false)
 

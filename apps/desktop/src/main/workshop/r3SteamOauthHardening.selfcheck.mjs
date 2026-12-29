@@ -338,7 +338,7 @@ try {
     registry.registerOAuthAdapter({
       id: 'fatiaoai-oauth',
       displayName: 'FatiaoAI',
-      authKinds: ['email_password'],
+      authKinds: ['pkce'],
       quotaSupport: 'active',
       defaultApi: 'openai-completions',
       login: async () => {},

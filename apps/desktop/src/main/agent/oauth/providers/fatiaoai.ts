@@ -1,12 +1,16 @@
 /**
  * FatiaoAI OAuth adapter — id: 'fatiaoai-oauth'.
+/**
+ * FatiaoAI OAuth adapter — id: 'fatiaoai-oauth'.
  *
- * FatiaoAI accounts are email + password accounts that may be linked to Steam.
- * Three sign-in methods share the same console session contract:
- *   - `steam_ticket`:  POST /api/auth/steam/ticket         (Steam ticket, auto-connect)
- *   - `steam_bind`:    POST /api/auth/steam/bind-email     (Steam ticket + email + password + email code)
- *   - bind email code: POST /api/auth/steam/bind-email/code (Steam ticket + email)
- *   - `email_login`:   POST /api/auth/desktop/email/login  (email + password; desktop OAuth session)
+ * FatiaoAI sign-in is Steam-only; email/password login and Steam email binding
+ * were retired. Two flows share the same server-side session payload:
+ *  - `steam_ticket`: POST /api/auth/steam/ticket (local Steam session ticket,
+ *    one-click sign-in / background auto-connect);
+ *  - browser OAuth PKCE (`google` / `github` / `steam_web` / `browser_oauth`,
+ *    the default): a loopback `http://127.0.0.1:<port>/callback` listener plus
+ *    a manual callback-URL / one-time-code paste fallback, exchanged at
+ *    `POST /api/auth/exchange` with the PKCE verifier (S256).
  *
  * Inference uses the OAuth `access` token directly: the local OAuth gateway
  * forwards `/oauth/v1/*` model calls with `Authorization: Bearer <accessToken>`
@@ -28,6 +32,8 @@
  *    so offline selfchecks can stub it.
  */
 
+import * as http from 'node:http'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Credential } from '@earendil-works/pi-ai'
@@ -165,94 +171,14 @@ export interface CreateFatiaoAiAdapterOptions {
   getSteamAuthTicket?: (opts?: { force?: boolean }) => Promise<FatiaoSteamTicketResult>
   /** Injectable Steam persona-name reader for the steam_ticket account label. */
   getSteamPersonaName?: () => Promise<string | undefined>
+  /**
+   * Loopback callback port for browser PKCE sign-in. Defaults to `0`, letting
+   * the OS assign an ephemeral port; tests may inject a fixed port or `0`.
+   */
+  callbackPort?: number
 }
 
 export type FatiaoAiAdapterOptions = CreateFatiaoAiAdapterOptions
-
-export async function sendFatiaoAiSteamBindEmailCode(
-  email: string,
-  opts?: FatiaoAiAdapterOptions & { signal?: AbortSignal },
-): Promise<{ sent: true; cooldownSeconds: number; accountExists: boolean }> {
-  const trimmedEmail = typeof email === 'string' ? email.trim() : ''
-  if (trimmedEmail.length === 0 || !trimmedEmail.includes('@')) {
-    throw new Error('E_INVALID_BODY: Valid email is required')
-  }
-  const origin = resolveFatiaoAiOrigin(opts?.origin, opts?.env)
-  const doFetch: typeof globalThis.fetch =
-    opts?.fetchFn ?? ((input, init) => globalThis.fetch(input, init))
-  const store = opts?.credentialStore ?? getOAuthCredentialStore()
-  const secrets: (string | undefined)[] = []
-
-  let existingAccess: string | undefined
-  if (store) {
-    try {
-      const existing = await store.read('fatiaoai-oauth')
-      if (existing && existing.type === 'oauth') {
-        existingAccess = asString((existing as unknown as OAuthStoredCredential).access)
-      }
-    } catch {
-      existingAccess = undefined
-    }
-  }
-  if (existingAccess) secrets.push(existingAccess)
-
-  let ticketResult: FatiaoSteamTicketResult
-  try {
-    if (opts?.getSteamAuthTicket) {
-      ticketResult = await opts.getSteamAuthTicket()
-    } else {
-      const { getSteamAuthTicketAsync } = await import('../../../workshop/steamProfile')
-      ticketResult = await getSteamAuthTicketAsync()
-    }
-  } catch (err) {
-    if (!existingAccess) {
-      const reason = sanitizeOAuthError(errorText(err)) || 'no-steam'
-      throw new Error(`E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`)
-    }
-    // Signed-in fallback: send with Bearer only when local Steam is absent.
-    ticketResult = { ok: false, reason: sanitizeOAuthError(errorText(err)) || 'no-steam' }
-  }
-  const ticketHex =
-    ticketResult?.ok &&
-    typeof ticketResult.ticketHex === 'string' &&
-    ticketResult.ticketHex.length > 0
-      ? ticketResult.ticketHex
-      : undefined
-  if (!ticketHex && !existingAccess) {
-    const reason = ticketResult?.reason ?? 'no-steam'
-    throw new Error(`E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`)
-  }
-  if (ticketHex) secrets.push(ticketHex)
-
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  }
-  if (existingAccess) headers.Authorization = `Bearer ${existingAccess}`
-  const res = await fetchWithDeadline(
-    doFetch,
-    `${origin}/api/auth/steam/bind-email/code`,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(ticketHex ? { email: trimmedEmail, ticket: ticketHex } : { email: trimmedEmail }),
-      redirect: 'error',
-    },
-    API_TIMEOUT_MS,
-    opts?.signal,
-  )
-  if (!res.ok) {
-    const mapped = await readApiError(res, secrets)
-    throw new Error(`${mapped.code}: ${mapped.message}`)
-  }
-  const payload = asRecord(await res.json().catch(() => undefined))
-  const rawCooldown = payload.cooldownSeconds
-  const cooldownSeconds =
-    typeof rawCooldown === 'number' && Number.isFinite(rawCooldown) && rawCooldown > 0
-      ? rawCooldown
-      : 60
-  return { sent: true, cooldownSeconds, accountExists: payload.accountExists === true }
-}
 
 export const FATIAOAI_AUTOCONNECT_OPTOUT_FILENAME = 'fatiaoai-autoconnect-optout.json'
 
@@ -318,7 +244,7 @@ type FatiaoSessionResponse = {
   token?: string
   refreshToken?: string
   expiresIn?: number
-  user?: { email?: string }
+  user?: { email?: string; displayName?: string }
   steam?: { steamid64?: string | number; steamId64?: string | number; permanent?: boolean; permanentOwner?: boolean; linked?: boolean }
   steamid?: string | number
   balances?: FatiaoBalances
@@ -378,6 +304,273 @@ function normalizeOrigin(raw: string, source: string): string {
     throw new Error(`${source} must use https (http is allowed only for loopback hosts)`)
   }
   return url.origin
+}
+
+/** Locales the FatiaoAI web sign-in page accepts on `/api/auth/desktop/start?lang=`. */
+export const FATIAO_WEB_LOCALES = ['en', 'zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de'] as const
+
+/** Normalise a UI language to a FatiaoAI web locale; unknown values are dropped. */
+export function normalizeFatiaoWebLocale(raw: string | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (trimmed === '') return undefined
+  const lowered = trimmed.toLowerCase()
+  return FATIAO_WEB_LOCALES.find((locale) => locale.toLowerCase() === lowered)
+}
+
+/**
+ * Retired sign-in methods. FatiaoAI is Steam-only now: email/password login and
+ * Steam email binding endpoints no longer exist server-side, so the adapter
+ * fails closed with a canonical code instead of posting to a dead endpoint.
+ */
+const RETIRED_FATIAO_SIGNIN_METHODS = new Set(['email_login', 'steam_bind', 'steam_link_existing'])
+
+/** Browser PKCE exchange codes are opaque base64url-ish one-time tokens. */
+const FATIAO_EXCHANGE_CODE_PATTERN = /^[A-Za-z0-9_-]{10,512}$/
+
+/**
+ * Minimal bilingual landing page served by the loopback listener. It never
+ * echoes the authorization code, state or verifier.
+ */
+const FATIAO_CALLBACK_SUCCESS_HTML = [
+  '<!doctype html>',
+  '<html lang="en">',
+  '<head>',
+  '<meta charset="utf-8">',
+  '<meta name="viewport" content="width=device-width, initial-scale=1">',
+  '<title>Fatiao Agent</title>',
+  '<style>',
+  'body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;',
+  'font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#0f1115;color:#f5f6f8}',
+  'main{max-width:32rem;padding:2rem;text-align:center}',
+  'h1{font-size:1.125rem;font-weight:600;margin:0 0 1rem;letter-spacing:.01em}',
+  'p{margin:.35rem 0;color:#a8adb8;font-size:.95rem;line-height:1.5}',
+  '</style>',
+  '</head>',
+  '<body><main>',
+  '<h1 lang="zh">登录成功，请返回 Fatiao Agent</h1>',
+  '<p lang="zh">你可以关闭此页面并返回 Fatiao Agent。</p>',
+  '<p lang="en">Sign-in complete — you may close this tab and return to Fatiao Agent.</p>',
+  '</main></body>',
+  '</html>',
+].join('')
+
+function fatiaoAbortError(): Error {
+  const err = new Error('Login cancelled')
+  err.name = 'AbortError'
+  return err
+}
+
+/**
+ * Constant-time comparison of a CSRF state value against the expected one.
+ * Both sides are hashed first so differing lengths cannot short-circuit.
+ */
+function safeStateEqual(received: string, expected: string): boolean {
+  if (typeof received !== 'string' || received.length === 0) return false
+  const left = createHash('sha256').update(received).digest()
+  const right = createHash('sha256').update(expected).digest()
+  return timingSafeEqual(left, right)
+}
+
+/**
+ * Extract the one-time exchange code from a manual callback paste.
+ *
+ * Accepts a full callback URL (`http(s)://…/callback?code=…&state=…`), the
+ * custom `fatiao://` scheme, a bare query string, or a raw code. A `state`
+ * present in the input MUST match the expected state; secrets (code, state)
+ * are never echoed back in a thrown message.
+ */
+export function parseFatiaoCallbackInput(raw: string, expectedState: string): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : ''
+  if (trimmed === '') {
+    throw new Error('E_EXCHANGE_CODE_INVALID: No sign-in callback or code was provided')
+  }
+  let code = ''
+  let providedState: string | undefined
+  if (/^(https?|fatiao):\/\//i.test(trimmed)) {
+    let parsed: URL
+    try {
+      parsed = new URL(trimmed)
+    } catch {
+      throw new Error('E_EXCHANGE_CODE_INVALID: The pasted callback URL is not valid')
+    }
+    code = parsed.searchParams.get('code') ?? ''
+    const state = parsed.searchParams.get('state')
+    providedState = state === null ? undefined : state
+  } else if (trimmed.includes('code=')) {
+    const questionMark = trimmed.indexOf('?')
+    const query = questionMark >= 0 ? trimmed.slice(questionMark + 1) : trimmed
+    const params = new URLSearchParams(query)
+    code = params.get('code') ?? ''
+    const state = params.get('state')
+    providedState = state === null ? undefined : state
+  } else {
+    code = trimmed
+  }
+  if (providedState !== undefined && !safeStateEqual(providedState, expectedState)) {
+    throw new Error('E_STATE_INVALID: Sign-in state did not match; please start the sign-in again')
+  }
+  if (!FATIAO_EXCHANGE_CODE_PATTERN.test(code)) {
+    throw new Error('E_EXCHANGE_CODE_INVALID: The pasted sign-in code is not valid')
+  }
+  return code
+}
+
+/** Build the FatiaoAI browser-PKCE start URL (PKCE S256 + CSRF state + provider hint). */
+export function buildFatiaoAiStartUrl(params: {
+  origin: string
+  port: number
+  codeChallenge: string
+  state: string
+  method?: string
+  lang?: string
+}): string {
+  const url = new URL(`${params.origin}/api/auth/desktop/start`)
+  url.searchParams.set('redirect', `http://127.0.0.1:${params.port}/callback`)
+  url.searchParams.set('code_challenge', params.codeChallenge)
+  url.searchParams.set('code_challenge_method', 'S256')
+  url.searchParams.set('state', params.state)
+  const provider =
+    params.method === 'google' ? 'google' : params.method === 'github' ? 'github' : params.method === 'steam_web' ? 'steam' : undefined
+  if (provider) url.searchParams.set('provider', provider)
+  const lang = normalizeFatiaoWebLocale(params.lang)
+  if (lang) url.searchParams.set('lang', lang)
+  return url.toString()
+}
+
+type FatiaoLoopbackCallback = {
+  server: http.Server
+  port: number
+  /** Resolves with the verified one-time code from `GET /callback`. */
+  result: Promise<string>
+  /** Idempotent teardown; always called from `finally`. */
+  close: () => void
+}
+
+/**
+ * Start the loopback OAuth callback listener on 127.0.0.1 only.
+ *
+ * Pins CSRF (`state`, constant-time compare), validates the code shape, and
+ * never echoes the code/state in the response body. The caller owns teardown:
+ * `close()` must run in a `finally` so the socket is released on success,
+ * abort, error and manual-paste wins alike.
+ */
+async function startFatiaoCallbackServer(
+  expectedState: string,
+  preferredPort: number,
+  signal: AbortSignal,
+): Promise<FatiaoLoopbackCallback> {
+  let resolveCode!: (code: string) => void
+  let rejectCode!: (err: Error) => void
+  const result = new Promise<string>((resolve, reject) => {
+    resolveCode = resolve
+    rejectCode = reject
+  })
+  // Nobody may await yet (manual paste can win first); keep node quiet.
+  result.catch(() => {})
+
+  const server = http.createServer((req, res) => {
+    try {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      if (req.method !== 'GET' || url.pathname !== '/callback') {
+        res.statusCode = 404
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+        res.end('Not found')
+        return
+      }
+      const code = url.searchParams.get('code') ?? ''
+      const receivedState = url.searchParams.get('state') ?? ''
+      if (!safeStateEqual(receivedState, expectedState)) {
+        res.statusCode = 400
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+        res.end('Invalid state. You can close this window.')
+        rejectCode(new Error('E_STATE_INVALID: Sign-in state did not match'))
+        return
+      }
+      if (!FATIAO_EXCHANGE_CODE_PATTERN.test(code)) {
+        res.statusCode = 400
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+        res.end('Missing or invalid code. You can close this window.')
+        rejectCode(new Error('E_EXCHANGE_CODE_INVALID: The sign-in callback did not include a valid code'))
+        return
+      }
+      res.statusCode = 200
+      res.setHeader('Content-Type', 'text/html; charset=utf-8')
+      res.setHeader('Cache-Control', 'no-store')
+      res.end(FATIAO_CALLBACK_SUCCESS_HTML)
+      resolveCode(code)
+    } catch (err) {
+      try {
+        res.statusCode = 500
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+        res.end('Sign-in failed. You can close this window.')
+      } catch {
+        // connection already gone
+      }
+      rejectCode(err instanceof Error ? err : new Error(String(err)))
+    }
+  })
+
+  const listen = (port: number): Promise<number> =>
+    new Promise<number>((resolve, reject) => {
+      const onError = (err: NodeJS.ErrnoException): void => {
+        server.removeListener('listening', onListening)
+        reject(err)
+      }
+      const onListening = (): void => {
+        server.removeListener('error', onError)
+        const addr = server.address()
+        if (addr && typeof addr === 'object') resolve(addr.port)
+        else reject(new Error('Callback server has no port'))
+      }
+      server.once('error', onError)
+      server.once('listening', onListening)
+      server.listen(port, '127.0.0.1')
+    })
+
+  let boundPort: number
+  try {
+    try {
+      boundPort = await listen(preferredPort)
+    } catch (firstErr) {
+      // A fixed test port may already be taken; fall back to an ephemeral one.
+      const code = (firstErr as NodeJS.ErrnoException).code
+      if (code === 'EADDRINUSE' || code === 'EACCES') boundPort = await listen(0)
+      else throw firstErr
+    }
+  } catch (bindError) {
+    // Never leak a half-open listener when binding fails outright.
+    try {
+      server.close(() => {})
+    } catch {
+      // already closed
+    }
+    throw bindError
+  }
+
+  const onAbort = (): void => rejectCode(fatiaoAbortError())
+  if (signal.aborted) onAbort()
+  else signal.addEventListener('abort', onAbort, { once: true })
+  void result.finally(() => signal.removeEventListener('abort', onAbort)).catch(() => {})
+
+  let closed = false
+  const close = (): void => {
+    if (closed) return
+    closed = true
+    signal.removeEventListener('abort', onAbort)
+    try {
+      server.close(() => {})
+    } catch {
+      // already closed
+    }
+    try {
+      server.closeAllConnections?.()
+    } catch {
+      // keep-alive sockets already gone
+    }
+  }
+
+  return { server, port: boundPort, result, close }
 }
 
 function redactMessage(message: string, secrets: readonly (string | undefined)[]): string {
@@ -829,6 +1022,7 @@ export async function fetchFatiaoAiPublicCatalog(opts?: {
 
 export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions): OAuthSubscriptionAdapter {
   const origin = resolveFatiaoAiOrigin(opts?.origin, opts?.env)
+  const callbackPort = opts?.callbackPort ?? 0
   const doFetch: typeof globalThis.fetch =
     opts?.fetchFn ?? ((input, init) => globalThis.fetch(input, init))
 
@@ -1048,65 +1242,23 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
   const adapter: OAuthSubscriptionAdapter = {
     id: 'fatiaoai-oauth',
     displayName: 'Fatiao AI',
-    authKinds: ['email_password'] as const,
+    authKinds: ['pkce'] as const,
     quotaSupport: 'active' as const,
     usageUrl: `${origin}/console`,
     defaultApi: 'openai-completions',
     defaultModelCompat: { ...FATIAOAI_OPENAI_COMPAT },
 
     async login(ctx: OAuthLoginContext): Promise<void> {
-      const method: string =
-        ctx.method === 'steam_ticket'
-          ? 'steam_ticket'
-          : ctx.method === 'email_login'
-            ? 'email_login'
-            : ctx.method === 'steam_link_existing'
-              ? 'steam_link_existing'
-              : 'steam_bind'
-      const email = typeof ctx.email === 'string' ? ctx.email.trim() : ''
-      const password = typeof ctx.password === 'string' ? ctx.password : ''
-      if (method !== 'steam_ticket') {
-        if (email.length === 0 || !email.includes('@')) {
-          throw new Error('E_INVALID_BODY: Valid email is required')
-        }
-        if (method === 'email_login' && password.length === 0) {
-          throw new Error('E_INVALID_BODY: Email and password are required')
-        }
-        if (method === 'steam_bind' && password.length < 8) {
-          throw new Error('E_INVALID_BODY: Password must be at least 8 characters')
-        }
-      }
-      let code = ''
-      if (method === 'steam_bind' || method === 'steam_link_existing') {
-        code = typeof ctx.code === 'string' ? ctx.code.trim() : ''
-        if (code.length < 4) {
-          throw new Error('E_INVALID_BODY: Email verification code is required')
-        }
+      const requestedMethod = typeof ctx.method === 'string' ? ctx.method.trim() : ''
+      const method = requestedMethod === '' ? 'browser_oauth' : requestedMethod
+      if (RETIRED_FATIAO_SIGNIN_METHODS.has(method)) {
+        throw new Error(
+          'E_AUTH_METHOD_DISABLED: Email and password sign-in is disabled. Sign in with Google, GitHub, or Steam.',
+        )
       }
 
       const store = resolveStore()
       const secrets: (string | undefined)[] = []
-      if (password) secrets.push(password)
-      if (code) secrets.push(code)
-
-      // For steam_bind / steam_link_existing while already signed in (e.g. via
-      // steam_ticket or email), read the existing credential BEFORE posting so
-      // we can attach its access token and reuse its consumer key cleanup.
-      let existingAccess: string | undefined
-      let existingConsumerKeyId: string | undefined
-      if (method === 'steam_bind' || method === 'steam_link_existing') {
-        try {
-          const existing = await store.read('fatiaoai-oauth')
-          if (existing && existing.type === 'oauth') {
-            const ex = existing as unknown as OAuthStoredCredential
-            existingAccess = asString(ex.access)
-            existingConsumerKeyId = asString(ex.extra?.consumerKeyId)
-          }
-        } catch {
-          existingAccess = undefined
-        }
-        if (existingAccess) secrets.push(existingAccess)
-      }
 
       // Background auto-connect must never clobber a manual sign-in/logout that
       // raced it: `autoConnect` is an internal marker threaded from
@@ -1150,92 +1302,78 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
           throw new Error(`${mapped.code}: ${mapped.message}`)
         }
         payload = asRecord(await res.json().catch(() => undefined))
-      } else if (method === 'steam_bind') {
-        let ticketResult: FatiaoSteamTicketResult
-        try {
-          ticketResult = await obtainTicket()
-        } catch (err) {
-          if (!existingAccess) {
-            const reason = sanitizeOAuthError(errorText(err)) || 'no-steam'
-            throw new Error(
-              `E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`,
-            )
-          }
-          ticketResult = { ok: false, reason: sanitizeOAuthError(errorText(err)) || 'no-steam' }
-        }
-        const ticketHex =
-          ticketResult?.ok &&
-          typeof ticketResult.ticketHex === 'string' &&
-          ticketResult.ticketHex.length > 0
-            ? ticketResult.ticketHex
-            : undefined
-        if (!ticketHex && !existingAccess) {
-          const reason = ticketResult?.reason ?? 'no-steam'
-          throw new Error(`E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`)
-        }
-        if (ticketHex) secrets.push(ticketHex)
-        const bindBody: Record<string, unknown> = { email, password, code }
-        if (ticketHex) bindBody.ticket = ticketHex
-        const res = await postJson(
-          '/api/auth/steam/bind-email',
-          bindBody,
-          existingAccess,
-          ctx.signal,
-          API_TIMEOUT_MS,
-        )
-        if (!res.ok) {
-          const mapped = await readApiError(res, secrets)
-          throw new Error(`${mapped.code}: ${mapped.message}`)
-        }
-        payload = asRecord(await res.json().catch(() => undefined))
-      } else if (method === 'steam_link_existing') {
-        let ticketHex: string | undefined
-        let reason = 'no-steam'
-        try {
-          const ticketResult = await obtainTicket()
-          if (
-            ticketResult?.ok &&
-            typeof ticketResult.ticketHex === 'string' &&
-            ticketResult.ticketHex.length > 0
-          ) {
-            ticketHex = ticketResult.ticketHex
-          } else {
-            reason = ticketResult?.reason ?? 'no-steam'
-          }
-        } catch (err) {
-          reason = sanitizeOAuthError(errorText(err)) || 'no-steam'
-        }
-        if (!ticketHex && !existingAccess) {
-          throw new Error(`E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`)
-        }
-        if (ticketHex) secrets.push(ticketHex)
-        const linkBody: Record<string, unknown> = { email, code }
-        if (ticketHex) linkBody.ticket = ticketHex
-        const res = await postJson(
-          '/api/auth/steam/link-existing-email',
-          linkBody,
-          existingAccess,
-          ctx.signal,
-          API_TIMEOUT_MS,
-        )
-        if (!res.ok) {
-          const mapped = await readApiError(res, secrets)
-          throw new Error(`${mapped.code}: ${mapped.message}`)
-        }
-        payload = asRecord(await res.json().catch(() => undefined))
       } else {
-        const res = await postJson(
-          '/api/auth/desktop/email/login',
-          { email, password },
-          undefined,
-          ctx.signal,
-          API_TIMEOUT_MS,
-        )
-        if (!res.ok) {
-          const mapped = await readApiError(res, secrets)
-          throw new Error(`${mapped.code}: ${mapped.message}`)
+        // Browser OAuth PKCE (google / github / steam_web / browser_oauth):
+        // loopback 127.0.0.1 callback plus a manual paste fallback.
+        const codeVerifier = randomBytes(32).toString('base64url')
+        const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url')
+        const state = randomBytes(24).toString('base64url')
+        secrets.push(codeVerifier)
+        if (ctx.signal?.aborted) throw fatiaoAbortError()
+
+        let loopback: FatiaoLoopbackCallback | undefined
+        try {
+          loopback = await startFatiaoCallbackServer(state, callbackPort, ctx.signal)
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') throw err
+          // No loopback listener (exotic bind failure): manual paste still works.
+          loopback = undefined
         }
-        payload = asRecord(await res.json().catch(() => undefined))
+
+        try {
+          const startUrl = buildFatiaoAiStartUrl({
+            origin,
+            port: loopback?.port ?? callbackPort,
+            codeChallenge,
+            state,
+            method,
+            lang: ctx.lang,
+          })
+          ctx.notify({ type: 'auth_url', url: startUrl })
+          if (ctx.openExternal) {
+            try {
+              await ctx.openExternal(startUrl)
+            } catch {
+              // Opening the browser is best-effort; manual paste still works.
+            }
+          }
+
+          const promptForCode = (async (): Promise<string> => {
+            const input = await ctx.prompt({
+              type: 'text',
+              message:
+                'Complete sign-in in your browser, or paste the callback URL / one-time code here:',
+              placeholder: 'http://127.0.0.1:.../callback?code=...&state=...',
+              signal: ctx.signal,
+            })
+            return parseFatiaoCallbackInput(input ?? '', state)
+          })()
+          // The loopback listener usually wins, leaving the prompt pending: a
+          // late rejection (cancel/abort) must never surface as unhandled.
+          promptForCode.catch(() => {})
+
+          const code = loopback
+            ? await Promise.race([loopback.result, promptForCode])
+            : await promptForCode
+          if (ctx.signal?.aborted) throw fatiaoAbortError()
+          secrets.push(code)
+          const res = await postJson(
+            '/api/auth/exchange',
+            { code, codeVerifier },
+            undefined,
+            ctx.signal,
+            API_TIMEOUT_MS,
+          )
+          if (!res.ok) {
+            const mapped = await readApiError(res, secrets)
+            throw new Error(`${mapped.code}: ${mapped.message}`)
+          }
+          payload = asRecord(await res.json().catch(() => undefined))
+        } finally {
+          // Always release the loopback socket: success, abort, error or a
+          // manual-paste win must never leave the port (or keep-alive socket) open.
+          loopback?.close()
+        }
       }
 
       const session = payload as FatiaoSessionResponse
@@ -1254,14 +1392,11 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
         typeof session.expiresIn === 'number' && session.expiresIn > 0
           ? session.expiresIn
           : DEFAULT_EXPIRES_IN_SECONDS
-      const accountEmail =
-        method === 'steam_ticket'
-          ? asString(user.email)
-          : (asString(user.email) ?? email)
+      const accountEmail = asString(user.email)
+      const accountDisplayName = asString(user.displayName)
       const rawSteamId = steam.steamid64 ?? steam.steamId64 ?? session.steamid
       const steamId64 = asString(rawSteamId !== undefined && rawSteamId !== null ? String(rawSteamId) : undefined)
       const steamPermanent = steam.permanent === true || steam.permanentOwner === true
-
 
       let accountLabel: string
       if (method === 'steam_ticket') {
@@ -1283,10 +1418,10 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
           accountLabel = persona ?? 'Steam'
         }
       } else {
-        accountLabel = accountEmail ?? email
+        accountLabel = accountEmail ?? accountDisplayName ?? (steamId64 ? 'Steam' : 'Fatiao AI')
       }
 
-      const plan = method === 'steam_bind' || steamPermanent ? 'Steam' : 'FatiaoAI'
+      const plan = steamPermanent ? 'Steam' : 'FatiaoAI'
       const extra: Record<string, unknown> = { origin }
       if (steamId64) extra.steamId64 = steamId64
       extra.authMethod = method
@@ -1324,13 +1459,6 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
         } as unknown as Credential
       })
 
-      if (
-        !writeSkipped &&
-        (method === 'steam_bind' || method === 'steam_link_existing') &&
-        existingConsumerKeyId
-      ) {
-        fireAndForgetLegacyCleanup(access, existingConsumerKeyId)
-      }
       if (!writeSkipped && ctx.dataRoot) setFatiaoAiAutoConnectOptOut(ctx.dataRoot, false)
     },
 
@@ -1765,7 +1893,8 @@ function extractLinkSteamId64(payload: Record<string, unknown>): string | undefi
 }
 
 /**
- * Bind the local Steam account to the signed-in FatiaoAI email account.
+ * Bind (attach) the local Steam account to the currently signed-in FatiaoAI
+ * account.
  *
  * Uses the stored OAuth access token (with a one-shot 401 refresh retry) plus
  * a local Steam session ticket. Both the token and ticket are redacted from

@@ -10,7 +10,7 @@
 import type { Credential } from '@earendil-works/pi-ai'
 import type { ProviderConcurrencyCoordinator } from './providerConcurrency'
 
-export type OAuthAuthKind = 'pkce' | 'device_code' | 'cli_bridge' | 'email_password'
+export type OAuthAuthKind = 'pkce' | 'device_code' | 'cli_bridge'
 
 export type OAuthQuotaSupport = 'active' | 'passive' | 'hybrid' | 'unavailable'
 
@@ -146,11 +146,8 @@ export type OAuthLoginContext = {
   method?: string
   region?: string
   enterpriseDomain?: string
-  /** Credential inputs for `email_password` providers only. Never logged. */
-  email?: string
-  password?: string
-  /** Verification code for email-binding flows, never logged. */
-  code?: string
+  /** Current UI language, forwarded to browser-PKCE start endpoints (`/api/auth/desktop/start`). */
+  lang?: string
   prompt: (p: OAuthLoginPrompt) => Promise<string>
   notify: (ev: OAuthLoginNotifyEvent) => void
   openExternal?: (url: string) => Promise<boolean> | boolean
