@@ -814,7 +814,7 @@ try {
 
     const req = requests.find((r) => r.path === '/oauth/v1/free-quota/status')
     assert.ok(req)
-    assert.equal(req.search, '?modelId=deepseek-v4.1-flash-free')
+    assert.equal(req.search, '', 'shared quota status must never carry a ?model query param')
     assert.equal(req.headers.authorization, 'Bearer ads-access-token-123')
     assert.equal(
       req.headers['x-fatiao-device-id'],
@@ -824,6 +824,7 @@ try {
 
     requests.length = 0
     await fetchFatiaoAiFreeQuotaStatus(store, {}, baseOpts)
+    assert.equal(requests[0].path, '/oauth/v1/free-quota/status')
     assert.equal(requests[0].search, '')
 
     handler = async (_req, res) => {
@@ -849,6 +850,7 @@ try {
     }
     const status = await fetchFatiaoAiFreeQuotaStatus(store, {}, baseOpts)
 
+    assert.equal(status.quotaActive, true)
     assert.equal(status.quotaWindow, 'rolling_7d')
     assert.equal(status.windowDays, 7)
     assert.equal(status.windowStart, '2026-06-01T00:00:00+08:00')
@@ -874,6 +876,111 @@ try {
     assert.equal(status.vouchers.redeemedTotal, 9)
     assert.equal(status.referral.pendingCount, 1)
     assert.equal(status.referral.hasPendingInviteeCard, true)
+  })
+
+  await check('fetchFatiaoAiFreeQuotaStatus accepts percentage-only shared pool and quotaActive false', async () => {
+    const percentPayload = {
+      quotaWindow: 'rolling_7d',
+      windowDays: 7,
+      windowStart: '2026-12-22T00:00:00.000Z',
+      windowEnd: '2026-12-29T00:00:00.000Z',
+      resetAt: '2027-01-05T00:00:00.000Z',
+      quotaActive: true,
+      usedPct: 32,
+      remainingPct: 68,
+      isExhausted: false,
+      beijingDate: '2026-12-23',
+      dayStart: '2026-12-23T00:00:00+08:00',
+      dayEnd: '2026-12-24T00:00:00+08:00',
+      weeklyQuota: {
+        quotaWindow: 'rolling_7d',
+        windowDays: 7,
+        windowStart: '2026-12-22T00:00:00.000Z',
+        windowEnd: '2026-12-29T00:00:00.000Z',
+        resetAt: '2027-01-05T00:00:00.000Z',
+        usedPct: 32,
+        remainingPct: 68,
+        isExhausted: false,
+        active: true,
+      },
+      vouchers: {
+        availableCount: 1,
+        pendingCount: 1,
+        redeemedThisWeek: 0,
+        redeemedTotal: 0,
+        canResetNow: false,
+        nextExpiringAt: '2027-01-28T00:00:00.000Z',
+        expiryDays: 30,
+      },
+      referral: {
+        code: 'SHAREDCODE',
+        inviteUrl: 'https://fatiaoai.com/r/SHAREDCODE',
+        qualifiedFriends: 0,
+        pendingFriends: 1,
+        vouchersEarnedTotal: 0,
+      },
+    }
+    handler = async (req, res, _body, url) => {
+      if (req.method === 'GET' && url.pathname === '/oauth/v1/free-quota/status') {
+        sendJson(res, 200, percentPayload)
+        return
+      }
+      sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: 'not found' } })
+    }
+    requests.length = 0
+    const status = await fetchFatiaoAiFreeQuotaStatus(
+      store,
+      { modelId: 'deepseek-v4.1-flash-free' },
+      baseOpts,
+    )
+    const req = requests.find((r) => r.path === '/oauth/v1/free-quota/status')
+    assert.ok(req)
+    assert.equal(req.search, '', 'percentage-only status must be requested without ?model')
+    assert.equal(status.quotaActive, true)
+    assert.equal(status.usedPct, 32)
+    assert.equal(status.remainingPct, 68)
+    assert.equal(status.isExhausted, false)
+    assert.equal(status.resetAt, '2027-01-05T00:00:00.000Z')
+    assert.deepEqual(status.freeModels, [])
+    assert.equal(status.weeklyQuota.active, true)
+    assert.equal(status.weeklyQuota.quotaWindow, 'rolling_7d')
+    assert.equal(status.weeklyQuota.windowEnd, '2026-12-29T00:00:00.000Z')
+    assert.equal(status.weeklyQuota.usedPct, 32)
+    assert.equal(status.weeklyQuota.remainingPct, 68)
+    assert.equal(status.weeklyQuota.isExhausted, false)
+    assert.equal('usedTokens' in status.weeklyQuota, false, 'no invented usedTokens')
+    assert.equal('limitTokens' in status.weeklyQuota, false, 'no invented limitTokens')
+    assert.equal('remainingTokens' in status.weeklyQuota, false, 'no invented remainingTokens')
+    assert.equal(status.vouchers.availableCount, 1)
+    assert.equal(status.vouchers.pendingCount, 1)
+    assert.equal(status.vouchers.canResetNow, false)
+
+    const inactivePayload = {
+      ...percentPayload,
+      quotaActive: false,
+      usedPct: 0,
+      remainingPct: 100,
+      isExhausted: false,
+      weeklyQuota: {
+        ...percentPayload.weeklyQuota,
+        active: false,
+        usedPct: 0,
+        remainingPct: 100,
+        isExhausted: false,
+      },
+    }
+    handler = async (req, res, _body, url) => {
+      if (req.method === 'GET' && url.pathname === '/oauth/v1/free-quota/status') {
+        sendJson(res, 200, inactivePayload)
+        return
+      }
+      sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: 'not found' } })
+    }
+    const inactive = await fetchFatiaoAiFreeQuotaStatus(store, {}, baseOpts)
+    assert.equal(inactive.quotaActive, false)
+    assert.equal(inactive.weeklyQuota.active, false)
+    assert.deepEqual(inactive.freeModels, [])
+    assert.equal(inactive.isExhausted, false)
   })
 
   await check('fetchFatiaoAiFreeQuotaStatus derives voucher exhaustion when the server omits flags', async () => {
@@ -921,6 +1028,11 @@ try {
     assert.equal(out.resetId, 'reset-1')
     assert.deepEqual(out.status, {
       ...quotaStatusRolling,
+      quotaActive: true,
+      usedPct: 60,
+      remainingPct: 40,
+      isExhausted: false,
+      resetAt: '2026-06-08T00:00:00+08:00',
     })
     assert.equal(out.status.weeklyQuota?.usedPct, 60)
     assert.equal(out.status.vouchers.pendingCount, 1)

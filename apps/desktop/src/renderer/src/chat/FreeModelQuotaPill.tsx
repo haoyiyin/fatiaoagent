@@ -3,11 +3,9 @@ import { Button, Popover } from 'antd'
 import { t, type AppLocale } from '../i18n/i18n'
 import {
   deriveWeeklyQuotaProgress,
-  formatCompactTokenCount,
   formatShortDateYmd,
   getFatiaoAdsApi,
   unwrapIpcResult,
-  type FatiaoAiFreeQuotaModelUsage,
   type FatiaoAiFreeQuotaResetResult,
   type FatiaoAiFreeQuotaStatus,
 } from './freeModelAdsModel'
@@ -60,50 +58,15 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-function zeroUsageModel(model: FatiaoAiFreeQuotaModelUsage): FatiaoAiFreeQuotaModelUsage {
-  const weekly = model.weeklyQuota
-  const limit =
-    model.weeklyAccountTokenLimit ??
-    weekly?.limitTokens ??
-    weekly?.accountTokenLimit ??
-    model.dailyAccountTokenLimit
-  return {
-    ...model,
-    usedTokens: 0,
-    remainingTokens: typeof limit === 'number' ? limit : model.remainingTokens,
-    usedPct: 0,
-    remainingPct: 100,
-    isExhausted: false,
-    ...(weekly
-      ? {
-          weeklyQuota: {
-            ...weekly,
-            usedTokens: 0,
-            remainingTokens: typeof limit === 'number' ? limit : weekly.remainingTokens,
-            usedPct: 0,
-            remainingPct: 100,
-            isExhausted: false,
-          },
-        }
-      : {}),
-  }
-}
-
 function applyResetToStatus(
   status: FatiaoAiFreeQuotaStatus,
   decrementCard: boolean,
 ): FatiaoAiFreeQuotaStatus {
-  const freeModels = Array.isArray(status.freeModels)
-    ? status.freeModels.map(zeroUsageModel)
-    : []
   const availableCount = decrementCard
     ? Math.max(0, (status.vouchers?.availableCount ?? 0) - 1)
     : (status.vouchers?.availableCount ?? 0)
   return {
     ...status,
-    freeModels,
-    usedTokens: 0,
-    remainingTokens: status.weeklyAccountTokenLimit ?? status.remainingTokens,
     usedPct: 0,
     remainingPct: 100,
     isExhausted: false,
@@ -111,9 +74,6 @@ function applyResetToStatus(
       ? {
           weeklyQuota: {
             ...status.weeklyQuota,
-            usedTokens: 0,
-            remainingTokens:
-              status.weeklyQuota.limitTokens ?? status.weeklyQuota.remainingTokens,
             usedPct: 0,
             remainingPct: 100,
             isExhausted: false,
@@ -169,7 +129,7 @@ export default function FreeModelQuotaPill({
     if (typeof fn !== 'function') return
     void (async () => {
       try {
-        const raw = await fn(modelId ? { modelId } : {})
+        const raw = await fn({})
         if (cancelled) return
         const next = unwrapIpcResult<FatiaoAiFreeQuotaStatus>(raw)
         if (!cancelled && next && typeof next === 'object') {
@@ -183,11 +143,11 @@ export default function FreeModelQuotaPill({
     return () => {
       cancelled = true
     }
-    // `onStatusChange` is the parent setState; modelId drives refetches.
+    // `onStatusChange` is the parent setState; the weekly pool is shared.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modelId])
+  }, [])
 
-  const progress = deriveWeeklyQuotaProgress(status, modelId ?? null)
+  const progress = deriveWeeklyQuotaProgress(status)
 
   const handleReset = async (): Promise<void> => {
     if (resetting || !progress?.canResetNow) return
@@ -211,7 +171,7 @@ export default function FreeModelQuotaPill({
         if (typeof fetchFn === 'function') {
           try {
             nextStatus = unwrapIpcResult<FatiaoAiFreeQuotaStatus>(
-              await fetchFn(modelId ? { modelId } : {}),
+              await fetchFn({}),
             )
           } catch {
             nextStatus = null
@@ -269,14 +229,19 @@ export default function FreeModelQuotaPill({
 
   const popoverContent = (
     <div className="ft-chat-quota-popover" data-ft-chat-quota-popover="1">
-      <div className="ft-chat-quota-popover-title">{progress.displayName}</div>
+      <div className="ft-chat-quota-popover-head">
+        <span className="ft-chat-quota-popover-title">
+          {t(locale, 'chat.freeQuota.title')}
+        </span>
+        <span className="ft-free-quota-pill">
+          {t(locale, 'chat.freeQuota.rollingPill')}
+        </span>
+      </div>
       <div className="ft-chat-quota-popover-meta">
         {t(locale, 'chat.freeQuota.usedLeft', {
           used: progress.usedPct,
           left: progress.remainingPct,
-        })}{' '}
-        · {formatCompactTokenCount(progress.usedTokens)} /{' '}
-        {formatCompactTokenCount(progress.limitTokens)}
+        })}
       </div>
       <div
         className="ft-free-quota-bar"
@@ -295,9 +260,14 @@ export default function FreeModelQuotaPill({
           {t(locale, 'chat.freeQuota.cardsAvailable', { count: progress.availableCards })}
         </span>
         {expiryYmd ? (
-          <span className="ft-free-quota-meta">
-            {t(locale, 'chat.freeQuota.earliestExpiry', { date: expiryYmd })}
-          </span>
+          <>
+            <span className="ft-free-quota-meta" aria-hidden="true">
+              ·
+            </span>
+            <span className="ft-free-quota-meta">
+              {t(locale, 'chat.freeQuota.earliestExpiry', { date: expiryYmd })}
+            </span>
+          </>
         ) : null}
         {progress.pendingCards > 0 ? (
           <span className="ft-free-quota-pending">
