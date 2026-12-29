@@ -271,6 +271,26 @@ check('validateShortcutCombo / reserved combos reject bare keys and platform/sys
   assert.deepEqual(validateShortcutCombo('cmd+shift+m'), { ok: true, combo: 'Mod+Shift+M' })
 })
 
+check('validateShortcutCombo reserves exact Enter send chords on every platform without blocking Alt/Shift variants', () => {
+  for (const platform of ['darwin', 'win32', 'linux', undefined]) {
+    for (const combo of ['Mod+Enter', 'Ctrl+Enter', 'Meta+Enter']) {
+      assert.deepEqual(validateShortcutCombo(combo, platform), { ok: false, reason: 'reserved' }, `${combo} on ${platform}`)
+      assert.equal(isReservedShortcutCombo(combo, platform), true, `${combo} on ${platform}`)
+    }
+    for (const alias of ['cmd+enter', 'command+ENTER', 'commandorcontrol+enter', 'control+enter', 'super+enter']) {
+      assert.deepEqual(validateShortcutCombo(alias, platform), { ok: false, reason: 'reserved' }, `${alias} on ${platform}`)
+    }
+    for (const combo of ['Mod+Shift+Enter', 'Mod+Alt+Enter', 'Ctrl+Shift+Enter', 'Meta+Alt+Enter']) {
+      const expected = normalizeComboString(combo)
+      assert.deepEqual(validateShortcutCombo(combo, platform), { ok: true, combo: expected }, `${combo} on ${platform}`)
+      assert.equal(isReservedShortcutCombo(combo, platform), false, `${combo} on ${platform}`)
+    }
+  }
+  // Negative control: Enter without a primary modifier is still rejected for a different reason.
+  assert.deepEqual(validateShortcutCombo('Enter'), { ok: false, reason: 'needsModifier' })
+  assert.equal(isReservedShortcutCombo('Enter'), false)
+})
+
 check('formatShortcutParts / formatShortcutText render platform-specific display strings', () => {
   assert.deepEqual(formatShortcutParts('Mod+K', 'darwin'), ['⌘', 'K'])
   assert.deepEqual(formatShortcutParts('Mod+Shift+Backspace', 'darwin'), ['⌘', '⇧', '⌫'])
@@ -367,6 +387,76 @@ check('sanitizeShortcutOverrides drops corrupt/unknown entries, preserves unbind
   assert.deepEqual(sanitizeShortcutOverrides({ 'nav.search': 'Mod+H' }, 'darwin'), {})
   assert.deepEqual(sanitizeShortcutOverrides({ 'nav.search': 'Mod+H' }, 'linux'), { 'nav.search': 'Mod+H' })
   assert.deepEqual(sanitizeShortcutOverrides({ 'nav.search': 'Mod+H' }), { 'nav.search': 'Mod+H' })
+})
+
+check('sanitizeShortcutOverrides drops reserved Enter send chords and aliases while preserving Alt/Shift variants', () => {
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    assert.deepEqual(
+      sanitizeShortcutOverrides(
+        {
+          'nav.search': 'Mod+Enter',
+          'nav.settings': 'cmd+enter',
+          'nav.shortcuts': 'Ctrl+Enter',
+          'nav.toggleSidebar': 'control+enter',
+          'nav.toggleOutput': 'Meta+Enter',
+          'nav.toggleTheme': 'super+enter',
+        },
+        platform,
+      ),
+      {},
+      platform,
+    )
+    assert.deepEqual(
+      sanitizeShortcutOverrides(
+        {
+          'nav.search': 'Mod+Shift+Enter',
+          'nav.settings': 'Mod+Alt+Enter',
+          'nav.shortcuts': 'ctrl+shift+enter',
+          'nav.toggleSidebar': 'meta+alt+enter',
+        },
+        platform,
+      ),
+      {
+        'nav.search': 'Mod+Shift+Enter',
+        'nav.settings': 'Mod+Alt+Enter',
+        'nav.shortcuts': 'Ctrl+Shift+Enter',
+        'nav.toggleSidebar': 'Meta+Alt+Enter',
+      },
+      platform,
+    )
+  }
+  // Unpersisted raw overrides also fail resolution back to the default instead of being accepted.
+  assert.equal(resolveShortcutCombo('nav.search', { 'nav.search': 'Mod+Enter' }), 'Mod+K')
+  assert.equal(resolveShortcutCombo('nav.search', { 'nav.search': 'cmd+enter' }), 'Mod+K')
+  assert.equal(resolveShortcutCombo('nav.search', { 'nav.search': 'Ctrl+Enter' }), 'Mod+K')
+  assert.equal(resolveShortcutCombo('nav.search', { 'nav.search': 'Meta+Enter' }), 'Mod+K')
+  assert.equal(resolveShortcutCombo('nav.search', { 'nav.search': 'Mod+Shift+Enter' }), 'Mod+Shift+Enter')
+})
+
+check('matchShortcutAction never matches exact reserved Enter chords but matches Alt/Shift variants', () => {
+  const cases = [
+    { platform: 'linux', event: { key: 'Enter', code: 'Enter', ctrlKey: true }, combo: 'Mod+Enter', shift: { ctrlKey: true, shiftKey: true }, alt: { ctrlKey: true, altKey: true } },
+    { platform: 'win32', event: { key: 'Enter', code: 'NumpadEnter', ctrlKey: true }, combo: 'Mod+Enter', shift: { ctrlKey: true, shiftKey: true }, alt: { ctrlKey: true, altKey: true } },
+    { platform: 'darwin', event: { key: 'Enter', code: 'Enter', metaKey: true }, combo: 'Mod+Enter', shift: { metaKey: true, shiftKey: true }, alt: { metaKey: true, altKey: true } },
+    { platform: 'darwin', event: { key: 'Enter', code: 'Enter', ctrlKey: true }, combo: 'Ctrl+Enter', shift: { ctrlKey: true, shiftKey: true }, alt: { ctrlKey: true, altKey: true } },
+    { platform: 'linux', event: { key: 'Enter', code: 'Enter', metaKey: true }, combo: 'Meta+Enter', shift: { metaKey: true, shiftKey: true }, alt: { metaKey: true, altKey: true } },
+  ]
+  for (const { platform, event, combo, shift, alt } of cases) {
+    const shiftCombo = combo.replace(/Enter$/, 'Shift+Enter')
+    const altCombo = combo.replace(/Enter$/, 'Alt+Enter')
+    assert.equal(matchShortcutAction(event, null, platform, {}), null, `${combo} on ${platform}`)
+    assert.equal(matchShortcutAction(event, { 'nav.search': combo }, platform, {}), null, `${combo} override on ${platform}`)
+    assert.equal(
+      matchShortcutAction({ key: 'Enter', code: 'Enter', ...shift }, { 'nav.search': shiftCombo }, platform, {}),
+      'nav.search',
+      `${combo} shift variant on ${platform}`,
+    )
+    assert.equal(
+      matchShortcutAction({ key: 'Enter', code: 'Enter', ...alt }, { 'nav.search': altCombo }, platform, {}),
+      'nav.search',
+      `${combo} alt variant on ${platform}`,
+    )
+  }
 })
 
 check('sanitizeSendKeyMode accepts only the two valid modes', () => {
