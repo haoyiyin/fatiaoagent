@@ -3013,12 +3013,15 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   height: auto;
   padding: 0;
   font-size: 12px;
+  align-self: flex-start;
 }
 .ft-market-detail-meta {
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: var(--ft-border);
   color: var(--ft-text-secondary);
 }
 .ft-market-detail-row {

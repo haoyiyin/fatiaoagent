@@ -736,9 +736,6 @@ export default function CommunityMarketList({
                   )}
                 </>
               )}
-              <Button size="small" onClick={() => setDetail(null)}>
-                {t(locale, 'common.close')}
-              </Button>
             </Space>
           ) : null
         }
