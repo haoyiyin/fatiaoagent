@@ -1377,14 +1377,26 @@ export default function ChatComposer({
             <HostSlotOutlet name="conversation.input.right" />
           </div>
           {running ? (
-            <Button
-              type="text"
-              className="ft-composer-send"
-              icon={<BorderOutlined />}
-              onClick={handleStop}
-              title={t(locale, 'chat.stop')}
-              aria-label={t(locale, 'chat.stop')}
-            />
+            <>
+              <Button
+                type="text"
+                className="ft-composer-send"
+                icon={<BorderOutlined />}
+                onClick={handleStop}
+                title={t(locale, 'chat.stop')}
+                aria-label={t(locale, 'chat.stop')}
+              />
+              {!sendDisabled && (
+                <Button
+                  type="text"
+                  className="ft-composer-send"
+                  icon={<SendOutlined />}
+                  onClick={send}
+                  title={t(locale, 'composer.send')}
+                  aria-label={t(locale, 'composer.send')}
+                />
+              )}
+            </>
           ) : (
             <Button
               type="text"

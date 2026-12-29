@@ -360,6 +360,16 @@ export default function MessageList({
     }
     return -1
   })()
+  // Index of the last persisted user row. On a multi-turn session the latest
+  // user turn may not have opened its assistant bubble yet (pre-first-token
+  // spinner or active tool rail): when it sits AFTER the last assistant, a
+  // pending inserted steer must paint BELOW it, never jump above it.
+  const lastTranscriptUserIdx = (() => {
+    for (let i = transcript.length - 1; i >= 0; i--) {
+      if (transcript[i].role === 'user') return i
+    }
+    return -1
+  })()
   // Display assembly with promote relocation. Upgraded promote rows were moved
   // to the state tail by moveToEnd at consumption time; pending rows are
   // relocated relative to them so the visible order is:
@@ -382,11 +392,13 @@ export default function MessageList({
   const displayMessages =
     lastAssistantIdx < 0
       ? transcript
-      : [
-          ...transcript.slice(0, anchorIdx + 1),
-          ...pendingPromotes,
-          ...transcript.slice(anchorIdx + 1),
-        ]
+      : lastTranscriptUserIdx > lastAssistantIdx
+        ? transcript
+        : [
+            ...transcript.slice(0, anchorIdx + 1),
+            ...pendingPromotes,
+            ...transcript.slice(anchorIdx + 1),
+          ]
   // Tool-call rows are appended after the assistant stream starts, so they sit
   // BELOW the finished answer in array order. Group them onto the owning
   // assistant (same turnId, else same runId) so they render between thinking
@@ -954,6 +966,15 @@ export default function MessageList({
         </div>
       )}
       {lastAssistantIdx < 0 && pendingPromotes.map((m) => (
+        <MessageBubble
+          key={m.id}
+          message={m}
+          canEdit={false}
+          isLastAssistant={false}
+          sessionId={active?.id}
+        />
+      ))}
+      {lastAssistantIdx >= 0 && lastTranscriptUserIdx > lastAssistantIdx && pendingPromotes.map((m) => (
         <MessageBubble
           key={m.id}
           message={m}
