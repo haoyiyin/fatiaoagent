@@ -27,7 +27,7 @@ import { randomUUID } from 'node:crypto'
 const DEFAULT_HOST = 'https://auth.kimi.com' as const
 const DEFAULT_CLIENT_ID = '17e5f671-d194-4dfb-9706-5516cb48c098' as const
 
-export const KIMI_DEFAULT_CLIENT_VERSION = '1.0.0'
+export const KIMI_DEFAULT_CLIENT_VERSION = '1.52.0'
 
 let _kimiClientVersion = KIMI_DEFAULT_CLIENT_VERSION
 

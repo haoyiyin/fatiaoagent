@@ -33,7 +33,7 @@ import { markFallbackModelList, sanitizeOAuthError as sanitizeSharedError } from
 import { singleFlightRefresh } from './shared'
 
 export const OMP_PASS_PROVIDER_ID = 'omp-pass'
-export const OMP_PASS_DEFAULT_CLIENT_VERSION = '19.8.2'
+export const OMP_PASS_DEFAULT_CLIENT_VERSION = '19.8.16'
 export const OMP_PASS_USAGE_URL = 'https://pass.omp.sh'
 
 const DEFAULT_AUTH_BASE_URL = 'https://auth.stencil.so'

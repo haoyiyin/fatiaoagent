@@ -732,7 +732,7 @@ await test('kimi selfcheck: forwardRequest strips hop/auth/CLI headers and pins 
     assert.strictEqual(lower['x-api-key'], undefined)
     assert.strictEqual(lower.cookie, undefined)
     assert.strictEqual(lower.authorization, 'Bearer kimi-forward-token')
-    assert.strictEqual(lower['user-agent'], 'kimi-cli/1.0.0')
+    assert.strictEqual(lower['user-agent'], 'kimi-cli/1.52.0')
     assert.strictEqual(lower['x-msh-platform'], 'kimi_cli')
     assert.notStrictEqual(lower['x-msh-device-id'], 'evil-device')
     assert.ok(typeof lower['x-msh-device-id'] === 'string' && lower['x-msh-device-id'].length > 0)

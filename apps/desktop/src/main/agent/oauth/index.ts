@@ -55,7 +55,6 @@ import {
   evaluateDesktopVersionGate,
   getActiveDesktopRuntimePolicy,
   resetActiveDesktopRuntimePolicy,
-  resolveCompatOverridesForModel,
   sanitizeDesktopRuntimePolicy,
   setActiveDesktopRuntimePolicy,
   type DesktopRuntimePolicy,
@@ -91,7 +90,6 @@ let _sharingManager: SharingManager | null = null
 let _concurrencyCoordinator: ProviderConcurrencyCoordinator | null = null
 let _appVersion: string | undefined
 let _runtimePolicyManager: DesktopRuntimePolicyManager | null = null
-let _lastAppliedRuntimePolicy: DesktopRuntimePolicy | null = null
 
 /** User-facing lockout descriptor while ChatGPT is downgraded; null when healthy or settings unavailable. */
 export function getChatgptDowngradeBlock(): { code: string; message: string } | null {
@@ -218,20 +216,11 @@ function handleHostRuntimePolicyApplied(policy: DesktopRuntimePolicy, source?: D
     setActiveDesktopRuntimePolicy(policy)
   } catch {}
   const affected = applyRuntimePolicyToProviders(policy)
-  const previous = _lastAppliedRuntimePolicy
-  const modelRulesChanged =
-    !previous ||
-    JSON.stringify(previous.modelRules) !== JSON.stringify(policy.modelRules)
-  if (modelRulesChanged) {
+  for (const providerId of affected) invalidateOAuthModelsCache(providerId)
+  if (affected.length === 0) {
+    // Version bumps that do not map to a cached provider still refresh the UI.
     invalidateOAuthModelsCache()
-  } else {
-    for (const providerId of affected) invalidateOAuthModelsCache(providerId)
-    if (affected.length === 0) {
-      // Version bumps that do not map to a cached provider still refresh the UI.
-      invalidateOAuthModelsCache()
-    }
   }
-  _lastAppliedRuntimePolicy = JSON.parse(JSON.stringify(policy)) as DesktopRuntimePolicy
   notifyOAuthProvidersChanged()
   if (_sharingManager && source !== 'ws') {
     void _sharingManager.applyRuntimePolicy(policy).catch(() => {})
@@ -250,33 +239,6 @@ function importRuntimePolicyFallback(raw: unknown): DesktopRuntimePolicy | null 
   const root = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null
   const unwrapped = root && root.policy && typeof root.policy === 'object' ? root.policy : raw
   return sanitizeDesktopRuntimePolicy(unwrapped)
-}
-
-function policyFallbackModelsForProvider(providerId: string): OAuthModelDef[] {
-  const policy = getActiveDesktopRuntimePolicy()
-  const defs = policy.modelRules.fallbackModels[providerId]
-  if (!Array.isArray(defs) || defs.length === 0) return []
-  return defs.map((def) => ({
-    id: def.id,
-    name: def.name,
-    api: def.api,
-    ...(def.reasoning !== undefined ? { reasoning: def.reasoning } : {}),
-    ...(def.contextWindow !== undefined ? { contextWindow: def.contextWindow } : {}),
-    ...(def.maxTokens !== undefined ? { maxTokens: def.maxTokens } : {}),
-    ...(def.compat ? { compat: { ...def.compat } } : {}),
-  }))
-}
-
-function applyPolicyCompatToModels(providerId: string, models: OAuthModelDef[]): OAuthModelDef[] {
-  const policy = getActiveDesktopRuntimePolicy()
-  return models.map((model) => {
-    const override = resolveCompatOverridesForModel(policy, providerId, model.id)
-    if (!override) return model
-    return {
-      ...model,
-      compat: { ...(model.compat ?? {}), ...override },
-    }
-  })
 }
 
 function resolveHostConcurrencyLimit(providerId: string): number {
@@ -666,7 +628,6 @@ export async function initOAuthHost(): Promise<void> {
     const initialPolicy = policyManager.getPolicy()
     setActiveDesktopRuntimePolicy(initialPolicy)
     applyRuntimePolicyToProviders(initialPolicy)
-    _lastAppliedRuntimePolicy = JSON.parse(JSON.stringify(initialPolicy)) as DesktopRuntimePolicy
     const concurrencyCoordinator = ensureConcurrencyCoordinator()
     const gateway = await startOAuthGateway({
       dataRoot: _dataRoot!,
@@ -1057,7 +1018,7 @@ export async function discoverProviderModels(
 ): Promise<{ models: OAuthModelDef[]; fetchedAt: number }> {
   const cached = _discoveredModelsCache.get(adapter.id)
   if (!opts?.forceRefresh && cached && Date.now() - cached.fetchedAt < OAUTH_MODELS_CACHE_TTL_MS) {
-    return { models: applyPolicyCompatToModels(adapter.id, cached.models), fetchedAt: cached.fetchedAt }
+    return { models: cached.models, fetchedAt: cached.fetchedAt }
   }
 
   const parentSignal = opts?.signal
@@ -1101,24 +1062,16 @@ export async function discoverProviderModels(
   }
   const wasFallback = isFallbackModelList(models)
   if (models.length === 0 || wasFallback) {
-    const policyFallback = policyFallbackModelsForProvider(adapter.id)
-    let fallbackModels: OAuthModelDef[] = []
-    if (policyFallback.length > 0) {
-      const seen = new Set(policyFallback.map((m) => m.id))
-      fallbackModels = [...policyFallback, ...models.filter((m) => !seen.has(m.id))]
-    } else if (wasFallback) {
-      fallbackModels = [...models]
-    }
-    if (fallbackModels.length === 0) {
+    // Keep the adapter's own built-in fallback list as-is. It is never cached,
+    // so a recovered upstream catalog is picked up on the next discovery.
+    if (models.length === 0) {
       _discoveredModelsCache.delete(adapter.id)
       return { models: [], fetchedAt: Date.now() }
     }
-    const withCompat = applyPolicyCompatToModels(adapter.id, fallbackModels)
-    const marked = markFallbackModelList(withCompat)
+    const marked = markFallbackModelList([...models])
     _discoveredModelsCache.delete(adapter.id)
     return { models: marked, fetchedAt: Date.now() }
   }
-  models = applyPolicyCompatToModels(adapter.id, models)
   const fetchedAt = Date.now()
   _discoveredModelsCache.set(adapter.id, { models, fetchedAt })
   return { models, fetchedAt }
@@ -1302,7 +1255,6 @@ export async function disposeOAuthHost(): Promise<void> {
   setChatgptDowngradeObserver(null)
   try { _runtimePolicyManager?.dispose() } catch {}
   _runtimePolicyManager = null
-  _lastAppliedRuntimePolicy = null
   resetActiveDesktopRuntimePolicy()
   applyRuntimePolicyToProviders(DEFAULT_DESKTOP_RUNTIME_POLICY)
   if (_sharingManager) { const m = _sharingManager; _sharingManager = null; try { m.stopChatgptAutoProbeScheduler(); m.stopAutoResumeScheduler(); await m.stopAndDrain(5000).catch(() => {}) } catch {} }

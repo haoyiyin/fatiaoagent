@@ -1073,7 +1073,7 @@ try {
     assert.strictEqual(captured[0].headers['x-api-key'], undefined)
     assert.strictEqual(captured[0].headers['cookie'], undefined)
     assert.strictEqual(captured[0].headers['anthropic-version'], '2024-06-01')
-    assert.strictEqual(captured[0].headers['user-agent'], 'mmx-cli/1.0.0')
+    assert.strictEqual(captured[0].headers['user-agent'], 'mmx-cli/1.0.31')
     assert.deepEqual(JSON.parse(captured[0].body), { model: 'MiniMax-M3' })
 
     // Default anthropic-version, /anthropic base and /v1 dedupe.
@@ -1184,7 +1184,7 @@ try {
     assert.strictEqual(captured[0].url, '/v1/token_plan/remains')
     assert.strictEqual(captured[0].headers['authorization'], 'Bearer quota-token')
     assert.strictEqual(captured[0].headers['accept'], 'application/json')
-    assert.strictEqual(captured[0].headers['user-agent'], 'mmx-cli/1.0.0')
+    assert.strictEqual(captured[0].headers['user-agent'], 'mmx-cli/1.0.31')
     assert.strictEqual(snap.providerId, 'minimax-oauth')
     assert.strictEqual(snap.status, 'ok')
     assert.strictEqual(snap.source, 'active')
@@ -1593,7 +1593,7 @@ try {
     assert.strictEqual(h.cookie, undefined)
     assert.strictEqual(h.authorization, 'Bearer forward-token')
     assert.strictEqual(h['anthropic-version'], '2024-06-01')
-    assert.strictEqual(h['user-agent'], 'mmx-cli/1.0.0')
+    assert.strictEqual(h['user-agent'], 'mmx-cli/1.0.31')
     assert.strictEqual(h['content-type'], 'application/json')
 
     await adapter.forwardRequest(ctx, {

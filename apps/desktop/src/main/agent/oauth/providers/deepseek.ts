@@ -44,7 +44,7 @@ const AUX_REQUEST_TIMEOUT_MS = 5_000
 const CALLBACK_HOST = '127.0.0.1'
 const CALLBACK_PATH = '/oauth/callback'
 const DEVICE_ID_FILE = '.oauth-deepseek-device-id'
-export const DEEPSEEK_DEFAULT_CLIENT_VERSION = '0.2.3'
+export const DEEPSEEK_DEFAULT_CLIENT_VERSION = '0.4.0-rc.1'
 const CLIENT_VERSION = DEEPSEEK_DEFAULT_CLIENT_VERSION
 
 let _deepseekClientVersion = DEEPSEEK_DEFAULT_CLIENT_VERSION
@@ -65,7 +65,6 @@ function harnessUserAgent(): string {
   return `deepseek-harness/${getDeepSeekClientVersion()} (+https://github.com/deepseek-ai/deepseek-harness)`
 }
 
-const HARNESS_USER_AGENT = harnessUserAgent()
 const DEFAULT_CONTEXT_WINDOW = 1_048_576
 const DEFAULT_MAX_TOKENS = 65_536
 const ACCOUNT_LABEL_FALLBACK = 'DeepSeek Account'

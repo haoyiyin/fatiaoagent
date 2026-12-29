@@ -1261,8 +1261,7 @@ export class SharingManager {
       }),
     )
     const sharable = this.cached?.sharableModels ?? []
-    const modelAliases = this.getRuntimePolicy().modelRules.modelAliases
-    this.mappings = matchAllSharableModels(adapters, sharable as never[], modelAliases)
+    this.mappings = matchAllSharableModels(adapters, sharable as never[])
     return this.mappings
   }
 

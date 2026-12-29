@@ -16,9 +16,9 @@ export type GithubCopilotProtocolConfig = {
 }
 
 export const GITHUB_COPILOT_DEFAULT_PROTOCOL_CONFIG: Readonly<GithubCopilotProtocolConfig> = Object.freeze({
-  clientVersion: '0.35.0',
-  editorVersion: 'vscode/1.107.0',
-  pluginVersion: 'copilot-chat/0.35.0',
+  clientVersion: '0.79.0',
+  editorVersion: 'vscode/1.151.1',
+  pluginVersion: 'copilot-chat/0.79.0',
   apiVersion: '2026-06-01',
 })
 
