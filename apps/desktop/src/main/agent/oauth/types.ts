@@ -43,6 +43,7 @@ export type QuotaSnapshot = {
   readAt?: string
   stale?: boolean
   usageUrl?: string
+  resetCreditsAvailable?: number
   error?: string
   actionUrl?: string
   actionLabel?: string

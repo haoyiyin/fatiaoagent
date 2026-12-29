@@ -40,6 +40,7 @@ export interface QuotaSnapshotView {
   actionUrl?: string
   actionLabel?: string
   readAt?: string
+  resetCreditsAvailable?: number
 }
 
 export interface OAuthProviderStatusItem {

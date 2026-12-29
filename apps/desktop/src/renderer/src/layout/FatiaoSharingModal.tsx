@@ -178,6 +178,31 @@ function readOptionalNumber(value: unknown): number | undefined {
   return undefined
 }
 
+export function normalizeChatgptControls(raw: unknown): FatiaoChatgptControls | undefined {
+  const rec = asRecord(raw)
+  if (!rec) return undefined
+  const binding = readText(rec.binding)
+  if (!binding) return undefined
+  const controls: FatiaoChatgptControls = {
+    binding,
+    autoReset: rec.autoReset === true,
+  }
+  const availableCountRaw = rec.availableCount
+  const availableCount =
+    typeof availableCountRaw === 'number'
+      ? availableCountRaw
+      : typeof availableCountRaw === 'string' && availableCountRaw.trim() !== ''
+        ? Number(availableCountRaw)
+        : NaN
+  if (Number.isInteger(availableCount) && availableCount >= 0) controls.availableCount = availableCount
+  if (typeof rec.downgraded === 'boolean') controls.downgraded = rec.downgraded
+  const lastProbeAt = typeof rec.lastProbeAt === 'string' ? readText(rec.lastProbeAt) : null
+  if (lastProbeAt) controls.lastProbeAt = lastProbeAt
+  const probeCooldownUntil = typeof rec.probeCooldownUntil === 'string' ? readText(rec.probeCooldownUntil) : null
+  if (probeCooldownUntil) controls.probeCooldownUntil = probeCooldownUntil
+  return controls
+}
+
 export function normalizeVersionGate(raw: unknown): FatiaoDesktopVersionGateStatus | undefined {
   const outer = asRecord(raw)
   if (!outer) return undefined
@@ -388,6 +413,9 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
   const transfersRaw = Array.isArray(inner.transfers) ? inner.transfers : []
   const enabled = inner.enabled === true
   const chatgptDowngrade = normalizeChatgptDowngrade(inner.chatgptDowngrade ?? outer.chatgptDowngrade)
+  const chatgptControls = normalizeChatgptControls(
+    inner.chatgptControls ?? inner.chatgpt_controls ?? outer.chatgptControls ?? outer.chatgpt_controls,
+  )
   const boundEmail = readText(inner.boundEmail ?? inner.bound_email) ?? null
   const emailBound = inner.emailBound === true || inner.email_bound === true || Boolean(boundEmail)
   const snapshot: FatiaoSharingStatusSnapshot = {
@@ -434,6 +462,7 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
   const giftCardsRaw = inner.giftCards ?? inner.gift_cards ?? outer.giftCards ?? outer.gift_cards
   if (Array.isArray(giftCardsRaw)) snapshot.giftCards = normalizeGiftCards(giftCardsRaw)
   if (chatgptDowngrade) snapshot.chatgptDowngrade = chatgptDowngrade
+  if (chatgptControls) snapshot.chatgptControls = chatgptControls
   const versionGate = normalizeVersionGate(inner.versionGate ?? inner.version_gate)
   if (versionGate) snapshot.versionGate = versionGate
   const policyVersion = readOptionalNumber(inner.policyVersion ?? inner.policy_version)

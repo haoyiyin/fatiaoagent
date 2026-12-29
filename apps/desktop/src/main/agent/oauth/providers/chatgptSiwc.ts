@@ -12,6 +12,7 @@ import { extractCodexIdentity, transformToCodexResponsesBody, parseWhamUsageSnap
 import { markFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_MS } from './shared'
 import { singleFlightRefresh } from './shared'
 import { createCodexResponseInspectorStream, inspectCodexHeadersForDowngrade, type ChatgptObservation } from './chatgptDowngrade'
+import { chatgptResetIdempotencyKey, getChatgptAccountId, readChatgptPreferences, reserveChatgptResetAttempt, verifyChatgptResetAttemptCurrent } from './chatgptControls'
 
 const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
 const AUTH_BASE_URL = 'https://auth.openai.com'
@@ -27,6 +28,7 @@ const ID_TOKEN_KEY = 'idToken'
 const LOGIN_HINT_KEY = 'login_hint'
 const PLAN_KEY = 'plan'
 const ACCOUNT_LABEL_KEY = 'accountLabel'
+const _chatgptAutoResetInFlight = new Map<string, Promise<QuotaSnapshot | undefined>>()
 
 /** Default ChatGPT reasoning levels (Codex backend; `max` only when advertised). */
 export const CHATGPT_DEFAULT_THINKING_LEVEL_MAP = Object.freeze({
@@ -113,6 +115,182 @@ export function createChatgptSiwcAdapter(opts?: {
   const credentialStore = opts?.credentialStore
   const compressBody = opts?.compressBody !== false
   const codexUserAgent = (): string => `codex-tui/${getCodexProtocolVersion()} (${process.platform} ${os.release()}; ${os.arch})`
+
+  const quotaHeaders = (cred: OAuthStoredCredential): Record<string, string> => ({
+    'Authorization': `Bearer ${cred.access}`,
+    ...(typeof cred.extra?.accountId === 'string' && cred.extra.accountId ? { 'chatgpt-account-id': cred.extra.accountId } : {}),
+    'Accept': 'application/json',
+    'User-Agent': codexUserAgent(),
+  })
+
+  const attachResetCredits = (snap: QuotaSnapshot, json: any): QuotaSnapshot => {
+    const count = json?.rate_limit_reset_credits?.available_count
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
+      snap.resetCreditsAvailable = count
+    } else {
+      delete snap.resetCreditsAvailable
+    }
+    return snap
+  }
+
+  const eligibleWeeklyReset = (json: any, nowMs: number): { window: 'primary' | 'secondary'; resetAt: number } | undefined => {
+    const rl = json?.rate_limit
+    if (!rl || typeof rl !== 'object') return undefined
+    for (const field of ['primary_window', 'secondary_window'] as const) {
+      const w = rl[field]
+      if (!w || typeof w !== 'object') continue
+      if (w.limit_window_seconds !== 604800) continue
+      if (typeof w.used_percent !== 'number' || !Number.isFinite(w.used_percent) || w.used_percent < 100) continue
+      if (typeof w.reset_at !== 'number' || !Number.isFinite(w.reset_at) || w.reset_at <= 0) continue
+      if (w.reset_at > 253_402_300_799) continue
+      if (w.reset_at <= nowMs / 1000) continue
+      return { window: field === 'primary_window' ? 'primary' : 'secondary', resetAt: w.reset_at }
+    }
+    return undefined
+  }
+
+  const abortError = (): Error => {
+    const err = new Error('Aborted')
+    err.name = 'AbortError'
+    return err
+  }
+
+  const raceWithSignal = <T>(promise: Promise<T>, signal: AbortSignal): Promise<T> => {
+    if (signal.aborted) {
+      promise.catch(() => {})
+      return Promise.reject(abortError())
+    }
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        signal.removeEventListener('abort', onAbort)
+        reject(abortError())
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      promise.then(
+        (value) => {
+          signal.removeEventListener('abort', onAbort)
+          resolve(value)
+        },
+        (err) => {
+          signal.removeEventListener('abort', onAbort)
+          reject(err)
+        },
+      )
+    })
+  }
+
+  const makeDeadlineSignal = (ctx: OAuthAdapterContext, timeoutMs: number): { signal: AbortSignal; clear: () => void } => {
+    const timeoutCtrl = new AbortController()
+    const timer = setTimeout(() => timeoutCtrl.abort(), timeoutMs)
+    const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeoutCtrl.signal]) : timeoutCtrl.signal
+    return { signal, clear: () => clearTimeout(timer) }
+  }
+
+  const cancelResponseBody = (res: Response): void => {
+    try {
+      const p = res.body?.cancel()
+      if (p && typeof p.catch === 'function') p.catch(() => {})
+    } catch { /* ignore */ }
+  }
+
+  const readJsonBodyWithSignal = async (res: Response, signal: AbortSignal): Promise<any> => {
+    const onAbort = () => cancelResponseBody(res)
+    signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      const text = await raceWithSignal(res.text(), signal)
+      return JSON.parse(text)
+    } catch (err) {
+      cancelResponseBody(res)
+      throw err
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  const consumeResetCredit = async (ctx: OAuthAdapterContext, cred: OAuthStoredCredential, idempotencyKey: string): Promise<any | undefined> => {
+    const deadline = makeDeadlineSignal(ctx, 15_000)
+    try {
+      const request = fetchFn(`${codexBaseUrl}/wham/rate-limit-reset-credits/consume`, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { ...quotaHeaders(cred), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ redeem_request_id: idempotencyKey }),
+        signal: deadline.signal,
+      })
+      const res = await raceWithSignal(request, deadline.signal)
+      if (!res.ok) {
+        cancelResponseBody(res)
+        return undefined
+      }
+      return await readJsonBodyWithSignal(res, deadline.signal)
+    } catch {
+      return undefined
+    } finally {
+      deadline.clear()
+    }
+  }
+
+  const refetchWhamAfterReset = async (ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot | undefined> => {
+    const deadline = makeDeadlineSignal(ctx, 15_000)
+    try {
+      const request = fetchFn(`${codexBaseUrl}/wham/usage`, {
+        headers: quotaHeaders(cred),
+        signal: deadline.signal,
+      })
+      const res = await raceWithSignal(request, deadline.signal)
+      if (!res.ok) {
+        cancelResponseBody(res)
+        return undefined
+      }
+      const json = await readJsonBodyWithSignal(res, deadline.signal)
+      return attachResetCredits(parseWhamUsageSnapshot(json, cred), json)
+    } catch {
+      return undefined
+    } finally {
+      deadline.clear()
+    }
+  }
+
+  const maybeAutoResetQuota = async (ctx: OAuthAdapterContext, cred: OAuthStoredCredential, rawJson: any, snap: QuotaSnapshot): Promise<QuotaSnapshot> => {
+    const credStore = credentialStore ?? getOAuthCredentialStore()
+    if (!credStore) return snap
+    const count = rawJson?.rate_limit_reset_credits?.available_count
+    if (!(typeof count === 'number' && Number.isSafeInteger(count) && count > 0)) return snap
+    const eligible = eligibleWeeklyReset(rawJson, Date.now())
+    if (!eligible) return snap
+    const prefs = await readChatgptPreferences(credStore)
+    if (!prefs || prefs.autoReset !== true) return snap
+    const accountId = getChatgptAccountId(cred)
+    if (!accountId) return snap
+    const idempotencyKey = chatgptResetIdempotencyKey(accountId, eligible.resetAt)
+    const input = { access: cred.access, accountId, binding: prefs.binding, window: eligible.window, resetAt: eligible.resetAt }
+    const flightKey = `${prefs.binding}\0${eligible.window}\0${eligible.resetAt}`
+    const existing = _chatgptAutoResetInFlight.get(flightKey)
+    if (existing) {
+      const replacement = await existing.catch(() => undefined)
+      return replacement ?? snap
+    }
+    const task = (async (): Promise<QuotaSnapshot | undefined> => {
+      try {
+        const reserved = await reserveChatgptResetAttempt(credStore, input)
+        if (!reserved) return undefined
+        if (!(await verifyChatgptResetAttemptCurrent(credStore, input))) return undefined
+        const result = await consumeResetCredit(ctx, reserved, idempotencyKey)
+        if (!result || result.code !== 'reset') return undefined
+        if (!(await verifyChatgptResetAttemptCurrent(credStore, input))) return undefined
+        return await refetchWhamAfterReset(ctx, reserved)
+      } catch {
+        return undefined
+      }
+    })()
+    _chatgptAutoResetInFlight.set(flightKey, task)
+    try {
+      const replacement = await task
+      return replacement ?? snap
+    } finally {
+      if (_chatgptAutoResetInFlight.get(flightKey) === task) _chatgptAutoResetInFlight.delete(flightKey)
+    }
+  }
   const TURN_STATE_MAX = 512
   const turnStateByAccountSession = new Map<string, string>()
   const rememberTurnState = (key: string, value: string): void => {
@@ -842,7 +1020,12 @@ export function createChatgptSiwcAdapter(opts?: {
         }
 
         const json = await res.json();
-        return parseWhamUsageSnapshot(json, cred);
+        const snap = attachResetCredits(parseWhamUsageSnapshot(json, cred), json);
+        try {
+          return await maybeAutoResetQuota(ctx, cred, json, snap);
+        } catch {
+          return snap;
+        }
       } catch (err) {
         const msg = sanitizeOAuthError(err);
         if (/invalid_grant|401/.test(msg)) {

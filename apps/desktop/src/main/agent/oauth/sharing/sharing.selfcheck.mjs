@@ -1598,9 +1598,9 @@ try {
 
   // IPC + preload wiring (source pins)
   const ipcSrc = readFileSync(new URL('../ipc.ts', import.meta.url), 'utf8')
-  for (const ch of ['modelAuth:sharingGetStatus', 'modelAuth:sharingSetEnabled', 'modelAuth:sharingSetProviderPaused', 'modelAuth:sharingSendPayoutAddressCode', 'modelAuth:sharingSetPayoutAddress', 'modelAuth:sharingRequestPayout', 'modelAuth:sharingTransferToBalance', 'modelAuth:sharingSetProviderLimits', 'modelAuth:sharingSetProviderExcludedModels', 'modelAuth:sharingRecheckChatgptDowngrade']) ok(ipcSrc.includes(`'${ch}'`), ch)
+  for (const ch of ['modelAuth:sharingGetStatus', 'modelAuth:sharingSetEnabled', 'modelAuth:sharingSetProviderPaused', 'modelAuth:sharingSendPayoutAddressCode', 'modelAuth:sharingSetPayoutAddress', 'modelAuth:sharingRequestPayout', 'modelAuth:sharingTransferToBalance', 'modelAuth:sharingSetProviderLimits', 'modelAuth:sharingSetProviderExcludedModels', 'modelAuth:sharingRecheckChatgptDowngrade', 'modelAuth:sharingSetChatgptAutoReset']) ok(ipcSrc.includes(`'${ch}'`), ch)
   const preloadSrc = readFileSync(new URL('../../../../preload/index.ts', import.meta.url), 'utf8')
-  for (const m of ['modelAuthSharingGetStatus', 'modelAuthSharingSetEnabled', 'modelAuthSharingSetProviderPaused', 'modelAuthSharingSendPayoutAddressCode', 'modelAuthSharingSetPayoutAddress', 'modelAuthSharingRequestPayout', 'modelAuthSharingTransferToBalance', 'modelAuthSharingSetProviderLimits', 'modelAuthSharingSetProviderExcludedModels', 'modelAuthSharingRecheckChatgptDowngrade']) ok(preloadSrc.includes(m), m)
+  for (const m of ['modelAuthSharingGetStatus', 'modelAuthSharingSetEnabled', 'modelAuthSharingSetProviderPaused', 'modelAuthSharingSendPayoutAddressCode', 'modelAuthSharingSetPayoutAddress', 'modelAuthSharingRequestPayout', 'modelAuthSharingTransferToBalance', 'modelAuthSharingSetProviderLimits', 'modelAuthSharingSetProviderExcludedModels', 'modelAuthSharingRecheckChatgptDowngrade', 'modelAuthSharingSetChatgptAutoReset']) ok(preloadSrc.includes(m), m)
   ok(preloadSrc.includes("'modelAuth:sharingGetStatus'"))
 } finally {
   await mgr.stopAndDrain(200).catch(() => {})
@@ -5889,7 +5889,7 @@ function autoMsgsOpen(msgs) {
     try {
       await fx.start()
       const hello = fx.wsMessages.find((m) => m.type === 'provider.hello')
-      deep(hello.capabilities, ['quota_sync'], 'provider.hello advertises quota_sync capability')
+      deep(hello.capabilities, ['quota_sync', 'chatgpt_controls'], 'provider.hello advertises quota_sync and chatgpt_controls capabilities')
       await waitFor(() => fx.wsMessages.some((m) => m.type === 'provider.inventory'))
       await waitFor(() => fx.refreshCalls.includes('deepseek-oauth'))
       const initial = fx.wsMessages.find((m) => m.type === 'provider.inventory')

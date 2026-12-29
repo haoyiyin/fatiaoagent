@@ -1742,6 +1742,18 @@ try {
         expires: Date.now() + 3600_000,
         accountLabel: 'chatgpt@example.com',
       }))
+      assert.equal(typeof indexModWire.sharingSetChatgptAutoReset, 'function', 'index must export sharingSetChatgptAutoReset')
+      const statusWithControls = await indexModWire.sharingGetStatus()
+      const controlBinding = statusWithControls.chatgptControls?.binding
+      assert.match(controlBinding ?? '', /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i, 'host status exposes per-login chatgptControls binding')
+      const toggled = await indexModWire.sharingSetChatgptAutoReset({ binding: controlBinding, enabled: true })
+      assert.equal(toggled.chatgptControls?.autoReset, true, 'facade updates and returns full status with autoReset')
+      const storedChatgpt = await store.read('chatgpt-api')
+      assert.equal(storedChatgpt?.extra?.chatgptControls?.autoReset, true, 'facade persists autoReset onto OAuth credential')
+      await assert.rejects(
+        () => indexModWire.sharingSetChatgptAutoReset({ binding: '00000000-0000-4000-8000-000000000000', enabled: false }),
+        'facade rejects wrong login binding without reporting success',
+      )
       const chatgptAdapter = registryModWire.getOAuthAdapter('chatgpt-api')
       assert.ok(chatgptAdapter, 'chatgpt-api adapter must be registered')
       chatgptAdapterRef = chatgptAdapter
@@ -2171,6 +2183,121 @@ try {
       await disposeOAuthHost()
       await store.delete('chatgpt-api')
       settingsStoreHost.setSharingSettings({
+        enabled: false,
+        pausedProviders: {},
+        providerLimits: {},
+        chatgptDowngrade: undefined,
+      })
+    }
+  }
+
+  // Step 9g: passive weekly exhaustion (including 429 fallback) triggers background active quota read only when autoReset is enabled.
+  {
+    const indexModPassive = await import('./index.ts')
+    const settingsStorePassive = await import('../../settings/store.ts')
+    const chatgptControlsMod = await import('./providers/chatgptControls.ts')
+    settingsStorePassive.setSettingsDataRoot(dataRoot)
+    settingsStorePassive.setSharingSettings({
+      enabled: false,
+      pausedProviders: {},
+      providerLimits: {},
+      chatgptDowngrade: undefined,
+    })
+    await disposeOAuthHost()
+    const realFetch = globalThis.fetch
+    let codexCalls = 0
+    let usageCalls = 0
+    let consumeCalls = 0
+    let passiveMode = 'five_hour'
+    const future = Math.floor(Date.now() / 1000) + 3600
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.includes('/wham/rate-limit-reset-credits/consume')) {
+        consumeCalls++
+        return Response.json({ code: 'reset' })
+      }
+      if (url.includes('/wham/usage')) {
+        usageCalls++
+        return Response.json({
+          plan_type: 'plus',
+          rate_limit: {
+            primary_window: { limit_window_seconds: 18000, used_percent: 10, reset_at: future },
+            secondary_window: { limit_window_seconds: 604800, used_percent: 20, reset_at: future },
+          },
+          rate_limit_reset_credits: { available_count: 0 },
+        })
+      }
+      if (url.includes('/codex/responses')) {
+        codexCalls++
+        if (passiveMode === 'rate_limit_429') {
+          return new Response('{}', { status: 429, headers: { 'content-type': 'application/json', 'Retry-After': '60' } })
+        }
+        const headers = new Headers({ 'content-type': 'text/event-stream' })
+        headers.set('x-codex-primary-used-percent', '100')
+        headers.set('x-codex-primary-window-minutes', passiveMode === 'weekly' ? '10080' : '300')
+        headers.set('x-codex-primary-reset-after-seconds', '3600')
+        return new Response('data: {"type":"response.completed","response":{"model":"gpt-6.3-astra","usage":{"input_tokens":1,"output_tokens":1}}}\n\n', {
+          status: 200,
+          headers,
+        })
+      }
+      throw new Error(`unexpected upstream fetch in passive test: ${url}`)
+    }
+    try {
+      await store.modify('chatgpt-api', async () => ({
+        type: 'oauth',
+        access: 'CHATGPT_PASSIVE_WEEKLY_TOK',
+        refresh: 'CHATGPT_PASSIVE_WEEKLY_REF',
+        expires: Date.now() + 3600_000,
+        accountLabel: 'passive-weekly@example.com',
+        extra: { accountId: 'acct-passive-weekly' },
+      }))
+      const prefs = await chatgptControlsMod.readChatgptPreferences(store)
+      assert.ok(prefs, 'preferences created for passive quota test credential')
+      await chatgptControlsMod.setChatgptPreference(store, prefs.binding, 'autoReset', true)
+      configureOAuthHost(dataRoot, { sendEvent: () => {}, credentialStore: store })
+      await initOAuthHost()
+      const gw = getOAuthGatewayInfo()
+      assert.ok(gw, 'gateway initialized for passive weekly trigger test')
+      const callGateway = async (gwInfo) => {
+        const res = await realFetch(`${gwInfo.baseUrl}/chatgpt-api/responses`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${gwInfo.bearer}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ model: 'gpt-6.3-astra' }),
+        })
+        await res.text().catch(() => {})
+      }
+
+      passiveMode = 'five_hour'
+      await callGateway(gw)
+      await new Promise((r) => setTimeout(r, 120))
+      assert.equal(usageCalls, 0, 'pure 5h passive exhaustion must not trigger active quota read')
+      assert.equal(codexCalls, 1, 'pure 5h passive request forwarded once')
+
+      passiveMode = 'weekly'
+      await callGateway(gw)
+      for (let i = 0; i < 100 && usageCalls === 0; i++) await new Promise((r) => setTimeout(r, 10))
+      assert.equal(usageCalls, 1, 'weekly 100% passive snapshot must trigger active quota read')
+      assert.equal(consumeCalls, 0, 'passive trigger never consumes reset credits directly')
+      await new Promise((r) => setTimeout(r, 60))
+      assert.equal(usageCalls, 1, 'active read single-flight/cooldown prevents duplicate reads')
+
+      await disposeOAuthHost()
+      configureOAuthHost(dataRoot, { sendEvent: () => {}, credentialStore: store })
+      await initOAuthHost()
+      const gw429 = getOAuthGatewayInfo()
+      assert.ok(gw429, 'gateway reinitialized for 429 passive trigger test')
+      passiveMode = 'rate_limit_429'
+      await callGateway(gw429)
+      for (let i = 0; i < 100 && usageCalls < 2; i++) await new Promise((r) => setTimeout(r, 10))
+      assert.equal(usageCalls, 2, '429 rate_limit rejected passive snapshot must trigger active quota read')
+      assert.equal(consumeCalls, 0, '429 trigger never directly consumes reset credits')
+      pass('passive weekly exhaustion (including 429 fallback) triggers background active quota read only with autoReset enabled')
+    } finally {
+      globalThis.fetch = realFetch
+      await disposeOAuthHost()
+      await store.delete('chatgpt-api')
+      settingsStorePassive.setSharingSettings({
         enabled: false,
         pausedProviders: {},
         providerLimits: {},
