@@ -73,7 +73,7 @@ export interface OAuthRegionOption {
 export interface OAuthProviderCatalogEntry {
   id: string
   displayName: string
-  authKinds: readonly ('pkce' | 'device_code' | 'cli_bridge' | 'email_password')[]
+  authKinds: readonly ('pkce' | 'device_code' | 'cli_bridge')[]
   quotaSupport: 'active' | 'passive' | 'hybrid' | 'unavailable'
   usageUrl?: string
   endpoints: readonly string[]
@@ -164,12 +164,12 @@ export const DEFAULT_OAUTH_PROVIDER_CATALOG: OAuthProviderCatalogEntry[] = [
   },
   // Appended (never prepended): `DEFAULT_OAUTH_PROVIDER_CATALOG[0]` is the
   // default Login-card provider and several gates pin that id to `chatgpt-api`.
-  // FatiaoAI is the first-party unified-calling account: no OAuth redirect and
-  // no device code, just an email + password form (`email_password`).
+  // FatiaoAI is the first-party unified-calling account: browser PKCE via
+  // Google / GitHub / Steam plus Steam one-click ticket.
   {
     id: 'fatiaoai-oauth',
     displayName: 'Fatiao AI',
-    authKinds: ['email_password'],
+    authKinds: ['pkce'],
     quotaSupport: 'active',
     usageUrl: 'https://fatiaoai.com/console',
     endpoints: ['fatiaoai.com']
@@ -232,17 +232,21 @@ export interface FatiaoWebUrlOptions {
  * an options object carrying optional `query` pairs (emitted before `lang`, in
  * key order) plus an optional `hash`.
  */
-export function buildFatiaoWebUrl(
-  path: '/price' | '/docs' | '/console' | '/share',
-  locale: string,
-  hashOrOptions?: string | FatiaoWebUrlOptions,
-): string {
+export function mapLocaleToFatiaoWebLang(locale: string): string {
   const code = String(locale ?? '')
     .trim()
     .toLowerCase()
     .replace(/_/g, '-')
   const base = code.split('-')[0]
-  const lang = FATIAO_WEB_LANG_BY_LOCALE[code] ?? FATIAO_WEB_LANG_BY_LOCALE[base] ?? 'en'
+  return FATIAO_WEB_LANG_BY_LOCALE[code] ?? FATIAO_WEB_LANG_BY_LOCALE[base] ?? 'en'
+}
+
+export function buildFatiaoWebUrl(
+  path: '/price' | '/docs' | '/console' | '/share',
+  locale: string,
+  hashOrOptions?: string | FatiaoWebUrlOptions,
+): string {
+  const lang = mapLocaleToFatiaoWebLang(locale)
   const options: FatiaoWebUrlOptions =
     typeof hashOrOptions === 'string' ? { hash: hashOrOptions } : (hashOrOptions ?? {})
   const params = new URLSearchParams()
@@ -472,64 +476,21 @@ export function formatUsdAmount(value: number | string | null | undefined): stri
   return `$${safe.toFixed(2)}`
 }
 
-export type FatiaoCredValidationError =
-  | 'emailInvalid'
-  | 'emailMismatch'
-  | 'codeRequired'
-  | 'passwordTooShort'
-  | 'passwordMismatch'
-  | 'passwordRequired'
-  | 'sendCodeFirst'
-
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-
-export function validateFatiaoCredentialForm(input: {
-  mode: 'steam_bind' | 'steam_link_existing' | 'email_login'
-  email: string
-  confirmEmail?: string
-  password: string
-  confirmPassword?: string
-  code?: string
-  accountExists?: boolean | null
-}): FatiaoCredValidationError | null {
-  const email = String(input.email ?? '').trim()
-  if (!EMAIL_PATTERN.test(email)) return 'emailInvalid'
-  if (input.mode === 'email_login') {
-    if (String(input.password ?? '').length === 0) return 'passwordRequired'
-    return null
-  }
-  if (input.mode === 'steam_link_existing') {
-    if (String(input.code ?? '').trim().length < 4) return 'codeRequired'
-    return null
-  }
-  if (input.accountExists === null) return 'sendCodeFirst'
-  if (input.accountExists === true) {
-    if (String(input.code ?? '').trim().length < 4) return 'codeRequired'
-    return null
-  }
-  if (String(input.code ?? '').trim().length < 4) return 'codeRequired'
-  if (String(input.password ?? '').length < 8) return 'passwordTooShort'
-  if (input.password !== input.confirmPassword) return 'passwordMismatch'
-  return null
-}
-
-/** Error codes the FatiaoAI bind/login endpoint can return (wire spelling). */
+/** Error codes the FatiaoAI OAuth endpoint can return (wire spelling). */
 export const FATIAO_AUTH_ERROR_CODES = [
-  'E_EMAIL_TAKEN',
-  'E_EMAIL_ALREADY_BOUND',
+  'E_AUTH_METHOD_DISABLED',
+  'E_EMAIL_NOT_VERIFIED',
+  'E_OAUTH_DENIED',
+  'E_OAUTH_DISABLED',
   'E_STEAM_OWNERSHIP_REQUIRED',
   'E_STEAM_TICKET_UNAVAILABLE',
-  'E_INVALID_CREDENTIALS',
   'E_REGISTRATION_CLOSED',
   'E_TOO_MANY_ATTEMPTS',
-  'E_INVALID_CODE',
-  'E_CODE_EXPIRED',
-  'E_MAIL_DELIVERY_FAILED',
-  'E_MAIL_NOT_CONFIGURED',
   'E_STEAM_ALREADY_LINKED',
   'E_IDENTITY_TAKEN',
   'E_NO_STEAM',
   'E_STATE_INVALID',
+  'E_EXCHANGE_CODE_INVALID',
 ] as const
 
 export function parseFatiaoAuthErrorCode(raw: string): string | null {

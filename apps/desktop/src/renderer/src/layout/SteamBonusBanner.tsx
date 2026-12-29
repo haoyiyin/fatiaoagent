@@ -26,9 +26,8 @@ function readSteamEntitled(raw: unknown): boolean {
  * In-app Steam-owner prompt for the FatiaoAI $5 credit.
  *
  * Visibility is pure (`shouldShowSteamBonusBanner`): Steam entitled, FatiaoAI
- * signed in with a claimable bonus and no bound email, not dismissed. Clicking
- * Claim jumps straight to Settings ▸ Model ▸ Login with the signed-in bind
- * email form pre-selected.
+ * signed out, not dismissed. Clicking Claim jumps straight to Settings ▸ Model
+ * ▸ Login where signing in with Steam claims the credit automatically.
  */
 export default function SteamBonusBanner({
   onClaim,

@@ -154,20 +154,23 @@ async function mount(props = {}) {
   return render()
 }
 
-// ── 1. pure visibility rule (Plan A) ────────────────────────────────────────
+// ── 1. pure visibility rule ─────────────────────────────────────────────────
 console.log('\n[1] shouldShowSteamBonusBanner')
-check('Steam owner + signed out → hidden (never bind UI before login)', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: false, dismissed: false, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false }) === false)
-check('Steam owner + signed in + claimable + no email → visible', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: true, dismissed: false, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false }) === true)
-check('Steam owner + signed in + claimable + has email → hidden', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: true, dismissed: false, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: true }) === false)
+check('Steam owner + signed out → visible (gentle sign-in prompt)', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: false, dismissed: false, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false }) === true)
+check('Steam owner + signed in → hidden (backend grants Stage 1 automatically)', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: true, dismissed: false, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false }) === false)
+check('Steam owner + signed in + has email → hidden', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: true, dismissed: false, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: true }) === false)
 check('Steam owner + signed in + non-claimable → hidden', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: true, dismissed: false, fatiaoAiBonusStatus: 'stage1_granted', fatiaoAiHasEmail: false }) === false)
-for (const _st of ['stage1_granted', 'unlocked', 'frozen', 'ineligible', null]) {
+for (const _st of ['claimable', 'stage1_granted', 'unlocked', 'frozen', 'ineligible', null]) {
   check(`Steam owner + FatiaoAI connected + ${_st} → hidden`, shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: true, dismissed: false, fatiaoAiBonusStatus: _st, fatiaoAiHasEmail: false }) === false)
 }
-check('Steam owner + signed in + claimable + dismissed → hidden', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: true, dismissed: true, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false }) === false)
-check('no Steam entitlement → hidden (strict)', shouldShowSteamBonusBanner({ steamEntitled: false, fatiaoAiSignedIn: true, dismissed: false, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false }) === false)
-check('not probed yet (steam null) → hidden, no first-paint flash', shouldShowSteamBonusBanner({ steamEntitled: null, fatiaoAiSignedIn: true, dismissed: false, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false }) === false)
+for (const _st of ['claimable', 'stage1_granted', 'unlocked', 'frozen', 'ineligible', null]) {
+  check(`Steam owner + signed out + ${_st} → visible (bonus status no longer gates it)`, shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: false, dismissed: false, fatiaoAiBonusStatus: _st, fatiaoAiHasEmail: false }) === true)
+}
+check('Steam owner + signed out + dismissed → hidden', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: false, dismissed: true, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false }) === false)
+check('no Steam entitlement → hidden (strict)', shouldShowSteamBonusBanner({ steamEntitled: false, fatiaoAiSignedIn: false, dismissed: false, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false }) === false)
+check('not probed yet (steam null) → hidden, no first-paint flash', shouldShowSteamBonusBanner({ steamEntitled: null, fatiaoAiSignedIn: false, dismissed: false, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false }) === false)
 check('not probed yet (fatiao null) → hidden', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: null, dismissed: false, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false }) === false)
-check('dismissed → hidden even when eligible', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: true, dismissed: true, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false }) === false)
+check('dismissed → hidden even when eligible', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: false, dismissed: true, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false }) === false)
 
 // ── 2. provider-envelope projection ─────────────────────────────────────────
 console.log('\n[2] isFatiaoAiSignedInFromProviders')
@@ -205,11 +208,11 @@ check('an explicit provider id is passed through verbatim', dispatched[0]?.detai
 console.log('\n[5] rendered banner')
 steamEntitled = true
 steamProbeThrows = false
-providersPayload = { ok: true, value: { providers: [{ providerId: 'fatiaoai-oauth', signedIn: true, status: 'connected' }] } }
+providersPayload = { ok: true, value: { providers: [] } }
 setLocale('en')
-let tree = await mount({ fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false })
+let tree = await mount()
 const banners = byProp(tree, 'data-ft-steam-bonus-banner', '1')
-check('eligible signed-in Steam owner (no email, claimable) sees [data-ft-steam-bonus-banner="1"]', banners.length === 1, `count=${banners.length}`)
+check('signed-out Steam owner sees [data-ft-steam-bonus-banner="1"]', banners.length === 1, `count=${banners.length}`)
 check('the banner is a polite live region', banners[0]?.props?.role === 'region' && banners[0]?.props?.['aria-live'] === 'polite', JSON.stringify(banners[0]?.props))
 const titleText = texts(walk(byProp(tree, 'className', 'ft-steam-bonus-title')[0] ?? [])).join('')
 const subtitleText = texts(walk(byProp(tree, 'className', 'ft-steam-bonus-subtitle')[0] ?? [])).join('')
@@ -227,7 +230,7 @@ check('clicking Claim dispatches the FatiaoAI login intent', dispatched.length =
 // onClaim (Settings -> Model in-place) must win over cross-page navigation
 let claimCalls = 0
 Runtime.begin()
-const treeWithClaim = walk(SteamBonusBanner({ onClaim: () => { claimCalls++ }, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false }))
+const treeWithClaim = walk(SteamBonusBanner({ onClaim: () => { claimCalls++ } }))
 const claimBtn2 = byProp(treeWithClaim, 'data-ft-steam-bonus-claim', '1')[0]
 dispatched.length = 0
 claimBtn2?.props?.onClick?.()
@@ -244,46 +247,43 @@ globalThis.sessionStorage.clear()
 // ── 6. the probes decide visibility (negative controls) ─────────────────────
 console.log('\n[6] probe-driven visibility')
 steamEntitled = false
-providersPayload = { ok: true, value: { providers: [{ providerId: 'fatiaoai-oauth', signedIn: true, status: 'connected' }] } }
-tree = await mount({ fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false })
+providersPayload = { ok: true, value: { providers: [] } }
+tree = await mount()
 check('a non-Steam user never sees the prompt', byProp(tree, 'data-ft-steam-bonus-banner', '1').length === 0, `count=${byProp(tree, 'data-ft-steam-bonus-banner', '1').length}`)
 
 steamEntitled = true
 providersPayload = { ok: true, value: { providers: [] } }
-tree = await mount({ fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false })
-check('a signed-out Steam owner never sees the prompt', byProp(tree, 'data-ft-steam-bonus-banner', '1').length === 0, `count=${byProp(tree, 'data-ft-steam-bonus-banner', '1').length}`)
+tree = await mount()
+check('a signed-out Steam owner now sees the prompt', byProp(tree, 'data-ft-steam-bonus-banner', '1').length === 1, `count=${byProp(tree, 'data-ft-steam-bonus-banner', '1').length}`)
 
 providersPayload = { ok: true, value: { providers: [{ providerId: 'fatiaoai-oauth', signedIn: true, status: 'connected' }] } }
-tree = await mount({ fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: true })
+tree = await mount()
 check('a signed-in account WITH an email never sees the prompt', byProp(tree, 'data-ft-steam-bonus-banner', '1').length === 0, `count=${byProp(tree, 'data-ft-steam-bonus-banner', '1').length}`)
 
-tree = await mount({ fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false })
-check('a signed-in pure-Steam account with claimable bonus sees the prompt', byProp(tree, 'data-ft-steam-bonus-banner', '1').length === 1, `count=${byProp(tree, 'data-ft-steam-bonus-banner', '1').length}`)
-
 steamProbeThrows = true
-providersPayload = { ok: true, value: { providers: [{ providerId: 'fatiaoai-oauth', signedIn: true, status: 'connected' }] } }
-tree = await mount({ fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false })
+providersPayload = { ok: true, value: { providers: [] } }
+tree = await mount()
 check('a throwing Steam probe hides the prompt instead of crashing', byProp(tree, 'data-ft-steam-bonus-banner', '1').length === 0, `count=${byProp(tree, 'data-ft-steam-bonus-banner', '1').length}`)
 steamProbeThrows = false
 
 globalThis.sessionStorage.setItem(STEAM_BONUS_BANNER_DISMISSED_KEY, '1')
 steamEntitled = true
-providersPayload = { ok: true, value: { providers: [{ providerId: 'fatiaoai-oauth', signedIn: true, status: 'connected' }] } }
-tree = await mount({ fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false })
+providersPayload = { ok: true, value: { providers: [] } }
+tree = await mount()
 check('a session that already dismissed it starts hidden', byProp(tree, 'data-ft-steam-bonus-banner', '1').length === 0, `count=${byProp(tree, 'data-ft-steam-bonus-banner', '1').length}`)
 globalThis.sessionStorage.clear()
 
-// signing out of FatiaoAI elsewhere must vanish the prompt without a reload
+// signing in to FatiaoAI elsewhere must vanish the prompt without a reload
 steamEntitled = true
-providersPayload = { ok: true, value: { providers: [{ providerId: 'fatiaoai-oauth', signedIn: true, status: 'connected' }] } }
-tree = await mount({ fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false })
-check('banner visible before the external sign-out', byProp(tree, 'data-ft-steam-bonus-banner', '1').length === 1, `count=${byProp(tree, 'data-ft-steam-bonus-banner', '1').length}`)
-check('the component subscribes to model-auth events', modelAuthListeners.length > 0, `listeners=${modelAuthListeners.length}`)
 providersPayload = { ok: true, value: { providers: [] } }
+tree = await mount()
+check('banner visible before the external sign-in', byProp(tree, 'data-ft-steam-bonus-banner', '1').length === 1, `count=${byProp(tree, 'data-ft-steam-bonus-banner', '1').length}`)
+check('the component subscribes to model-auth events', modelAuthListeners.length > 0, `listeners=${modelAuthListeners.length}`)
+providersPayload = { ok: true, value: { providers: [{ providerId: 'fatiaoai-oauth', signedIn: true, status: 'connected' }] } }
 for (const listener of modelAuthListeners.slice()) listener({ type: 'oauth_providers_changed' })
 await new Promise((r) => setTimeout(r, 10))
 tree = render()
-check('oauth_providers_changed re-probes and hides the banner', byProp(tree, 'data-ft-steam-bonus-banner', '1').length === 0, `count=${byProp(tree, 'data-ft-steam-bonus-banner', '1').length}`)
+check('oauth_providers_changed re-probes and hides the banner after sign-in', byProp(tree, 'data-ft-steam-bonus-banner', '1').length === 0, `count=${byProp(tree, 'data-ft-steam-bonus-banner', '1').length}`)
 
 // ── 7. source guards ────────────────────────────────────────────────────────
 console.log('\n[7] source guards')
@@ -309,6 +309,9 @@ for (const key of STEAM_KEYS) {
   check(`${key} zh uses "Bot" and no 机器人/機器人`, !/机器人|機器人/.test(zh), JSON.stringify(zh))
 }
 const LOCALE_CODES = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
+const hasLegacyBindEmailCopy = (value) => /绑定邮箱|绑定信箱|Bind an email|bind an email/i.test(String(value ?? ''))
+check('zh steamBonus.banner.subtitle never tells Steam owners to bind an email', !hasLegacyBindEmailCopy(t('zh', 'steamBonus.banner.subtitle')), t('zh', 'steamBonus.banner.subtitle'))
+check('en steamBonus.banner.subtitle never tells Steam owners to bind an email', !hasLegacyBindEmailCopy(t('en', 'steamBonus.banner.subtitle')), t('en', 'steamBonus.banner.subtitle'))
 for (const code of LOCALE_CODES) {
   const packPath = join(HERE, `../i18n/locales/${code}.json`)
   let pack
@@ -320,6 +323,7 @@ for (const code of LOCALE_CODES) {
   }
   check(`built-in ${code} is a flat locale dictionary`, pack !== null && typeof pack === 'object' && !(code in pack), JSON.stringify(Object.keys(pack)))
   const dict = pack
+  check(`built-in ${code} steamBonus.banner.subtitle never tells Steam owners to bind an email`, !hasLegacyBindEmailCopy(dict['steamBonus.banner.subtitle']), JSON.stringify(dict['steamBonus.banner.subtitle']))
   for (const key of STEAM_KEYS) {
     const value = dict[key]
     check(`built-in ${code} translates ${key}`, typeof value === 'string' && value.length > 0, JSON.stringify(value))
@@ -344,7 +348,7 @@ console.log('\n[9] #30 placement and balance copy (no trial credit)')
   check('zero 體驗金 equivalent in zh-hant pack / i18n (no 體驗金)', !i18nSrc2.includes('體驗金'))
   const zhHant = JSON.parse(readFileSync(join(HERE, '../i18n/locales/zh-hant.json'), 'utf-8'))
   check('zero 體驗金 in built-in zh-hant.json', !JSON.stringify(zhHant).includes('體驗金'))
-  const balKeys = ['steamBonus.banner.title','oauth.fatiao.bindHint','oauth.fatiao.bonus.claimable','oauth.fatiao.bonus.unlocked','oauth.fatiao.bonus.ineligible','oauth.fatiao.topup.stage1Hint']
+  const balKeys = ['steamBonus.banner.title','oauth.fatiao.bonus.claimable','oauth.fatiao.bonus.unlocked','oauth.fatiao.bonus.ineligible','oauth.fatiao.topup.stage1Hint']
   for (const k of balKeys) {
     check(`zh ${k} uses balance wording`, /余额/.test(t('zh', k)), t('zh', k))
     check(`en ${k} uses balance wording`, /balance/i.test(t('en', k)), t('en', k))
