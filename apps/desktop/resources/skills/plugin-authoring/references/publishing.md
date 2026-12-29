@@ -12,6 +12,18 @@ Two distribution channels, both fed from the repo:
    from `src/main/workshop/autoSubscribe.ts`, it grows and shrinks) — and `extraResources` filters the
    same set out of the installer.
 
+## Community Market (GitHub Topic — no PR required)
+
+External authors can publish a Fatiao Agent plugin in their own public GitHub repository without a pull request:
+
+1. Include a valid `plugin.json` (`api: 2`) and the brick files for the pack (`provider.json`, `tools.json`, `ui/client.js`, or `locales.json`).
+2. Add the `fatiao-plugin` topic to the repository, or declare multiple packages with a root `fatiao-market.json` (`version: 1`).
+3. Optionally attach platform-specific `.tar.gz`/`.zip` assets (for example `-darwin-arm64.tar.gz`, `-win32-x64.tar.gz`, `-linux-x64.tar.gz`) plus `SHA256SUMS.txt` to a GitHub Release.
+
+Without a Release, the crawler ([`haoyiyin/fatiaoagent-market`](https://github.com/haoyiyin/fatiaoagent-market)) locks the HEAD commit tarball every 30 minutes and publishes diagnostics in `dist/report.json`.
+
+Users can also test immediately via **Market → Install from GitHub** (`owner/repo` or `owner/repo#ref`). Third-party packages always go through Fatiao Agent's local static safety scan and permission confirmation modal before landing on disk.
+
 ## Checklist before calling it done
 
 ```bash

@@ -100,6 +100,7 @@ Nginx/Caddy HTTPS 리버스 프록시 설정과 환경 변수는 [deploy/linux/R
 - **다양한 모델 제공자**: OpenAI, Anthropic, Google, DeepSeek, Moonshot/Kimi, Groq, Mistral, Qwen, MiniMax, xAI, Azure, OpenRouter 및 사용자 정의 호환 엔드포인트와 개인 구독 OAuth 로그인을 지원합니다(*각 서비스 제공자의 이용약관을 준수해 주세요*).
 - **네이티브 아티팩트 편집 및 오프라인 Office / PDF 내보내기**: 번들 LibreOffice 엔진(MPL-2.0)과 네이티브 OOXML 파이프라인을 통해 `.docx`, `.xlsx`, `.pptx`, HTML, PDF를 로컬에서 생성·변환합니다.
 - **플러그인 팩 및 35개 내장 스킬**: 브라우저 제어, 데스크톱 자동화(`cua-driver`), 로컬 벡터 지식 베이스(ONNX Runtime), 오프라인 음성 입력(Whisper), 문서/표/슬라이드/PDF/OCR 스킬을 기본 제공합니다.
+- **커뮤니티 마켓 및 GitHub 디스커버리**: Steam 없이도 모든 환경에서 사용 가능합니다(커뮤니티 에디션, macOS, Windows, Linux WebUI). Steam이 실행 중이면 마켓에 **커뮤니티**와 **Steam 창작마당** 탭이 모두 표시되며 기본값은 커뮤니티입니다. [`haoyiyin/fatiaoagent-market`](https://github.com/haoyiyin/fatiaoagent-market) 기반으로, 작성자는 자신의 공개 GitHub 저장소에 `fatiao-skill`, `fatiao-plugin`, `fatiao-bot` 토픽을 추가해 스킬·플러그인·봇을 게시할 수 있습니다(다중 패키지 저장소는 `fatiao-market.json` 선택 가능). PR은 필요 없으며 예약 인덱싱이 30분마다 갱신됩니다. 또한 사용자는 임의의 `owner/repo`를 직접 살펴보고 설치할 수 있으며, 설치 전 로컬 정적 안전 검사가 수행됩니다.
 - **9개 언어 UI 기본 지원**: 영어, 중국어(간체/번체), 일본어, 한국어, 스페인어, 러시아어, 베트남어, 아랍어.
 
 ---
