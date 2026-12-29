@@ -104,6 +104,7 @@ Nginx/Caddy HTTPS 反向代理配置与环境变量详见 [deploy/linux/README.m
 - **原生交付物编辑与本地 Office / PDF 导出**：内置文档（`.docx`）、表格（`.xlsx`）、演示文稿（`.pptx`）、HTML 与 PDF 编辑器，结合随包 LibreOffice 引擎（MPL-2.0）与原生 OOXML 管线离线完成转换与导出。
 - **可扩展插件包体系**：基于显式能力白名单的 ESM 插件架构，开箱提供浏览器控制（13 项内置 CDP 工具）、Computer Use（`cua-driver`）、纯 Node 本地知识库（ONNX Runtime + 向量检索）、离线语音输入（Whisper）、原生文件检索（`fff`）、记忆、定时自动化、多 Bot 协作及外部消息通道。
 - **35 项内置 Agent 技能**：涵盖文档/表格/幻灯片制作、PDF 处理、OCR 识别、网页搜索、架构图绘制、前端设计以及插件/技能编写规范。
+- **社区市场与 GitHub 发现**：无需 Steam 即可使用（社区版、macOS、Windows、Linux WebUI）；当 Steam 运行时，市场同时显示 **社区** 与 **Steam 创意工坊** 标签页（默认显示社区）。由 [`haoyiyin/fatiaoagent-market`](https://github.com/haoyiyin/fatiaoagent-market) 驱动：作者可在自己的公开 GitHub 仓库中通过 `fatiao-skill`、`fatiao-plugin` 或 `fatiao-bot` 主题发布技能、插件或 Bot（多包仓库可选添加 `fatiao-market.json`），无需提交 PR；定时索引每 30 分钟刷新一次，用户也可以直接检查并安装任意 `owner/repo`，安装前会执行本地静态安全检查。
 - **内置 9 种界面语言**：简体中文、English、繁體中文、日本語、한국어、Español、Русский、Tiếng Việt、العربية。
 
 ---

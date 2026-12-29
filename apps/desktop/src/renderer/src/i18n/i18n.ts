@@ -1609,6 +1609,51 @@ export type MessageKey =
   | 'settings.completionChime'
   | 'settings.completionChimeDesc'
   | 'common.more'
+  | 'market.source.community'
+  | 'market.source.workshop'
+  | 'market.filter.all'
+  | 'market.filter.official'
+  | 'market.filter.community'
+  | 'market.refresh'
+  | 'market.offlineNotice'
+  | 'market.loadError'
+  | 'market.empty'
+  | 'market.badge.official'
+  | 'market.badge.community'
+  | 'market.badge.updateAvailable'
+  | 'market.badge.unsupportedPlatform'
+  | 'market.action.update'
+  | 'market.action.updating'
+  | 'market.action.uninstall'
+  | 'market.action.uninstalling'
+  | 'market.action.unsupported'
+  | 'market.action.details'
+  | 'market.action.openRepo'
+  | 'market.installSuccess'
+  | 'market.updateSuccess'
+  | 'market.uninstallSuccess'
+  | 'market.botUninstalled'
+  | 'market.installError'
+  | 'market.uninstallError'
+  | 'market.readmeLoading'
+  | 'market.readmeEmpty'
+  | 'market.safety.title'
+  | 'market.safety.unverifiedNotice'
+  | 'market.safety.permissions'
+  | 'market.safety.capabilities'
+  | 'market.safety.findingsTitle'
+  | 'market.safety.cleanNotice'
+  | 'market.safety.confirmInstall'
+  | 'market.direct.openBtn'
+  | 'market.direct.title'
+  | 'market.direct.desc'
+  | 'market.direct.placeholder'
+  | 'market.direct.inspectBtn'
+  | 'market.direct.inspecting'
+  | 'market.direct.inspectError'
+  | 'market.direct.noPackages'
+  | 'market.direct.foundCount'
+  | 'market.openExternalFailed'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -3142,6 +3187,51 @@ const zh: Record<MessageKey, string> = {
   'settings.completionChime': '完成提示音',
   'settings.completionChimeDesc': '任务完成时播放提示音。',
   'common.more': "更多",
+  'market.source.community': '社区',
+  'market.source.workshop': '创意工坊',
+  'market.filter.all': '全部',
+  'market.filter.official': '官方',
+  'market.filter.community': '社区',
+  'market.refresh': '刷新市场',
+  'market.offlineNotice': '无法连接远端市场，当前显示本地缓存或内置官方列表',
+  'market.loadError': '加载社区市场失败',
+  'market.empty': '暂无可安装项目',
+  'market.badge.official': '官方',
+  'market.badge.community': '社区 · GitHub',
+  'market.badge.updateAvailable': '有更新',
+  'market.badge.unsupportedPlatform': '不支持当前平台',
+  'market.action.update': '更新',
+  'market.action.updating': '更新中…',
+  'market.action.uninstall': '卸载',
+  'market.action.uninstalling': '卸载中…',
+  'market.action.unsupported': '不可用',
+  'market.action.details': '详情',
+  'market.action.openRepo': '查看仓库',
+  'market.installSuccess': '已安装 {name}',
+  'market.updateSuccess': '已更新 {name}',
+  'market.uninstallSuccess': '已卸载 {name}',
+  'market.botUninstalled': '已从市场列表移除，本地 Bot 及数据已保留',
+  'market.installError': '安装失败',
+  'market.uninstallError': '卸载失败',
+  'market.readmeLoading': '正在加载说明…',
+  'market.readmeEmpty': '暂无说明文档',
+  'market.safety.title': '安装第三方社区包确认',
+  'market.safety.unverifiedNotice': '此项目来自第三方 GitHub 仓库，未经 Fatiao 官方审核。请确认来源可信后再安装。',
+  'market.safety.permissions': '声明权限',
+  'market.safety.capabilities': '声明能力',
+  'market.safety.findingsTitle': '本地静态扫描提示（{count} 项）',
+  'market.safety.cleanNotice': '本地静态扫描未发现明显风险特征。',
+  'market.safety.confirmInstall': '确认安装',
+  'market.direct.openBtn': '从 GitHub 安装',
+  'market.direct.title': '从 GitHub 仓库安装',
+  'market.direct.desc': '输入公开 GitHub 仓库（如 owner/repo、owner/repo#tag 或完整 URL），无需等待定时索引即可直接检查并安装。',
+  'market.direct.placeholder': 'owner/repo 或 https://github.com/owner/repo',
+  'market.direct.inspectBtn': '检查仓库',
+  'market.direct.inspecting': '检查中…',
+  'market.direct.inspectError': '检查仓库失败',
+  'market.direct.noPackages': '该仓库未发现合法的 Fatiao 技能、插件或 Bot 清单',
+  'market.direct.foundCount': '发现 {count} 个可安装项目',
+  'market.openExternalFailed': '无法打开外部链接',
 }
 
 // Complete union of chrome message keys, built from the zh dict (the source of
@@ -4673,6 +4763,51 @@ const en: Record<MessageKey, string> = {
   'settings.completionChime': 'Completion chime',
   'settings.completionChimeDesc': 'Play a chime when a task completes.',
   'common.more': "More",
+  'market.source.community': 'Community',
+  'market.source.workshop': 'Steam Workshop',
+  'market.filter.all': 'All',
+  'market.filter.official': 'Official',
+  'market.filter.community': 'Community',
+  'market.refresh': 'Refresh Market',
+  'market.offlineNotice': 'Could not reach the remote market. Showing cached or bundled official items.',
+  'market.loadError': 'Failed to load the community market',
+  'market.empty': 'No items available',
+  'market.badge.official': 'Official',
+  'market.badge.community': 'Community · GitHub',
+  'market.badge.updateAvailable': 'Update available',
+  'market.badge.unsupportedPlatform': 'Unsupported platform',
+  'market.action.update': 'Update',
+  'market.action.updating': 'Updating…',
+  'market.action.uninstall': 'Uninstall',
+  'market.action.uninstalling': 'Uninstalling…',
+  'market.action.unsupported': 'Unavailable',
+  'market.action.details': 'Details',
+  'market.action.openRepo': 'View repo',
+  'market.installSuccess': 'Installed {name}',
+  'market.updateSuccess': 'Updated {name}',
+  'market.uninstallSuccess': 'Uninstalled {name}',
+  'market.botUninstalled': 'Removed from market list; local Bot and its data were kept',
+  'market.installError': 'Installation failed',
+  'market.uninstallError': 'Uninstall failed',
+  'market.readmeLoading': 'Loading documentation…',
+  'market.readmeEmpty': 'No documentation available',
+  'market.safety.title': 'Review Community Package',
+  'market.safety.unverifiedNotice': 'This package comes from a third-party GitHub repository and has not been reviewed by Fatiao. Confirm you trust the source before installing.',
+  'market.safety.permissions': 'Declared permissions',
+  'market.safety.capabilities': 'Declared capabilities',
+  'market.safety.findingsTitle': 'Local static scan findings ({count})',
+  'market.safety.cleanNotice': 'No notable patterns flagged by the local static scan.',
+  'market.safety.confirmInstall': 'Install anyway',
+  'market.direct.openBtn': 'Install from GitHub',
+  'market.direct.title': 'Install from GitHub Repository',
+  'market.direct.desc': 'Enter a public GitHub repository (such as owner/repo, owner/repo#tag, or full URL) to inspect and install directly without waiting for the scheduled index.',
+  'market.direct.placeholder': 'owner/repo or https://github.com/owner/repo',
+  'market.direct.inspectBtn': 'Inspect',
+  'market.direct.inspecting': 'Inspecting…',
+  'market.direct.inspectError': 'Failed to inspect repository',
+  'market.direct.noPackages': 'No valid Fatiao skill, plugin, or Bot manifest found in this repository',
+  'market.direct.foundCount': 'Found {count} installable item(s)',
+  'market.openExternalFailed': 'Could not open external link',
 }
 
 const BUILTIN_DICTS: Record<string, Record<string, string>> = {

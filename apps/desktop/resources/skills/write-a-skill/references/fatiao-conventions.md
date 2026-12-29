@@ -93,5 +93,10 @@ plugin in disguise. Say which one it is out loud before writing files.
    **`skill`** tag — the in-app list queries by tag, and a skill tagged `plugin` shows up in the plugins
    tab (where installing it fails, since there is no `plugin.json`). steamcmd cannot write tags; fix it
    in the Steam client or via the in-app upload path.
-3. **Deleting** a skill: write the tombstone (the panel does it) — a deleted bundled skill must not
+3. **Community Market (GitHub Topic)**: publish the skill directory (`SKILL.md` with strict-YAML
+   frontmatter) in a public GitHub repository and add topic `fatiao-skill` (or list subpaths in a
+   root `fatiao-market.json`). [`haoyiyin/fatiaoagent-market`](https://github.com/haoyiyin/fatiaoagent-market)
+   indexes matching repositories automatically every 30 minutes (no PR required), and users can also
+   install immediately via **Market → Install from GitHub** (`owner/repo`).
+4. **Deleting** a skill: write the tombstone (the panel does it) — a deleted bundled skill must not
    come back on the next seed or sync.
