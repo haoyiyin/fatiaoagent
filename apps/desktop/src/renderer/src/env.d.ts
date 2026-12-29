@@ -774,6 +774,122 @@ interface ApprovalMemoryEntryView {
   createdAt: number
 }
 
+type FatiaoAiIpcResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; message: string; code?: string }
+
+type FreeModelAdsRuntimePolicy = {
+  enabled: boolean
+  composerWorkingEnabled: boolean
+  replyFooterEnabled: boolean
+  firstTaskFreeTurns: number
+  fillTimeoutMs: number
+  viewableMinMs: number
+  viewableMinRatio: number
+}
+
+type FatiaoAiAdPlacement = 'composer_working' | 'reply_footer'
+type FatiaoAiAdSurface = 'desktop' | 'web'
+type FatiaoAiAdEventName = 'rendered' | 'viewable' | 'click' | 'dismissed'
+
+type FatiaoAiAdCard = {
+  campaignId?: string
+  provider?: string
+  brandName?: string
+  title: string
+  body?: string
+  ctaLabel?: string
+  clickUrl: string
+  iconUrl?: string
+  imageUrl?: string
+  badgeLabel?: string
+}
+
+type FatiaoAiAdTrackers = {
+  rendered?: string
+  viewable?: string
+  click?: string
+}
+
+type FatiaoAiAdsFillParams = {
+  modelId: string
+  surface?: FatiaoAiAdSurface
+  placement: FatiaoAiAdPlacement
+  prompt?: string
+  reply?: string
+  locale?: string
+  sessionId?: string
+  turnIndex?: number
+}
+
+type FatiaoAiAdFillResponse = {
+  status: 'filled' | 'no_fill' | 'suppressed_first_turn' | 'disabled' | 'not_eligible'
+  impressionToken?: string
+  provider?: string
+  placement?: FatiaoAiAdPlacement
+  renderMode?: 'native_card' | 'client_sdk'
+  expiresAt?: string
+  policy?: FreeModelAdsRuntimePolicy
+  card?: FatiaoAiAdCard
+  trackers?: FatiaoAiAdTrackers
+  reason?: string
+}
+
+type FatiaoAiAdsEventParams = {
+  impressionToken: string
+  event: FatiaoAiAdEventName
+  viewDurationMs?: number
+  visibleRatio?: number
+  isTrusted?: boolean
+  trackerUrl?: string
+}
+
+type FatiaoAiAdEventResult = {
+  ok: boolean
+  recorded: boolean
+  reason?: string
+}
+
+type FatiaoAiFreeQuotaModelUsage = {
+  modelId: string
+  displayName: string
+  dailyAccountTokenLimit: number
+  usedTokens: number
+  remainingTokens: number
+  windowStart: string
+  resetAt: string
+}
+
+type FatiaoAiFreeQuotaStatus = {
+  beijingDate: string
+  dayStart: string
+  dayEnd: string
+  latestManualResetAt?: string | null
+  freeModels: FatiaoAiFreeQuotaModelUsage[]
+  vouchers: {
+    availableCount: number
+    redeemedToday: number
+    dailyRedeemLimit: number
+    canResetNow: boolean
+    nextExpiringAt?: string | null
+    expiryDays: number
+  }
+  referral: {
+    code: string
+    inviteUrl: string
+    qualifiedFriends: number
+    pendingFriends: number
+    vouchersEarnedTotal: number
+  }
+}
+
+type FatiaoAiFreeQuotaResetResult = {
+  status: FatiaoAiFreeQuotaStatus
+  resetAt: string
+  voucherId: string
+  resetId?: string
+}
+
 interface Window {
   fatiao: {
     desktopView: {
@@ -940,6 +1056,10 @@ interface Window {
     modelAuthSharingSaveGiftCardImage?: (params: { pngBase64: string; defaultFileName?: string }) => Promise<unknown>
     modelAuthSharingCopyGiftCardImage?: (params: { pngBase64: string }) => Promise<unknown>
     modelAuthFatiaoAiRedeemGiftCard?: (params: { code: string }) => Promise<unknown>
+    modelAuthFatiaoAiAdsFill?: (params: FatiaoAiAdsFillParams) => Promise<FatiaoAiIpcResult<FatiaoAiAdFillResponse>>
+    modelAuthFatiaoAiAdsEvent?: (params: FatiaoAiAdsEventParams) => Promise<FatiaoAiIpcResult<FatiaoAiAdEventResult>>
+    modelAuthFatiaoAiFreeQuotaStatus?: (params?: { modelId?: string }) => Promise<FatiaoAiIpcResult<FatiaoAiFreeQuotaStatus>>
+    modelAuthFatiaoAiFreeQuotaReset?: () => Promise<FatiaoAiIpcResult<FatiaoAiFreeQuotaResetResult>>
     modelAuthSharingSetProviderLimits: (params: { providerId: string; maxConcurrency: number; maxRpm: number }) => Promise<unknown>
     modelAuthSharingSetProviderExcludedModels?: (params: { providerId: string; excludedModels: string[] }) => Promise<unknown>
     modelAuthSharingRecheckChatgptDowngrade: () => Promise<unknown>

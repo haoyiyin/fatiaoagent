@@ -42,6 +42,16 @@ export type ProviderLimitPolicyRule = {
   maxRpm: number
 }
 
+export type FreeModelAdsRuntimePolicy = {
+  enabled: boolean
+  composerWorkingEnabled: boolean
+  replyFooterEnabled: boolean
+  firstTaskFreeTurns: number
+  fillTimeoutMs: number
+  viewableMinMs: number
+  viewableMinRatio: number
+}
+
 export type DesktopRuntimePolicy = {
   schemaVersion: number
   policyVersion: number
@@ -82,6 +92,7 @@ export type DesktopRuntimePolicy = {
     manualProbeCooldownMinutes: number
     maxAttempts: number
   }
+  freeModelAds: FreeModelAdsRuntimePolicy
   desktopRelease: {
     recommendedVersion: string
     minSharingVersion: string
@@ -156,6 +167,15 @@ export const DEFAULT_DESKTOP_RUNTIME_POLICY: DesktopRuntimePolicy = {
     autoProbeIntervalHours: 72,
     manualProbeCooldownMinutes: 10,
     maxAttempts: 3,
+  },
+  freeModelAds: {
+    enabled: true,
+    composerWorkingEnabled: true,
+    replyFooterEnabled: true,
+    firstTaskFreeTurns: 1,
+    fillTimeoutMs: 3500,
+    viewableMinMs: 1000,
+    viewableMinRatio: 0.5,
   },
   desktopRelease: {
     recommendedVersion: '',
@@ -569,6 +589,22 @@ export function sanitizeDesktopRuntimePolicy(
     maxAttempts: clampInt(rawDowngrade.maxAttempts, 1, 10, baseDowngrade.maxAttempts),
   }
 
+  const rawAds = isRecord(raw.freeModelAds) ? raw.freeModelAds : {}
+  const baseAds = fallback.freeModelAds ?? DEFAULT_DESKTOP_RUNTIME_POLICY.freeModelAds
+  const adsBool = (key: keyof Pick<FreeModelAdsRuntimePolicy, 'enabled' | 'composerWorkingEnabled' | 'replyFooterEnabled'>, fallbackValue: boolean): boolean => {
+    const value = rawAds[key]
+    return typeof value === 'boolean' ? value : fallbackValue
+  }
+  const freeModelAds: FreeModelAdsRuntimePolicy = {
+    enabled: adsBool('enabled', baseAds.enabled),
+    composerWorkingEnabled: adsBool('composerWorkingEnabled', baseAds.composerWorkingEnabled),
+    replyFooterEnabled: adsBool('replyFooterEnabled', baseAds.replyFooterEnabled),
+    firstTaskFreeTurns: clampInt(rawAds.firstTaskFreeTurns, 0, 20, baseAds.firstTaskFreeTurns),
+    fillTimeoutMs: clampInt(rawAds.fillTimeoutMs, 500, 15_000, baseAds.fillTimeoutMs),
+    viewableMinMs: clampInt(rawAds.viewableMinMs, 250, 10_000, baseAds.viewableMinMs),
+    viewableMinRatio: clampNumber(rawAds.viewableMinRatio, 0.1, 1.0, baseAds.viewableMinRatio),
+  }
+
   const rawRelease = isRecord(raw.desktopRelease) ? raw.desktopRelease : {}
   const baseRelease = fallback.desktopRelease
   const desktopRelease = {
@@ -586,6 +622,7 @@ export function sanitizeDesktopRuntimePolicy(
     modelRules,
     sharing,
     chatgptDowngrade,
+    freeModelAds,
     desktopRelease,
   }
   return result
