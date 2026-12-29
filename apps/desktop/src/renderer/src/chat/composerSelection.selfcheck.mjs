@@ -303,6 +303,28 @@ check('(d/unit) mod-enter send key mode keeps Enter native and Ctrl/Cmd+Enter su
   eq(composerKeyIntent({ key: 'Enter', shiftKey: true }, 'mod-enter'), 'native', 'Shift+Enter stays native')
   eq(composerKeyIntent({ key: 'Escape' }, 'mod-enter'), 'escape', 'Escape is still ours')
 })
+check('(d/unit) every Enter modifier combination in both send modes', () => {
+  for (const mode of ['enter', 'mod-enter']) {
+    for (let mask = 0; mask < 16; mask++) {
+      const mods = {
+        shiftKey: (mask & 1) !== 0,
+        ctrlKey: (mask & 2) !== 0,
+        metaKey: (mask & 4) !== 0,
+        altKey: (mask & 8) !== 0,
+      }
+      const label = `mode=${mode} shift=${mods.shiftKey} ctrl=${mods.ctrlKey} meta=${mods.metaKey} alt=${mods.altKey}`
+      const exactSingleCtrl = mods.ctrlKey && !mods.metaKey && !mods.altKey && !mods.shiftKey
+      const exactSingleMeta = mods.metaKey && !mods.ctrlKey && !mods.altKey && !mods.shiftKey
+      const plainEnter = !mods.ctrlKey && !mods.metaKey && !mods.altKey && !mods.shiftKey
+      const expected =
+        exactSingleCtrl || exactSingleMeta || (plainEnter && mode === 'enter') ? 'submit' : 'native'
+      eq(composerKeyIntent({ key: 'Enter', ...mods }, mode), expected, label)
+    }
+  }
+  eq(composerKeyIntent({ key: 'Enter', ctrlKey: true, altKey: true }), 'native', 'AltGr+Enter (Ctrl+Alt)')
+  eq(composerKeyIntent({ key: 'Enter', metaKey: true, altKey: true }), 'native', 'Cmd+Alt+Enter')
+  eq(composerKeyIntent({ key: 'Enter', ctrlKey: true, metaKey: true }), 'native', 'Ctrl+Cmd+Enter')
+})
 check('(d/src) handleKeyDown preventDefaults only the submit branch', () => {
   const body = fnBody(chipSrc, 'const handleKeyDown = useCallback')
   ok(body.length > 0, 'handleKeyDown body found')

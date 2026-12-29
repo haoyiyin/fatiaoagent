@@ -119,11 +119,22 @@ export function composerKeyIntent(
   },
   sendKeyMode: SendKeyMode = 'enter',
 ): ComposerKeyIntent {
+  const ctrl = e.ctrlKey === true
+  const meta = e.metaKey === true
+  const alt = e.altKey === true
+  const shift = e.shiftKey === true
   // Any modifier chord belongs to the platform (Ctrl/Cmd+A select-all, Cmd+Backspace,
-  // Alt+Arrow word-jump, …) — EXCEPT the historical Ctrl/Cmd+Enter submit chord.
-  if (e.ctrlKey || e.metaKey) return e.key === 'Enter' && !e.shiftKey ? 'submit' : 'native'
-  if (e.altKey) return 'native'
-  if (e.key === 'Enter' && !e.shiftKey) return sendKeyMode === 'mod-enter' ? 'native' : 'submit'
+  // Alt+Arrow word-jump, …) — EXCEPT the exact single Ctrl+Enter / Cmd+Enter submit
+  // chord. Extra modifiers (AltGr = Ctrl+Alt, Cmd+Alt, Ctrl+Cmd, Shift) stay native
+  // so user shortcuts never submit the draft by mistake.
+  if (e.key === 'Enter') {
+    if ((ctrl !== meta) && !alt && !shift) return 'submit'
+    if (!ctrl && !meta && !alt && !shift) {
+      return sendKeyMode === 'mod-enter' ? 'native' : 'submit'
+    }
+    return 'native'
+  }
+  if (ctrl || meta || alt) return 'native'
   if (e.key === 'Escape') return 'escape'
   return 'native'
 }
