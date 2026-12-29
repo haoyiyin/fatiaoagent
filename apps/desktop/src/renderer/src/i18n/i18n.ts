@@ -1404,6 +1404,70 @@ export type MessageKey =
   | 'settings.tabGeneral'
   | 'settings.tabModel'
   | 'settings.tabAbout'
+  | 'settings.tabShortcuts'
+  | 'settings.shortcuts.title'
+  | 'settings.shortcuts.subtitle'
+  | 'settings.shortcuts.searchPlaceholder'
+  | 'settings.shortcuts.noMatch'
+  | 'settings.shortcuts.resetAll'
+  | 'settings.shortcuts.resetOne'
+  | 'settings.shortcuts.clearOne'
+  | 'settings.shortcuts.unbound'
+  | 'settings.shortcuts.recording'
+  | 'settings.shortcuts.cancelRecord'
+  | 'settings.shortcuts.customizedCount'
+  | 'settings.shortcuts.sendModeTitle'
+  | 'settings.shortcuts.sendModeEnter'
+  | 'settings.shortcuts.sendModeModEnter'
+  | 'settings.shortcuts.err.needsModifier'
+  | 'settings.shortcuts.err.reserved'
+  | 'settings.shortcuts.err.invalid'
+  | 'settings.shortcuts.conflictTitle'
+  | 'settings.shortcuts.conflictDesc'
+  | 'settings.shortcuts.conflictReplace'
+  | 'settings.shortcuts.resetAllConfirm'
+  | 'settings.shortcuts.cat.chat'
+  | 'settings.shortcuts.cat.navigation'
+  | 'settings.shortcuts.cat.bots'
+  | 'shortcuts.toast.thinkingChanged'
+  | 'shortcuts.toast.permissionAuto'
+  | 'shortcuts.toast.permissionSkip'
+  | 'shortcuts.toast.noReplyToCopy'
+  | 'shortcuts.toast.cannotRenameMain'
+  | 'shortcuts.toast.cannotDeleteMain'
+  | 'shortcuts.toast.needActiveSession'
+  | 'shortcuts.deleteSession.title'
+  | 'shortcuts.deleteSession.desc'
+  | 'shortcuts.action.newSession'
+  | 'shortcuts.action.mainChat'
+  | 'shortcuts.action.prevSession'
+  | 'shortcuts.action.nextSession'
+  | 'shortcuts.action.focusComposer'
+  | 'shortcuts.action.stopGeneration'
+  | 'shortcuts.action.openModelPicker'
+  | 'shortcuts.action.cycleThinkingLevel'
+  | 'shortcuts.action.togglePermissionMode'
+  | 'shortcuts.action.copyLastReply'
+  | 'shortcuts.action.renameSession'
+  | 'shortcuts.action.deleteSession'
+  | 'shortcuts.action.search'
+  | 'shortcuts.action.settings'
+  | 'shortcuts.action.shortcuts'
+  | 'shortcuts.action.toggleSidebar'
+  | 'shortcuts.action.toggleOutput'
+  | 'shortcuts.action.expandOutput'
+  | 'shortcuts.action.newBrowserTab'
+  | 'shortcuts.action.openComputerTab'
+  | 'shortcuts.action.toggleTheme'
+  | 'shortcuts.action.botConfig'
+  | 'shortcuts.action.activity'
+  | 'shortcuts.action.library'
+  | 'shortcuts.action.marketplace'
+  | 'shortcuts.action.market'
+  | 'shortcuts.action.newBot'
+  | 'shortcuts.action.prevBot'
+  | 'shortcuts.action.nextBot'
+  | 'shortcuts.action.botSwitchN'
   | 'settings.about.title'
   | 'settings.about.copyright'
   | 'settings.about.version'
@@ -3011,6 +3075,70 @@ const zh: Record<MessageKey, string> = {
   'settings.tabGeneral': '通用',
   'settings.tabModel': '模型',
   'settings.tabAbout': '关于',
+  'settings.tabShortcuts': '快捷键',
+  'settings.shortcuts.title': '键盘快捷键',
+  'settings.shortcuts.subtitle': '点击任意快捷键开始录制，按 Esc 取消，按 Backspace 或 Delete 清空。',
+  'settings.shortcuts.searchPlaceholder': '搜索快捷键或按键…',
+  'settings.shortcuts.noMatch': '没有匹配的快捷键',
+  'settings.shortcuts.resetAll': '恢复全部默认',
+  'settings.shortcuts.resetOne': '恢复默认',
+  'settings.shortcuts.clearOne': '清空快捷键',
+  'settings.shortcuts.unbound': '未设置',
+  'settings.shortcuts.recording': '请按下快捷键…',
+  'settings.shortcuts.cancelRecord': '取消录制',
+  'settings.shortcuts.customizedCount': '已自定义 {count} 项',
+  'settings.shortcuts.sendModeTitle': '发送消息按键',
+  'settings.shortcuts.sendModeEnter': 'Enter 发送，Shift+Enter 换行',
+  'settings.shortcuts.sendModeModEnter': '{mod}+Enter 发送，Enter 换行',
+  'settings.shortcuts.err.needsModifier': '请搭配修饰键（{mod}、Alt 或 Ctrl），或使用 F1–F12',
+  'settings.shortcuts.err.reserved': '{keys} 为系统或编辑保留按键，无法绑定',
+  'settings.shortcuts.err.invalid': '不支持该按键组合，请换一个组合键',
+  'settings.shortcuts.conflictTitle': '快捷键冲突',
+  'settings.shortcuts.conflictDesc': '{keys} 当前已绑定给「{action}」，是否替换并清空原项？',
+  'settings.shortcuts.conflictReplace': '替换绑定',
+  'settings.shortcuts.resetAllConfirm': '确定将所有快捷键和发送按键恢复为默认设置吗？',
+  'settings.shortcuts.cat.chat': '对话与会话',
+  'settings.shortcuts.cat.navigation': '导航与面板',
+  'settings.shortcuts.cat.bots': 'Bot 切换',
+  'shortcuts.toast.thinkingChanged': '思考深度：{level}',
+  'shortcuts.toast.permissionAuto': '权限模式：自动审批',
+  'shortcuts.toast.permissionSkip': '权限模式：跳过审批',
+  'shortcuts.toast.noReplyToCopy': '当前会话暂无可复制的回复',
+  'shortcuts.toast.cannotRenameMain': '主会话不支持重命名',
+  'shortcuts.toast.cannotDeleteMain': '主会话不支持删除',
+  'shortcuts.toast.needActiveSession': '请先打开或创建一个会话',
+  'shortcuts.deleteSession.title': '删除当前会话',
+  'shortcuts.deleteSession.desc': '确定删除会话「{title}」？此操作不可撤销。',
+  'shortcuts.action.newSession': '新建会话',
+  'shortcuts.action.mainChat': '回到主会话',
+  'shortcuts.action.prevSession': '上一条会话',
+  'shortcuts.action.nextSession': '下一条会话',
+  'shortcuts.action.focusComposer': '聚焦输入框',
+  'shortcuts.action.stopGeneration': '停止生成',
+  'shortcuts.action.openModelPicker': '打开模型选择器',
+  'shortcuts.action.cycleThinkingLevel': '切换思考深度',
+  'shortcuts.action.togglePermissionMode': '切换权限模式',
+  'shortcuts.action.copyLastReply': '复制最后一条回复',
+  'shortcuts.action.renameSession': '重命名当前会话',
+  'shortcuts.action.deleteSession': '删除当前会话',
+  'shortcuts.action.search': '搜索会话与产物',
+  'shortcuts.action.settings': '打开 / 关闭设置',
+  'shortcuts.action.shortcuts': '打开快捷键设置',
+  'shortcuts.action.toggleSidebar': '折叠 / 展开左侧栏',
+  'shortcuts.action.toggleOutput': '展开 / 收起右侧面板',
+  'shortcuts.action.expandOutput': '右侧面板全屏切换',
+  'shortcuts.action.newBrowserTab': '新建内置浏览器标签页',
+  'shortcuts.action.openComputerTab': '打开电脑 / 桌面预览',
+  'shortcuts.action.toggleTheme': '切换浅色 / 深色主题',
+  'shortcuts.action.botConfig': '打开当前 Bot 设置',
+  'shortcuts.action.activity': '切换到「活动」',
+  'shortcuts.action.library': '切换到「资源库」',
+  'shortcuts.action.marketplace': '切换到「扩展」',
+  'shortcuts.action.market': '切换到「市场」',
+  'shortcuts.action.newBot': '新建 Bot',
+  'shortcuts.action.prevBot': '上一个 Bot',
+  'shortcuts.action.nextBot': '下一个 Bot',
+  'shortcuts.action.botSwitchN': '切换到第 {n} 个 Bot',
   'settings.about.title': '关于Fatiao',
   'settings.about.copyright': '© {year} haoyiyin · AGPL-3.0',
   'settings.about.version': '版本 {version}',
@@ -4601,6 +4729,70 @@ const en: Record<MessageKey, string> = {
   'settings.tabGeneral': 'General',
   'settings.tabModel': 'Model',
   'settings.tabAbout': 'About',
+  'settings.tabShortcuts': 'Shortcuts',
+  'settings.shortcuts.title': 'Keyboard shortcuts',
+  'settings.shortcuts.subtitle': 'Click any shortcut to record a new key combination. Press Esc to cancel, or Backspace / Delete to clear.',
+  'settings.shortcuts.searchPlaceholder': 'Search shortcuts or keys…',
+  'settings.shortcuts.noMatch': 'No matching shortcuts',
+  'settings.shortcuts.resetAll': 'Reset all',
+  'settings.shortcuts.resetOne': 'Reset',
+  'settings.shortcuts.clearOne': 'Clear shortcut',
+  'settings.shortcuts.unbound': 'Not set',
+  'settings.shortcuts.recording': 'Press keys…',
+  'settings.shortcuts.cancelRecord': 'Cancel',
+  'settings.shortcuts.customizedCount': '{count} customized',
+  'settings.shortcuts.sendModeTitle': 'Send message key',
+  'settings.shortcuts.sendModeEnter': 'Enter to send, Shift+Enter for newline',
+  'settings.shortcuts.sendModeModEnter': '{mod}+Enter to send, Enter for newline',
+  'settings.shortcuts.err.needsModifier': 'Include a modifier ({mod}, Alt, or Ctrl), or use F1–F12',
+  'settings.shortcuts.err.reserved': '{keys} is reserved by the system or editor',
+  'settings.shortcuts.err.invalid': 'Unsupported key combination, try another',
+  'settings.shortcuts.conflictTitle': 'Shortcut conflict',
+  'settings.shortcuts.conflictDesc': '{keys} is already assigned to "{action}". Replace it and clear the previous binding?',
+  'settings.shortcuts.conflictReplace': 'Replace',
+  'settings.shortcuts.resetAllConfirm': 'Reset all shortcuts and send key preference to defaults?',
+  'settings.shortcuts.cat.chat': 'Chat & sessions',
+  'settings.shortcuts.cat.navigation': 'Navigation & panels',
+  'settings.shortcuts.cat.bots': 'Switch Bot',
+  'shortcuts.toast.thinkingChanged': 'Thinking: {level}',
+  'shortcuts.toast.permissionAuto': 'Approval mode: Auto',
+  'shortcuts.toast.permissionSkip': 'Approval mode: Skip',
+  'shortcuts.toast.noReplyToCopy': 'No assistant reply to copy yet',
+  'shortcuts.toast.cannotRenameMain': 'Main chat cannot be renamed',
+  'shortcuts.toast.cannotDeleteMain': 'Main chat cannot be deleted',
+  'shortcuts.toast.needActiveSession': 'Open or start a session first',
+  'shortcuts.deleteSession.title': 'Delete current session',
+  'shortcuts.deleteSession.desc': 'Delete session "{title}"? This cannot be undone.',
+  'shortcuts.action.newSession': 'New session',
+  'shortcuts.action.mainChat': 'Go to main chat',
+  'shortcuts.action.prevSession': 'Previous session',
+  'shortcuts.action.nextSession': 'Next session',
+  'shortcuts.action.focusComposer': 'Focus chat input',
+  'shortcuts.action.stopGeneration': 'Stop generating',
+  'shortcuts.action.openModelPicker': 'Open model picker',
+  'shortcuts.action.cycleThinkingLevel': 'Cycle thinking depth',
+  'shortcuts.action.togglePermissionMode': 'Toggle approval mode',
+  'shortcuts.action.copyLastReply': 'Copy last reply',
+  'shortcuts.action.renameSession': 'Rename current session',
+  'shortcuts.action.deleteSession': 'Delete current session',
+  'shortcuts.action.search': 'Search sessions & artifacts',
+  'shortcuts.action.settings': 'Open / close Settings',
+  'shortcuts.action.shortcuts': 'Open Keyboard Shortcuts',
+  'shortcuts.action.toggleSidebar': 'Toggle left sidebar',
+  'shortcuts.action.toggleOutput': 'Toggle right panel',
+  'shortcuts.action.expandOutput': 'Toggle right panel fullscreen',
+  'shortcuts.action.newBrowserTab': 'New built-in browser tab',
+  'shortcuts.action.openComputerTab': 'Open computer preview',
+  'shortcuts.action.toggleTheme': 'Toggle light / dark theme',
+  'shortcuts.action.botConfig': 'Open current Bot settings',
+  'shortcuts.action.activity': 'Go to Activity',
+  'shortcuts.action.library': 'Go to Library',
+  'shortcuts.action.marketplace': 'Go to Extensions',
+  'shortcuts.action.market': 'Go to Market',
+  'shortcuts.action.newBot': 'Create new Bot',
+  'shortcuts.action.prevBot': 'Previous Bot',
+  'shortcuts.action.nextBot': 'Next Bot',
+  'shortcuts.action.botSwitchN': 'Switch to Bot {n}',
   'settings.about.title': 'About Fatiao',
   'settings.about.copyright': '© {year} haoyiyin · AGPL-3.0',
   'settings.about.version': 'Version {version}',
