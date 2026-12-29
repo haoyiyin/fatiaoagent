@@ -4,6 +4,13 @@ import type { SessionPermissionMode } from '../types/session'
 import type { AppLocale } from '../i18n/i18n'
 import { setCurrentLocale, applyDocumentDir } from '../i18n/i18n'
 import { loadSettings, saveSettings, migratePermissionMode } from './storage'
+import {
+  normalizeComboString,
+  SHORTCUT_DEFINITION_MAP,
+  type SendKeyMode,
+  type ShortcutActionId,
+  type ShortcutOverrides,
+} from '../shortcuts/shortcutModel'
 
 interface SettingsContextValue {
   settings: AppSettings
@@ -15,6 +22,22 @@ interface SettingsContextValue {
   setCompletionChime: (on: boolean) => void
   setLastChatModel: (model: LastChatModel | null) => void
   setLastPermissionMode: (mode: SessionPermissionMode) => void
+  setSendKeyMode: (mode: SendKeyMode) => void
+  setShortcut: (id: ShortcutActionId, combo: string) => void
+  replaceShortcut: (id: ShortcutActionId, combo: string, clearConflictId?: ShortcutActionId) => void
+  resetShortcut: (id: ShortcutActionId) => void
+  resetAllShortcuts: () => void
+}
+
+function setOverrideInMap(shortcuts: ShortcutOverrides, id: ShortcutActionId, combo: string): void {
+  const def = SHORTCUT_DEFINITION_MAP[id]
+  if (combo === def.defaultCombo) delete shortcuts[id]
+  else shortcuts[id] = combo
+}
+
+function normalizedShortcutInput(combo: string): string | null {
+  if (combo === '') return ''
+  return normalizeComboString(combo)
 }
 
 const SettingsContext = createContext<SettingsContextValue | null>(null)
@@ -187,6 +210,60 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
+  const setSendKeyMode = useCallback((mode: SendKeyMode) => {
+    setSettings((prev) => {
+      const next = { ...prev, sendKeyMode: mode }
+      saveSettings(next)
+      return next
+    })
+  }, [])
+
+  const setShortcut = useCallback((id: ShortcutActionId, combo: string) => {
+    const normalized = normalizedShortcutInput(combo)
+    if (normalized === null) return
+    setSettings((prev) => {
+      const shortcuts = { ...(prev.shortcuts ?? {}) }
+      setOverrideInMap(shortcuts, id, normalized)
+      const next = { ...prev, shortcuts }
+      saveSettings(next)
+      return next
+    })
+  }, [])
+
+  const replaceShortcut = useCallback(
+    (id: ShortcutActionId, combo: string, clearConflictId?: ShortcutActionId) => {
+      const normalized = normalizedShortcutInput(combo)
+      if (normalized === null) return
+      setSettings((prev) => {
+        const shortcuts = { ...(prev.shortcuts ?? {}) }
+        if (clearConflictId) setOverrideInMap(shortcuts, clearConflictId, '')
+        setOverrideInMap(shortcuts, id, normalized)
+        const next = { ...prev, shortcuts }
+        saveSettings(next)
+        return next
+      })
+    },
+    [],
+  )
+
+  const resetShortcut = useCallback((id: ShortcutActionId) => {
+    setSettings((prev) => {
+      const shortcuts = { ...(prev.shortcuts ?? {}) }
+      delete shortcuts[id]
+      const next = { ...prev, shortcuts }
+      saveSettings(next)
+      return next
+    })
+  }, [])
+
+  const resetAllShortcuts = useCallback(() => {
+    setSettings((prev) => {
+      const next: AppSettings = { ...prev, shortcuts: {}, sendKeyMode: 'enter' }
+      saveSettings(next)
+      return next
+    })
+  }, [])
+
   return (
     <SettingsContext.Provider
       value={useMemo(() => ({
@@ -199,7 +276,12 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         setCompletionChime,
         setLastChatModel,
         setLastPermissionMode,
-      }), [settings, effectiveTheme, sandboxAvailable, setTheme, setLocale, setAgentSandbox, setCompletionChime, setLastChatModel, setLastPermissionMode])}
+        setSendKeyMode,
+        setShortcut,
+        replaceShortcut,
+        resetShortcut,
+        resetAllShortcuts,
+      }), [settings, effectiveTheme, sandboxAvailable, setTheme, setLocale, setAgentSandbox, setCompletionChime, setLastChatModel, setLastPermissionMode, setSendKeyMode, setShortcut, replaceShortcut, resetShortcut, resetAllShortcuts])}
     >
       {children}
     </SettingsContext.Provider>

@@ -1,6 +1,7 @@
 import type { AppLocale } from '../i18n/i18n'
 import { detectLocale } from '../i18n/i18n'
 import type { SessionPermissionMode } from './session'
+import type { SendKeyMode, ShortcutOverrides } from '../shortcuts/shortcutModel'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 
@@ -22,6 +23,10 @@ export interface AppSettings {
   lastChatModel?: LastChatModel | null
   /** Last run permission picked in the composer (New Task default). */
   lastPermissionMode?: SessionPermissionMode | null
+  /** Enter-to-send vs Mod+Enter-to-send in the composer. */
+  sendKeyMode?: SendKeyMode
+  /** Per-action keyboard shortcut overrides. */
+  shortcuts?: ShortcutOverrides
 }
 
 export const defaultSettings: AppSettings = {
@@ -34,4 +39,6 @@ export const defaultSettings: AppSettings = {
   completionChime: true,
   lastChatModel: null,
   lastPermissionMode: null,
+  sendKeyMode: 'enter',
+  shortcuts: {},
 }
