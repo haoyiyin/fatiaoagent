@@ -1056,6 +1056,19 @@ export type MessageKey =
   | 'chat.freeQuota.copyInvite'
   | 'chat.freeQuota.inviteCopied'
   | 'chat.freeQuota.dismiss'
+  | 'chat.freeQuota.title'
+  | 'chat.freeQuota.rollingPill'
+  | 'chat.freeQuota.usedLeft'
+  | 'chat.freeQuota.cardsAvailable'
+  | 'chat.freeQuota.earliestExpiry'
+  | 'chat.freeQuota.verifyingCount'
+  | 'chat.freeQuota.resetNote'
+  | 'chat.freeQuota.resetWeeklyNow'
+  | 'chat.freeQuota.availableWhenExhausted'
+  | 'chat.freeQuota.copyInviteLink'
+  | 'chat.freeQuota.inviteFriends'
+  | 'chat.freeQuota.thisWeekUsed'
+  | 'chat.freeQuota.refresh'
   | 'chat.notice.modelSwitched'
   | 'chat.notice.outputTruncated'
   | 'chat.err.E_NO_CREDENTIALS'
@@ -1065,6 +1078,7 @@ export type MessageKey =
   | 'chat.err.E_MODEL_RATE'
   | 'chat.err.E_MODEL_BALANCE'
   | 'chat.err.E_MODEL_DAILY_LIMIT'
+  | 'chat.err.E_FREE_QUOTA_NOT_EXHAUSTED'
   | 'chat.err.E_MODEL_UNAVAILABLE'
   | 'chat.err.E_CHATGPT_DOWNGRADED'
   | 'chat.err.E_MODEL_NETWORK'
@@ -2614,21 +2628,34 @@ const zh: Record<MessageKey, string> = {
   'chat.ads.adBadge': '广告',
   'chat.ads.learnMore': '了解详情',
   'chat.ads.dismiss': '关闭赞助卡片',
-  'chat.freeQuota.bannerTitle': '今日免费模型额度已用完',
-  'chat.freeQuota.bannerHint': '切换付费模型立即继续，或邀请好友完成首次调用获取重置券。',
-  'chat.freeQuota.voucherProgress': '可用重置券：{available} 张（今日已用 {used}/{limit}）· 已成功邀请 {qualified} 人',
-  'chat.freeQuota.resetNow': '立即重置额度（{count}）',
+  'chat.freeQuota.bannerTitle': '本周免费模型额度已用完',
+  'chat.freeQuota.bannerHint': '本周滚动额度已用完，可切换付费模型继续，或用重置周额卡立即重置。',
+  'chat.freeQuota.voucherProgress': '可用重置周额卡：{available} 张',
+  'chat.freeQuota.resetNow': '立即重置周额（{count}）',
   'chat.freeQuota.resetting': '正在重置…',
-  'chat.freeQuota.resetSuccess': '今日免费额度已重置，可立即重试上一条消息。',
+  'chat.freeQuota.resetSuccess': '本周免费模型额度已重置，可立即重试上一条消息。',
   'chat.freeQuota.resetFailed': '重置失败，请稍后重试。',
-  'chat.freeQuota.resetDailyLimit': '今日重置次数已达上限（每日最多 3 次）。',
-  'chat.freeQuota.noVoucher': '暂无可用重置券，邀请好友完成首次调用即可获赠 1 张。',
+  'chat.freeQuota.resetDailyLimit': '重置未完成，请稍后重试。',
+  'chat.freeQuota.noVoucher': '暂无可用重置周额卡，邀请好友可获得重置周额卡。',
   'chat.freeQuota.retryNow': '立即重试',
   'chat.freeQuota.switchPaid': '切付费模型',
   'chat.freeQuota.switchedPaid': '已切换至 {model}，可继续发送。',
-  'chat.freeQuota.copyInvite': '邀请好友得重置券',
+  'chat.freeQuota.copyInvite': '邀请好友得重置周额卡',
   'chat.freeQuota.inviteCopied': '已复制邀请链接',
   'chat.freeQuota.dismiss': '关闭',
+  'chat.freeQuota.title': '免费模型本周额度',
+  'chat.freeQuota.rollingPill': '7天滚动',
+  'chat.freeQuota.usedLeft': '已用 {used}% · 剩余 {left}%',
+  'chat.freeQuota.cardsAvailable': '可用重置周额卡：{count} 张',
+  'chat.freeQuota.earliestExpiry': '最早 {date} 到期',
+  'chat.freeQuota.verifyingCount': '核实发放中 {count} 张',
+  'chat.freeQuota.resetNote': '30 天有效 · 周额度用完后可立即重置',
+  'chat.freeQuota.resetWeeklyNow': '立即重置周额',
+  'chat.freeQuota.availableWhenExhausted': '周额度用完后可使用',
+  'chat.freeQuota.copyInviteLink': '复制邀请链接',
+  'chat.freeQuota.inviteFriends': '邀请好友',
+  'chat.freeQuota.thisWeekUsed': '本周 {pct}%',
+  'chat.freeQuota.refresh': '刷新',
   // One neutral line after a silent model fallback (the user's model could not
   // hold even the smallest request). No model name, no window, no jargon —
   // `MODEL_SWITCHED_NOTICE_KEY` in main emits the KEY, the renderer resolves it.
@@ -2645,7 +2672,8 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_MODEL_RATE': '模型请求过于频繁。请稍后再试。',
   // 上游额度耗尽（insufficient credits / 402 / 余额不足）：不是限流，也不是超时。
   'chat.err.E_MODEL_BALANCE': '模型额度不足（上游返回余额不足）。请充值或更换模型。',
-  'chat.err.E_MODEL_DAILY_LIMIT': '当前模型今日用量已达上限（次日重置）。请切换其他模型后重试。',
+  'chat.err.E_MODEL_DAILY_LIMIT': '当前免费模型本周滚动额度已用完。可使用重置周额卡立即重置，或切换其他模型后重试。',
+  'chat.err.E_FREE_QUOTA_NOT_EXHAUSTED': '周额度尚未用完，用完后可使用重置周额卡。',
   // 上游暂时没有可用供给（503）：不是额度用尽、也不是网络/超时。
   'chat.err.E_MODEL_UNAVAILABLE': '当前模型暂无可用供给。请切换到其他模型，或稍后重试。',
   'chat.err.E_CHATGPT_DOWNGRADED': '当前 ChatGPT 账号处于降智状态，已暂停共享与本地使用。请切换其他模型，或前往「设置 → 模型」重新检测。',
@@ -4194,21 +4222,34 @@ const en: Record<MessageKey, string> = {
   'chat.ads.adBadge': 'Ad',
   'chat.ads.learnMore': 'Learn more',
   'chat.ads.dismiss': 'Dismiss sponsor card',
-  'chat.freeQuota.bannerTitle': 'Daily free model quota reached',
-  'chat.freeQuota.bannerHint': 'Switch to a paid model to continue now, or invite a friend to earn a reset voucher.',
-  'chat.freeQuota.voucherProgress': 'Reset vouchers: {available} (used {used}/{limit} today) · {qualified} qualified friends',
-  'chat.freeQuota.resetNow': 'Reset quota now ({count})',
+  'chat.freeQuota.bannerTitle': 'Weekly free model quota reached',
+  'chat.freeQuota.bannerHint': 'Weekly rolling quota reached. Switch to a paid model to continue, or redeem a weekly reset card.',
+  'chat.freeQuota.voucherProgress': 'Weekly reset cards available: {available}',
+  'chat.freeQuota.resetNow': 'Reset weekly quota now ({count})',
   'chat.freeQuota.resetting': 'Resetting…',
-  'chat.freeQuota.resetSuccess': "Today's free quota has been reset. You can retry your last message now.",
+  'chat.freeQuota.resetSuccess': 'Weekly free model quota has been reset. You can retry your last message now.',
   'chat.freeQuota.resetFailed': 'Reset failed. Please try again later.',
-  'chat.freeQuota.resetDailyLimit': 'Daily reset limit reached (max 3 per day).',
-  'chat.freeQuota.noVoucher': 'No reset vouchers available. Invite a friend to complete their first call to earn one.',
+  'chat.freeQuota.resetDailyLimit': 'Unable to reset weekly quota. Please try again later.',
+  'chat.freeQuota.noVoucher': 'No weekly reset cards available. Invite friends to earn weekly reset cards.',
   'chat.freeQuota.retryNow': 'Retry now',
   'chat.freeQuota.switchPaid': 'Switch to paid model',
   'chat.freeQuota.switchedPaid': 'Switched to {model}. You can continue now.',
-  'chat.freeQuota.copyInvite': 'Invite friends for reset',
+  'chat.freeQuota.copyInvite': 'Invite friends for reset cards',
   'chat.freeQuota.inviteCopied': 'Invite link copied',
   'chat.freeQuota.dismiss': 'Dismiss',
+  'chat.freeQuota.title': 'Free model weekly quota',
+  'chat.freeQuota.rollingPill': '7-day rolling',
+  'chat.freeQuota.usedLeft': 'Used {used}% · {left}% left',
+  'chat.freeQuota.cardsAvailable': 'Weekly reset cards available: {count}',
+  'chat.freeQuota.earliestExpiry': 'Earliest expiry {date}',
+  'chat.freeQuota.verifyingCount': 'Verifying & issuing ({count})',
+  'chat.freeQuota.resetNote': 'Valid for 30 days · redeem immediately once weekly quota is exhausted',
+  'chat.freeQuota.resetWeeklyNow': 'Reset weekly quota now',
+  'chat.freeQuota.availableWhenExhausted': 'Available once weekly quota is exhausted',
+  'chat.freeQuota.copyInviteLink': 'Copy invite link',
+  'chat.freeQuota.inviteFriends': 'Invite friends',
+  'chat.freeQuota.thisWeekUsed': '{pct}% this week',
+  'chat.freeQuota.refresh': 'Refresh',
   // One neutral line after a silent model fallback. No model name, no window,
   // no jargon (see MODEL_SWITCHED_NOTICE_KEY in main).
   'chat.notice.modelSwitched': 'This turn had a lot of content, so it was completed with a different model.',
@@ -4222,7 +4263,8 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_MODEL_AUTH': 'Model authentication failed. Check your API key or sign in again.',
   'chat.err.E_MODEL_RATE': 'Rate limited by the model provider. Try again later.',
   'chat.err.E_MODEL_BALANCE': 'The model account is out of credits. Top up or switch to a different model in Settings → Model.',
-  'chat.err.E_MODEL_DAILY_LIMIT': 'Daily usage limit reached for this model (resets tomorrow). Switch to another model and try again.',
+  'chat.err.E_MODEL_DAILY_LIMIT': 'Weekly rolling quota reached for this free model. Redeem a weekly reset card to reset immediately, or switch to another model.',
+  'chat.err.E_FREE_QUOTA_NOT_EXHAUSTED': 'Weekly quota is not exhausted yet. You can redeem a reset card once it reaches 100%.',
   'chat.err.E_MODEL_UNAVAILABLE': 'The selected model has no available capacity right now. Switch to another model, or retry later.',
   'chat.err.E_CHATGPT_DOWNGRADED': 'Your ChatGPT account is currently downgraded. Sharing and local use are paused. Switch to another model or re-check in Settings → Model.',
   'chat.err.E_MODEL_NETWORK': 'Cannot reach the model service. Check your network and retry.',

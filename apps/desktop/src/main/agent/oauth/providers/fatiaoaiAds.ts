@@ -4,8 +4,17 @@
  * All traffic is authenticated with the desktop OAuth access token and goes to
  * the pinned FatiaoAI origin returned by `getFreshFatiaoAiAccessToken` (never
  * `api.fatiaoai.com`). This module is bundled into the sandboxed worker through
- * `runtimePolicy.ts`, so it must never import `electron` at module scope.
+ * `oauthWiring`/`runtimePolicy`, so it must never import `electron` at module
+ * scope — the persistent client device id below uses plain `node:fs`/
+ * `node:path`/`node:crypto` only.
+ *
+ * Every first-party FatiaoAI request carries the persistent `X-Fatiao-Device-Id`
+ * header (weekly free-quota accounting is per device). Third-party ad creative
+ * / tracker pixels NEVER receive it, nor the bearer token.
  */
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { FatiaoCredentialStore } from '../types'
 import { getActiveDesktopRuntimePolicy, type FreeModelAdsRuntimePolicy } from '../runtimePolicy'
 import { getFreshFatiaoAiAccessToken, resolveFatiaoAiOrigin } from './fatiaoai'
@@ -84,22 +93,48 @@ export type FatiaoAiFreeQuotaModelUsage = {
   modelId: string
   displayName: string
   dailyAccountTokenLimit: number
+  weeklyAccountTokenLimit?: number
   usedTokens: number
   remainingTokens: number
+  usedPct?: number
+  remainingPct?: number
+  isExhausted?: boolean
+  windowStart: string
+  resetAt: string
+}
+
+/** Rolling 7-day (weekly) free-quota aggregate used by the renderer's percentage UI. */
+export type FatiaoAiWeeklyQuotaSummary = {
+  usedTokens: number
+  limitTokens: number
+  remainingTokens: number
+  usedPct: number
+  remainingPct: number
+  isExhausted: boolean
+  windowDays: number
   windowStart: string
   resetAt: string
 }
 
 export type FatiaoAiFreeQuotaStatus = {
+  quotaWindow?: string
+  windowDays?: number
+  windowStart?: string
+  windowEnd?: string
   beijingDate: string
   dayStart: string
   dayEnd: string
   latestManualResetAt?: string | null
+  weeklyQuota?: FatiaoAiWeeklyQuotaSummary
   freeModels: FatiaoAiFreeQuotaModelUsage[]
   vouchers: {
     availableCount: number
+    pendingCount?: number
+    redeemedThisWeek?: number
+    redeemedTotal?: number
     redeemedToday: number
     dailyRedeemLimit: number
+    isExhausted?: boolean
     canResetNow: boolean
     nextExpiringAt?: string | null
     expiryDays: number
@@ -109,6 +144,8 @@ export type FatiaoAiFreeQuotaStatus = {
     inviteUrl: string
     qualifiedFriends: number
     pendingFriends: number
+    pendingCount?: number
+    hasPendingInviteeCard?: boolean
     vouchersEarnedTotal: number
   }
 }
@@ -153,6 +190,93 @@ const TRACKER_TIMEOUT_MS = 3000
 const EVENT_TIMEOUT_MS = 5000
 const QUOTA_STATUS_TIMEOUT_MS = 8000
 const QUOTA_RESET_TIMEOUT_MS = 10_000
+
+// ── persistent local client device id ─────────────────────────────────────
+
+const CLIENT_DEVICE_ID_FILE = '.fatiao-client-device-id'
+const CLIENT_DEVICE_ID_RE = /^[A-Za-z0-9_-]{12,128}$/
+const CLIENT_DEVICE_ID_HEADER = 'X-Fatiao-Device-Id'
+
+/** `<dataRoot>` → persisted device id (only successful reads/writes are cached). */
+const clientDeviceIdCache = new Map<string, string>()
+/** Process-scoped fallback used when no data root is available or writes fail. */
+let processScopedDeviceId: string | null = null
+
+function generateClientDeviceId(): string {
+  try {
+    return randomUUID()
+  } catch {
+    // `randomUUID` is unavailable only on exotic builds; never throw into chat.
+    const stamp = Date.now().toString(36)
+    const noise = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2)
+    return `${stamp}-${noise}`.slice(0, 64).padEnd(16, '0')
+  }
+}
+
+function processDeviceId(): string {
+  if (processScopedDeviceId === null) processScopedDeviceId = generateClientDeviceId()
+  return processScopedDeviceId
+}
+
+/**
+ * Resolve (and persist) this install's stable, non-secret client device id.
+ *
+ * Backed by `<dataRoot>/.fatiao-client-device-id` (mode `0o600`). Pure Node —
+ * this file is loaded inside the sandboxed worker, so no `electron` import is
+ * allowed. Never throws: an empty/unwritable data root degrades to a
+ * process-scoped UUID.
+ */
+export function resolveFatiaoClientDeviceId(dataRoot?: string): string {
+  const key = typeof dataRoot === 'string' ? dataRoot.trim() : ''
+  if (key === '') return processDeviceId()
+  const cached = clientDeviceIdCache.get(key)
+  if (cached) return cached
+
+  const filePath = join(key, CLIENT_DEVICE_ID_FILE)
+  try {
+    if (existsSync(filePath)) {
+      const stored = readFileSync(filePath, 'utf8').trim()
+      if (CLIENT_DEVICE_ID_RE.test(stored)) {
+        clientDeviceIdCache.set(key, stored)
+        return stored
+      }
+    }
+  } catch {
+    // Unreadable/corrupt file: fall through and regenerate below.
+  }
+
+  const fresh = generateClientDeviceId()
+  try {
+    mkdirSync(key, { recursive: true, mode: 0o700 })
+    writeFileSync(filePath, fresh, { encoding: 'utf8', mode: 0o600 })
+    clientDeviceIdCache.set(key, fresh)
+    return fresh
+  } catch {
+    // Disk unwritable/read-only: keep an in-memory id for this process only.
+    return processDeviceId()
+  }
+}
+
+/** Test/teardown hook: drop the per-data-root cache (never called in prod paths). */
+export function resetFatiaoClientDeviceIdCache(): void {
+  clientDeviceIdCache.clear()
+  processScopedDeviceId = null
+}
+
+function firstPartyHeaders(
+  deviceId: string,
+  headers: Record<string, string>,
+): Record<string, string> {
+  return { ...headers, 'X-Fatiao-Device-Id': deviceId }
+}
+
+function resolveRequestDeviceId(dataRoot?: string): string {
+  try {
+    return resolveFatiaoClientDeviceId(dataRoot)
+  } catch {
+    return processDeviceId()
+  }
+}
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -469,11 +593,11 @@ export async function fillFatiaoAiAd(
   try {
     const res = await doFetch(`${auth.origin}/oauth/v1/ads/fill`, {
       method: 'POST',
-      headers: {
+      headers: firstPartyHeaders(resolveRequestDeviceId(opts.dataRoot), {
         'Content-Type': 'application/json',
         Accept: 'application/json',
         Authorization: `Bearer ${auth.accessToken}`,
-      },
+      }),
       body: JSON.stringify(requestBody),
       redirect: 'error',
       signal: timeoutSignal(policy.fillTimeoutMs, opts.signal),
@@ -535,11 +659,11 @@ export async function recordFatiaoAiAdEvent(
   try {
     const res = await doFetch(`${auth.origin}/oauth/v1/ads/events`, {
       method: 'POST',
-      headers: {
+      headers: firstPartyHeaders(resolveRequestDeviceId(opts.dataRoot), {
         'Content-Type': 'application/json',
         Accept: 'application/json',
         Authorization: `Bearer ${auth.accessToken}`,
-      },
+      }),
       body: JSON.stringify(requestBody),
       redirect: 'error',
       signal: timeoutSignal(EVENT_TIMEOUT_MS, opts.signal),
@@ -577,6 +701,147 @@ export async function recordFatiaoAiAdEvent(
 
 // ── free quota ────────────────────────────────────────────────────────────
 
+const DEFAULT_WEEK_DAYS = 7
+
+function asFiniteNumber(value: unknown): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value.trim())
+    return Number.isFinite(parsed) ? parsed : undefined
+  }
+  return undefined
+}
+
+function nonNegative(value: number | undefined, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback
+}
+
+function clampPct(value: number): number {
+  if (!Number.isFinite(value)) return 0
+  return Math.min(100, Math.max(0, value))
+}
+
+/** `used >= limit && limit > 0` drives exhaustion; percentages are always 0..100. */
+function usageMetrics(
+  usedTokens: number,
+  limitTokens: number,
+): { usedPct: number; remainingPct: number; isExhausted: boolean } {
+  const used = Number.isFinite(usedTokens) && usedTokens > 0 ? usedTokens : 0
+  const limit = Number.isFinite(limitTokens) && limitTokens > 0 ? limitTokens : 0
+  const isExhausted = limit > 0 && used >= limit
+  const usedPct = limit > 0 ? (isExhausted ? 100 : clampPct((used / limit) * 100)) : 0
+  return { usedPct, remainingPct: clampPct(100 - usedPct), isExhausted }
+}
+
+function pickMostUsedModel(
+  models: readonly FatiaoAiFreeQuotaModelUsage[],
+): FatiaoAiFreeQuotaModelUsage | undefined {
+  let best: FatiaoAiFreeQuotaModelUsage | undefined
+  let bestPct = -1
+  for (const model of models) {
+    const pct = typeof model.usedPct === 'number' ? model.usedPct : 0
+    if (best === undefined || pct > bestPct) {
+      best = model
+      bestPct = pct
+    }
+  }
+  return best
+}
+
+/**
+ * Normalise one `freeModels[]` row so older servers that only know the daily
+ * limit still hand the renderer a weekly limit + percentages + exhaustion.
+ */
+function normalizeModelUsage(raw: unknown): FatiaoAiFreeQuotaModelUsage {
+  const model = asRecord(raw)
+  const modelId = asString(model.modelId) ?? 'unknown'
+  const dayLimit = nonNegative(asFiniteNumber(model.dailyAccountTokenLimit))
+  const usedTokens = nonNegative(asFiniteNumber(model.usedTokens))
+  const reportedWeeklyLimit = asFiniteNumber(model.weeklyAccountTokenLimit)
+  const weeklyAccountTokenLimit =
+    nonNegative(reportedWeeklyLimit) > 0 ? (reportedWeeklyLimit as number) : dayLimit
+  const metrics = usageMetrics(usedTokens, weeklyAccountTokenLimit > 0 ? weeklyAccountTokenLimit : dayLimit)
+  const reportedUsedPct = asFiniteNumber(model.usedPct)
+  const usedPct = metrics.isExhausted
+    ? 100
+    : reportedUsedPct !== undefined
+      ? clampPct(reportedUsedPct)
+      : metrics.usedPct
+  const isExhausted = metrics.isExhausted || model.isExhausted === true
+  const reportedRemaining = asFiniteNumber(model.remainingTokens)
+  return {
+    modelId,
+    displayName: asString(model.displayName) ?? modelId,
+    // Keep the legacy daily field mandatory and the rolling weekly field populated.
+    dailyAccountTokenLimit: dayLimit > 0 ? dayLimit : weeklyAccountTokenLimit,
+    weeklyAccountTokenLimit,
+    usedTokens,
+    remainingTokens:
+      reportedRemaining !== undefined
+        ? nonNegative(reportedRemaining)
+        : Math.max(0, dayLimit - usedTokens),
+    usedPct,
+    remainingPct: clampPct(100 - usedPct),
+    isExhausted,
+    windowStart: asString(model.windowStart) ?? '',
+    resetAt: asString(model.resetAt) ?? '',
+  }
+}
+
+/**
+ * Build the rolling window summary: trust `root.weeklyQuota` when the server
+ * sends one, otherwise synthesise it from the most-used free model so the
+ * percentage UI never has to guess.
+ */
+function normalizeWeeklyQuota(
+  raw: unknown,
+  models: readonly FatiaoAiFreeQuotaModelUsage[],
+  root: Record<string, unknown>,
+): FatiaoAiWeeklyQuotaSummary {
+  const reported = asRecord(raw)
+  const hasReported = Object.keys(reported).length > 0
+  const source = hasReported ? undefined : pickMostUsedModel(models)
+  const reportedDays = asFiniteNumber(reported.windowDays) ?? asFiniteNumber(root.windowDays)
+  const windowDays = typeof reportedDays === 'number' && reportedDays > 0 ? reportedDays : DEFAULT_WEEK_DAYS
+  const usedTokens = nonNegative(asFiniteNumber(reported.usedTokens) ?? source?.usedTokens ?? 0)
+  const sourceLimit = source
+    ? nonNegative(source.weeklyAccountTokenLimit) > 0
+      ? (source.weeklyAccountTokenLimit as number)
+      : source.dailyAccountTokenLimit
+    : 0
+  const reportedLimitRaw =
+    asFiniteNumber(reported.limitTokens) ?? asFiniteNumber(reported.weeklyAccountTokenLimit)
+  const limitTokens = nonNegative(reportedLimitRaw) > 0 ? (reportedLimitRaw as number) : sourceLimit
+  const metrics = usageMetrics(usedTokens, limitTokens)
+  const reportedUsedPct = asFiniteNumber(reported.usedPct)
+  const usedPct = metrics.isExhausted
+    ? 100
+    : reportedUsedPct !== undefined
+      ? clampPct(reportedUsedPct)
+      : metrics.usedPct
+  const reportedRemaining = asFiniteNumber(reported.remainingTokens)
+  return {
+    usedTokens,
+    limitTokens,
+    remainingTokens:
+      reportedRemaining !== undefined
+        ? nonNegative(reportedRemaining)
+        : Math.max(0, limitTokens - usedTokens),
+    usedPct,
+    remainingPct: clampPct(100 - usedPct),
+    isExhausted: metrics.isExhausted || reported.isExhausted === true,
+    windowDays,
+    windowStart:
+      asString(reported.windowStart) ?? asString(root.windowStart) ?? source?.windowStart ?? '',
+    resetAt:
+      asString(reported.resetAt) ??
+      asString(reported.windowEnd) ??
+      asString(root.windowEnd) ??
+      source?.resetAt ??
+      '',
+  }
+}
+
 function normalizeFreeQuotaStatus(raw: unknown): FatiaoAiFreeQuotaStatus {
   const root = asRecord(raw)
   if (
@@ -588,7 +853,73 @@ function normalizeFreeQuotaStatus(raw: unknown): FatiaoAiFreeQuotaStatus {
   ) {
     throw new FatiaoAiAdsApiError('E_FATIAOAI_INVALID_RESPONSE', 'Invalid free quota status response')
   }
-  return root as unknown as FatiaoAiFreeQuotaStatus
+
+  const freeModels = (root.freeModels as unknown[]).map(normalizeModelUsage)
+  const weeklyQuota = normalizeWeeklyQuota(root.weeklyQuota, freeModels, root)
+  const anyModelExhausted = freeModels.some((model) => model.isExhausted === true)
+
+  const voucherRoot = asRecord(root.vouchers)
+  const availableCount = nonNegative(asFiniteNumber(voucherRoot.availableCount))
+  const vouchersIsExhausted =
+    typeof voucherRoot.isExhausted === 'boolean' ? voucherRoot.isExhausted : anyModelExhausted
+  const canResetNow =
+    typeof voucherRoot.canResetNow === 'boolean'
+      ? voucherRoot.canResetNow
+      : availableCount > 0 && vouchersIsExhausted
+  const vouchers: FatiaoAiFreeQuotaStatus['vouchers'] = {
+    availableCount,
+    pendingCount: nonNegative(asFiniteNumber(voucherRoot.pendingCount)),
+    redeemedToday: nonNegative(asFiniteNumber(voucherRoot.redeemedToday)),
+    dailyRedeemLimit: nonNegative(asFiniteNumber(voucherRoot.dailyRedeemLimit)),
+    isExhausted: vouchersIsExhausted,
+    canResetNow,
+    nextExpiringAt: asString(voucherRoot.nextExpiringAt) ?? null,
+    expiryDays: nonNegative(asFiniteNumber(voucherRoot.expiryDays)),
+  }
+  const redeemedThisWeek = asFiniteNumber(voucherRoot.redeemedThisWeek)
+  if (redeemedThisWeek !== undefined) vouchers.redeemedThisWeek = nonNegative(redeemedThisWeek)
+  const redeemedTotal = asFiniteNumber(voucherRoot.redeemedTotal)
+  if (redeemedTotal !== undefined) vouchers.redeemedTotal = nonNegative(redeemedTotal)
+
+  const referralRoot = asRecord(root.referral)
+  const referral: FatiaoAiFreeQuotaStatus['referral'] = {
+    code: asString(referralRoot.code) ?? '',
+    inviteUrl: asString(referralRoot.inviteUrl) ?? '',
+    qualifiedFriends: nonNegative(asFiniteNumber(referralRoot.qualifiedFriends)),
+    pendingFriends: nonNegative(asFiniteNumber(referralRoot.pendingFriends)),
+    vouchersEarnedTotal: nonNegative(asFiniteNumber(referralRoot.vouchersEarnedTotal)),
+  }
+  const referralPendingCount = asFiniteNumber(referralRoot.pendingCount)
+  if (referralPendingCount !== undefined) {
+    referral.pendingCount = nonNegative(referralPendingCount)
+  }
+  if (typeof referralRoot.hasPendingInviteeCard === 'boolean') {
+    referral.hasPendingInviteeCard = referralRoot.hasPendingInviteeCard
+  }
+
+  const status: FatiaoAiFreeQuotaStatus = {
+    beijingDate: asString(root.beijingDate) ?? '',
+    dayStart: asString(root.dayStart) ?? '',
+    dayEnd: asString(root.dayEnd) ?? '',
+    windowDays: weeklyQuota.windowDays,
+    weeklyQuota,
+    freeModels,
+    vouchers,
+    referral,
+  }
+  const quotaWindow = asString(root.quotaWindow)
+  if (quotaWindow) status.quotaWindow = quotaWindow
+  const windowStart = asString(root.windowStart)
+  if (windowStart) status.windowStart = windowStart
+  const windowEnd = asString(root.windowEnd)
+  if (windowEnd) status.windowEnd = windowEnd
+  if (root.latestManualResetAt === null) {
+    status.latestManualResetAt = null
+  } else {
+    const latestManualResetAt = asString(root.latestManualResetAt)
+    if (latestManualResetAt) status.latestManualResetAt = latestManualResetAt
+  }
+  return status
 }
 
 export async function fetchFatiaoAiFreeQuotaStatus(
@@ -614,10 +945,10 @@ export async function fetchFatiaoAiFreeQuotaStatus(
   try {
     res = await doFetch(url, {
       method: 'GET',
-      headers: {
+      headers: firstPartyHeaders(resolveRequestDeviceId(opts.dataRoot), {
         Accept: 'application/json',
         Authorization: `Bearer ${auth.accessToken}`,
-      },
+      }),
       redirect: 'error',
       signal: timeoutSignal(QUOTA_STATUS_TIMEOUT_MS, opts.signal),
     })
@@ -653,11 +984,11 @@ export async function resetFatiaoAiFreeQuota(
   try {
     res = await doFetch(`${auth.origin}/oauth/v1/free-quota/reset`, {
       method: 'POST',
-      headers: {
+      headers: firstPartyHeaders(resolveRequestDeviceId(opts.dataRoot), {
         'Content-Type': 'application/json',
         Accept: 'application/json',
         Authorization: `Bearer ${auth.accessToken}`,
-      },
+      }),
       body: JSON.stringify({}),
       redirect: 'error',
       signal: timeoutSignal(QUOTA_RESET_TIMEOUT_MS, opts.signal),

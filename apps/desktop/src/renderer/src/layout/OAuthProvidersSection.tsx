@@ -22,6 +22,7 @@ import {
   type SharingProviderDisplayStateView,
 } from './FatiaoSharingModal'
 import SteamBonusBanner from './SteamBonusBanner'
+import FatiaoFreeQuotaCard from './FatiaoFreeQuotaCard'
 export { sharingLimitBoundsForProvider } from './FatiaoSharingModal'
 
 import {
@@ -1656,6 +1657,9 @@ export function OAuthProvidersSection(
             </span>
           )}
         </div>
+      )}
+      {fatiaoActiveConnected && (
+        <FatiaoFreeQuotaCard locale={locale} openExternal={openExternal} />
       )}
       {fatiaoLoginOpen && !fatiaoActiveConnected && (
         <div className="ft-oauth-login-card ft-fatiao-login-card" data-ft-fatiao-login-form="1" data-ft-oauth-fatiao-form="1">

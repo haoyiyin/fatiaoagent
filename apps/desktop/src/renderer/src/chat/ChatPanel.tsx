@@ -21,7 +21,9 @@ import {
 } from './errorRetry'
 import FreeModelSponsorCard from './FreeModelSponsorCard'
 import FreeQuotaExhaustedBanner from './FreeQuotaExhaustedBanner'
+import FreeModelQuotaPill from './FreeModelQuotaPill'
 import {
+  deriveWeeklyQuotaProgress,
   getFatiaoAdsApi,
   isEligibleFatiaoFreeModel,
   isSafeExternalAdUrl,
@@ -31,6 +33,7 @@ import {
   unwrapIpcResult,
   type FatiaoAiAdEventParams,
   type FatiaoAiAdFillResponse,
+  type FatiaoAiFreeQuotaStatus,
 } from './freeModelAdsModel'
 import { useChatModelOptions } from '../hooks/useChatModelOptions'
 import { isWebRuntime } from '../web/webIpcClient'
@@ -140,7 +143,9 @@ export default function ChatPanel({
     assistantMessageId: string
     fill: FatiaoAiAdFillResponse
   } | null>(null)
+  const [freeQuotaStatus, setFreeQuotaStatus] = useState<FatiaoAiFreeQuotaStatus | null>(null)
   const requestedReplyKeyRef = useRef<string | null>(null)
+  const previousRunningRef = useRef(false)
 
   useEffect(() => {
     let cancelled = false
@@ -196,7 +201,53 @@ export default function ChatPanel({
   })
   const effectiveModel = effectiveComposerModel.model
   const isEligibleFreeModel = isEligibleFatiaoFreeModel(effectiveModel, options)
+  const freeQuotaModelId = effectiveModel?.modelId ?? null
   const paidFallbackModel = pickAlternativePaidFatiaoModel(effectiveModel?.modelId, options)
+
+  useEffect(() => {
+    if (!isEligibleFreeModel) {
+      setFreeQuotaStatus(null)
+      return
+    }
+    let cancelled = false
+    const fn = getFatiaoAdsApi().modelAuthFatiaoAiFreeQuotaStatus
+    if (typeof fn !== 'function') return
+    void (async () => {
+      try {
+        const raw = await fn(freeQuotaModelId ? { modelId: freeQuotaModelId } : {})
+        if (cancelled) return
+        const next = unwrapIpcResult<FatiaoAiFreeQuotaStatus>(raw)
+        if (!cancelled && next && typeof next === 'object') setFreeQuotaStatus(next)
+      } catch {
+        /* free quota status is best-effort */
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [isEligibleFreeModel, freeQuotaModelId])
+
+  useEffect(() => {
+    const wasRunning = previousRunningRef.current
+    previousRunningRef.current = running
+    if (!wasRunning || running || !isEligibleFreeModel) return
+    let cancelled = false
+    const fn = getFatiaoAdsApi().modelAuthFatiaoAiFreeQuotaStatus
+    if (typeof fn !== 'function') return
+    void (async () => {
+      try {
+        const raw = await fn(freeQuotaModelId ? { modelId: freeQuotaModelId } : {})
+        if (cancelled) return
+        const next = unwrapIpcResult<FatiaoAiFreeQuotaStatus>(raw)
+        if (!cancelled && next && typeof next === 'object') setFreeQuotaStatus(next)
+      } catch {
+        /* free quota status is best-effort */
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [running, isEligibleFreeModel, freeQuotaModelId])
   const adSurface: 'desktop' | 'web' = isWebRuntime() ? 'web' : 'desktop'
 
   const showFreeQuotaBanner =
@@ -413,6 +464,15 @@ export default function ChatPanel({
           <HostSlotOutlet name="conversation.session.header" />
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          {isEligibleFreeModel &&
+            deriveWeeklyQuotaProgress(freeQuotaStatus, freeQuotaModelId) !== null && (
+              <FreeModelQuotaPill
+                locale={locale}
+                modelId={freeQuotaModelId}
+                initialStatus={freeQuotaStatus}
+                onStatusChange={setFreeQuotaStatus}
+              />
+            )}
           {showResults && onShowResults && (
             <Button
               size="small"
@@ -477,6 +537,8 @@ export default function ChatPanel({
           modelId={effectiveModel?.modelId ?? null}
           paidFallbackModel={paidFallbackModel}
           canRetryLastPrompt={Boolean(retryText)}
+          initialStatus={freeQuotaStatus}
+          onStatusChange={setFreeQuotaStatus}
           onSwitchToPaidModel={(model) => {
             if (!activeSessionId) return
             dispatch({

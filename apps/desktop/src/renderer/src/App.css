@@ -1216,6 +1216,196 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   padding: 0 6px;
   color: var(--ft-text-secondary);
 }
+.ft-free-quota-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-block: 8px 0;
+  padding-block: 12px;
+  padding-inline: 14px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-elevated);
+  color: var(--ft-text);
+}
+.ft-free-quota-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ft-free-quota-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ft-text);
+}
+.ft-free-quota-pill {
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  padding-block: 1px;
+  padding-inline: 8px;
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+  background: var(--ft-bg-surface);
+  white-space: nowrap;
+}
+.ft-free-quota-pct {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ft-text);
+}
+.ft-free-quota-tokens {
+  margin-inline-start: auto;
+  font-size: 11.5px;
+  color: var(--ft-text-secondary);
+  white-space: nowrap;
+}
+.ft-free-quota-bar {
+  display: block;
+  width: 100%;
+  height: 8px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-muted);
+  overflow: hidden;
+}
+.ft-free-quota-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-primary);
+}
+.ft-free-quota-bar-fill--ok {
+  background: var(--ft-ok);
+}
+.ft-free-quota-bar-fill--warn {
+  background: var(--ft-warn);
+}
+.ft-free-quota-bar-fill--danger {
+  background: var(--ft-danger);
+}
+.ft-free-quota-cards {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+}
+.ft-free-quota-meta {
+  font-size: 11.5px;
+  color: var(--ft-text-secondary);
+}
+.ft-free-quota-pending {
+  display: inline-flex;
+  align-items: center;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  padding-block: 1px;
+  padding-inline: 8px;
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+  background: var(--ft-bg-surface);
+  white-space: nowrap;
+}
+.ft-free-quota-note {
+  font-size: 11.5px;
+  color: var(--ft-text-secondary);
+}
+.ft-free-quota-hint {
+  font-size: 11.5px;
+  color: var(--ft-text-secondary);
+}
+.ft-free-quota-notice {
+  font-size: 12px;
+  color: var(--ft-ok);
+}
+.ft-free-quota-error {
+  font-size: 12px;
+  color: var(--ft-danger);
+}
+.ft-free-quota-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ft-chat-quota-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-block: 4px;
+  padding-inline: 8px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-surface);
+  color: var(--ft-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ft-chat-quota-pill:hover {
+  background: var(--ft-bg-hover);
+  border: var(--ft-border-strong);
+}
+.ft-chat-quota-pill-label {
+  white-space: nowrap;
+}
+.ft-chat-quota-pill-bar {
+  display: inline-block;
+  width: 34px;
+  height: 5px;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-muted);
+  overflow: hidden;
+}
+.ft-chat-quota-pill-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-primary);
+}
+.ft-chat-quota-pill-bar-fill--ok {
+  background: var(--ft-ok);
+}
+.ft-chat-quota-pill-bar-fill--warn {
+  background: var(--ft-warn);
+}
+.ft-chat-quota-pill-bar-fill--danger {
+  background: var(--ft-danger);
+}
+.ft-chat-quota-pill-badge {
+  min-width: 16px;
+  padding-block: 0;
+  padding-inline: 4px;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-accent);
+  color: var(--ft-accent-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-align: center;
+}
+.ft-chat-quota-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 260px;
+  max-width: 80vw;
+}
+.ft-chat-quota-popover-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ft-text);
+}
+.ft-chat-quota-popover-meta {
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+}
+.ft-chat-quota-popover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
 /* F4 — 「加载更早消息」. A centred ghost pill at the top of the transcript. Token
    names are the ones declared in BOTH theme blocks: `--ft-border` is the border
    SHORTHAND (never `1px solid var(...)`), the hover foreground is

@@ -452,8 +452,8 @@ check(
 
 // ── Single-model daily token limit → E_MODEL_DAILY_LIMIT ──
 const dailyCopy = (src.match(/E_MODEL_DAILY_LIMIT:\s*\n?\s*'([^']*)'/) || [])[1] ?? ''
-const DAILY_ZH = '当前模型今日用量已达上限（次日重置）。请切换其他模型后重试。'
-const DAILY_EN = 'Daily usage limit reached for this model (resets tomorrow). Switch to another model and try again.'
+const DAILY_ZH = '当前免费模型本周滚动额度已用完。可使用重置周额卡立即重置，或切换其他模型后重试。'
+const DAILY_EN = 'Weekly rolling quota reached for this free model. Redeem a weekly reset card to reset immediately, or switch to another model.'
 check(/\|\s*'E_MODEL_DAILY_LIMIT'/.test(src), 'AgentErrorCode union declares E_MODEL_DAILY_LIMIT')
 check(dailyCopy === DAILY_ZH, 'FRIENDLY_ZH.E_MODEL_DAILY_LIMIT copy matches the spec')
 check(fnBody.includes("code: 'E_MODEL_DAILY_LIMIT'"), 'classifyAgentError returns E_MODEL_DAILY_LIMIT')
@@ -472,7 +472,17 @@ check(
   check(
     classifyAgentError('429 {"error":{"message":"daily token limit reached for model-x"}}').code ===
       'E_MODEL_DAILY_LIMIT',
-    'daily token limit wording without the machine code → E_MODEL_DAILY_LIMIT',
+    'legacy daily token limit wording without the machine code → E_MODEL_DAILY_LIMIT',
+  )
+  check(
+    classifyAgentError(
+      '429: {"code":"E_DAILY_MODEL_TOKEN_LIMIT","message":"weekly rolling token limit reached for deepseek-v4.1-flash-free"}',
+    ).code === 'E_MODEL_DAILY_LIMIT',
+    'weekly rolling token limit with the machine code → E_MODEL_DAILY_LIMIT',
+  )
+  check(
+    classifyAgentError('429 weekly rolling token limit reached').code === 'E_MODEL_DAILY_LIMIT',
+    'plain weekly rolling token limit wording → E_MODEL_DAILY_LIMIT',
   )
   check(
     classifyAgentError('429 too many requests').code === 'E_MODEL_RATE',

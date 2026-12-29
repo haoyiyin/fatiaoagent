@@ -50,14 +50,38 @@ export type FatiaoAiAdFillResponse = {
   reason?: string
 }
 
+export type FatiaoAiWeeklyQuotaSummary = {
+  modelId?: string
+  displayName?: string
+  usedTokens?: number
+  limitTokens?: number
+  accountTokenLimit?: number
+  remainingTokens?: number
+  usedPct?: number
+  remainingPct?: number
+  isExhausted?: boolean
+  resetAt?: string
+  windowStart?: string
+  quotaWindow?: string
+  windowDays?: number
+}
+
 export type FatiaoAiFreeQuotaModelUsage = {
   modelId: string
   displayName: string
+  /** Legacy daily field; kept optional-compatible with weekly-only responses. */
   dailyAccountTokenLimit: number
   usedTokens: number
   remainingTokens: number
   windowStart: string
   resetAt: string
+  weeklyAccountTokenLimit?: number
+  usedPct?: number
+  remainingPct?: number
+  isExhausted?: boolean
+  quotaWindow?: string
+  windowDays?: number
+  weeklyQuota?: FatiaoAiWeeklyQuotaSummary
 }
 
 export type FatiaoAiFreeQuotaStatus = {
@@ -68,19 +92,35 @@ export type FatiaoAiFreeQuotaStatus = {
   freeModels: FatiaoAiFreeQuotaModelUsage[]
   vouchers: {
     availableCount: number
-    redeemedToday: number
-    dailyRedeemLimit: number
+    pendingCount?: number
+    isExhausted?: boolean
     canResetNow: boolean
     nextExpiringAt?: string | null
     expiryDays: number
+    redeemedThisWeek?: number
+    redeemedTotal?: number
+    /** Legacy daily fields (still accepted for backwards compatibility). */
+    redeemedToday?: number
+    dailyRedeemLimit?: number
   }
   referral: {
     code: string
     inviteUrl: string
     qualifiedFriends: number
     pendingFriends: number
+    pendingCount?: number
+    hasPendingInviteeCard?: boolean
     vouchersEarnedTotal: number
   }
+  weeklyAccountTokenLimit?: number
+  usedTokens?: number
+  remainingTokens?: number
+  usedPct?: number
+  remainingPct?: number
+  isExhausted?: boolean
+  quotaWindow?: string
+  windowDays?: number
+  weeklyQuota?: FatiaoAiWeeklyQuotaSummary
 }
 
 export type FatiaoAiFreeQuotaResetResult = {
@@ -261,6 +301,172 @@ export function pickAlternativePaidFatiaoModel(
   const label =
     typeof chosen.label === 'string' && chosen.label.trim() ? chosen.label : chosen.modelId
   return { providerId: chosen.providerId, modelId: chosen.modelId, label }
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function booleanValue(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null
+}
+
+export type WeeklyQuotaTone = 'ok' | 'warn' | 'danger'
+
+export type WeeklyQuotaProgress = {
+  modelId: string
+  displayName: string
+  usedTokens: number
+  limitTokens: number
+  remainingTokens: number
+  usedPct: number
+  remainingPct: number
+  isExhausted: boolean
+  resetAt: string
+  availableCards: number
+  pendingCards: number
+  nextExpiringAt: string | null
+  canResetNow: boolean
+  inviteUrl: string
+  tone: WeeklyQuotaTone
+}
+
+/**
+ * Pure projection of the server's weekly rolling free-quota status into the
+ * exact numbers rendered by Settings, the chat header pill and the exhausted
+ * banner. Redemption is STRICTLY exhausted-only: `canResetNow` requires both
+ * `isExhausted` and at least one available weekly reset card.
+ */
+export function deriveWeeklyQuotaProgress(
+  status: FatiaoAiFreeQuotaStatus | null,
+  modelId?: string | null,
+): WeeklyQuotaProgress | null {
+  if (!status || typeof status !== 'object') return null
+  const models = Array.isArray(status.freeModels) ? status.freeModels : []
+  const wanted = typeof modelId === 'string' && modelId.trim() ? modelId.trim() : null
+  const matched = wanted ? models.find((item) => item && item.modelId === wanted) : undefined
+  const model = matched ?? models.find((item) => !!item)
+  if (!model) return null
+
+  const weekly = model.weeklyQuota ?? status.weeklyQuota
+  const limitTokens =
+    finiteNumber(model.weeklyAccountTokenLimit) ??
+    finiteNumber(weekly?.limitTokens) ??
+    finiteNumber(weekly?.accountTokenLimit) ??
+    finiteNumber(model.dailyAccountTokenLimit) ??
+    finiteNumber(status.weeklyAccountTokenLimit) ??
+    0
+  if (!(limitTokens > 0)) return null
+
+  const rawUsed =
+    finiteNumber(weekly?.usedTokens) ??
+    finiteNumber(model.usedTokens) ??
+    finiteNumber(status.usedTokens)
+  const rawRemaining =
+    finiteNumber(weekly?.remainingTokens) ??
+    finiteNumber(model.remainingTokens) ??
+    finiteNumber(status.remainingTokens)
+  let usedTokens = rawUsed
+  if (usedTokens === null && rawRemaining !== null) {
+    usedTokens = Math.max(0, limitTokens - rawRemaining)
+  }
+  usedTokens = Math.max(0, usedTokens ?? 0)
+  const remainingTokens = Math.max(0, limitTokens - usedTokens)
+
+  const computedUsedPct =
+    usedTokens >= limitTokens
+      ? 100
+      : Math.min(100, Math.max(0, Math.round((usedTokens / limitTokens) * 1000) / 10))
+  const usedPct = computedUsedPct === 0 ? 0 : computedUsedPct
+  const remainingPct = Math.max(
+    0,
+    Math.round((100 - usedPct) * 10) / 10,
+  )
+
+  const serverExhausted =
+    booleanValue(model.isExhausted) ??
+    booleanValue(weekly?.isExhausted) ??
+    booleanValue(status.vouchers?.isExhausted) ??
+    booleanValue(status.isExhausted)
+  const isExhausted =
+    serverExhausted !== null ? serverExhausted : usedTokens >= limitTokens && limitTokens > 0
+
+  const availableRaw = finiteNumber(status.vouchers?.availableCount)
+  const availableCards =
+    availableRaw !== null ? Math.max(0, Math.trunc(availableRaw)) : 0
+  const pendingRaw =
+    finiteNumber(status.vouchers?.pendingCount) ??
+    finiteNumber(status.referral?.pendingCount)
+  const pendingCards = pendingRaw !== null ? Math.max(0, Math.trunc(pendingRaw)) : 0
+  const nextExpiringRaw = status.vouchers?.nextExpiringAt
+  const nextExpiringAt =
+    typeof nextExpiringRaw === 'string' && nextExpiringRaw.trim()
+      ? nextExpiringRaw.trim()
+      : null
+  const canResetNow = availableCards > 0 && isExhausted
+  const tone: WeeklyQuotaTone =
+    usedPct >= 95 || isExhausted ? 'danger' : usedPct >= 75 ? 'warn' : 'ok'
+
+  return {
+    modelId: typeof model.modelId === 'string' ? model.modelId : (wanted ?? ''),
+    displayName:
+      typeof model.displayName === 'string' && model.displayName.trim()
+        ? model.displayName
+        : typeof model.modelId === 'string'
+          ? model.modelId
+          : (wanted ?? ''),
+    usedTokens,
+    limitTokens,
+    remainingTokens,
+    usedPct,
+    remainingPct,
+    isExhausted,
+    resetAt:
+      (typeof model.resetAt === 'string' && model.resetAt) ||
+      (typeof weekly?.resetAt === 'string' && weekly.resetAt) ||
+      '',
+    availableCards,
+    pendingCards,
+    nextExpiringAt,
+    canResetNow,
+    inviteUrl:
+      typeof status.referral?.inviteUrl === 'string' ? status.referral.inviteUrl : '',
+    tone,
+  }
+}
+
+/** Compact token figure: 10_000_000 -> "10M", 2_450_000 -> "2.45M", 850 -> "850". */
+export function formatCompactTokenCount(n: number): string {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return '0'
+  const units: Array<{ threshold: number; suffix: string }> = [
+    { threshold: 1_000_000_000, suffix: 'B' },
+    { threshold: 1_000_000, suffix: 'M' },
+    { threshold: 1_000, suffix: 'K' },
+  ]
+  const abs = Math.abs(n)
+  for (const { threshold, suffix } of units) {
+    if (abs >= threshold) {
+      const rounded = Math.round((n / threshold) * 100) / 100
+      const text = rounded.toFixed(2).replace(/\.?0+$/, '')
+      return `${text}${suffix}`
+    }
+  }
+  return String(Math.round(n))
+}
+
+/** Short YYYY-MM-DD date or empty string when missing/invalid. */
+export function formatShortDateYmd(iso?: string | null): string {
+  if (typeof iso !== 'string') return ''
+  const trimmed = iso.trim()
+  if (!trimmed) return ''
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed)
+  if (ymd) return `${ymd[1]}-${ymd[2]}-${ymd[3]}`
+  const parsed = new Date(trimmed)
+  if (Number.isNaN(parsed.getTime())) return ''
+  const y = parsed.getUTCFullYear()
+  const m = String(parsed.getUTCMonth() + 1).padStart(2, '0')
+  const d = String(parsed.getUTCDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
 }
 
 export type ChatMessageLike = {
