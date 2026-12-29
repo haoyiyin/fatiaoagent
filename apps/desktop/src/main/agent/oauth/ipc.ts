@@ -60,6 +60,12 @@ import {
   type FatiaoAiLinkSteamResult,
   type FatiaoAiPublicCatalogSnapshot,
 } from './providers/fatiaoai'
+import {
+  fetchFatiaoAiFreeQuotaStatus,
+  fillFatiaoAiAd,
+  recordFatiaoAiAdEvent,
+  resetFatiaoAiFreeQuota,
+} from './providers/fatiaoaiAds'
 
 // Electron 44's bundled typings describe the newer ClipboardItem surface and omit
 // the legacy `writeImage` method, while the runtime contract for gift card copy
@@ -73,14 +79,21 @@ declare global {
 }
 
 type Ok<T> = { ok: true; value: T }
-type Err = { ok: false; message: string }
+type Err = { ok: false; message: string; code?: string }
 type Result<T> = Ok<T> | Err
 
 function success<T>(value: T): Ok<T> {
   return { ok: true, value }
 }
-function failure(message: string): Err {
-  return { ok: false, message }
+function failure(message: string, code?: string): Err {
+  return code ? { ok: false, message, code } : { ok: false, message }
+}
+function structuredErrorCode(err: unknown): string | undefined {
+  if (typeof err !== 'object' || err === null || !('code' in err)) return undefined
+  const raw = (err as { code?: unknown }).code
+  if (typeof raw !== 'string') return undefined
+  const code = raw.trim()
+  return /^E_[A-Z0-9_]+$/.test(code) ? code : undefined
 }
 function scrubGiftCardCodes(message: string): string {
   return message.replace(/FTGC-[A-Za-z0-9-]+/gi, '[REDACTED]')
@@ -598,6 +611,70 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
       return success(await fatiaoAiRedeemGiftCard(parsed.data))
     } catch (err) { return failure(scrubGiftCardCodes(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))) }
+  })
+  ipcMain.handle('modelAuth:fatiaoaiAdsFill', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({
+        modelId: z.string().min(1).max(200),
+        surface: z.enum(['desktop', 'web']).default('desktop'),
+        placement: z.enum(['composer_working', 'reply_footer']),
+        prompt: z.string().max(8000).optional(),
+        reply: z.string().max(8000).optional(),
+        locale: z.string().max(32).optional(),
+        sessionId: z.string().max(128).optional(),
+        turnIndex: z.number().int().min(1).max(100000).optional(),
+      }).strict().safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      const store = getOAuthCredentialStore()
+      const dataRoot = getOAuthDataRoot()
+      return success(await fillFatiaoAiAd(store, parsed.data, { dataRoot }))
+    } catch (err) {
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)), structuredErrorCode(err))
+    }
+  })
+  ipcMain.handle('modelAuth:fatiaoaiAdsEvent', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({
+        impressionToken: z.string().min(1).max(256),
+        event: z.enum(['rendered', 'viewable', 'click', 'dismissed']),
+        viewDurationMs: z.number().int().min(0).max(3600000).optional(),
+        visibleRatio: z.number().min(0).max(1).optional(),
+        isTrusted: z.boolean().optional(),
+        trackerUrl: z.string().max(2048).optional(),
+      }).strict().safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      const store = getOAuthCredentialStore()
+      const dataRoot = getOAuthDataRoot()
+      return success(await recordFatiaoAiAdEvent(store, parsed.data, { dataRoot }))
+    } catch (err) {
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)), structuredErrorCode(err))
+    }
+  })
+  ipcMain.handle('modelAuth:fatiaoaiFreeQuotaStatus', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({ modelId: z.string().max(200).optional() }).strict().safeParse(params ?? {})
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      const store = getOAuthCredentialStore()
+      const dataRoot = getOAuthDataRoot()
+      return success(await fetchFatiaoAiFreeQuotaStatus(store, parsed.data, { dataRoot }))
+    } catch (err) {
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)), structuredErrorCode(err))
+    }
+  })
+  ipcMain.handle('modelAuth:fatiaoaiFreeQuotaReset', async (e, params?: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({}).strict().safeParse(params ?? {})
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      const store = getOAuthCredentialStore()
+      const dataRoot = getOAuthDataRoot()
+      return success(await resetFatiaoAiFreeQuota(store, { dataRoot }))
+    } catch (err) {
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)), structuredErrorCode(err))
+    }
   })
   ipcMain.handle('modelAuth:sharingSaveGiftCardImage', async (e, params: unknown): Promise<Result<unknown>> => {
     if (!checkSender(e)) return failure('Untrusted sender')

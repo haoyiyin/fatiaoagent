@@ -147,6 +147,17 @@ export function isBalanceErrorRow(
   return copy !== 'chat.err.E_MODEL_BALANCE' && copy === s
 }
 
+export function isDailyLimitErrorRow(
+  content: string,
+  locale: string,
+  translate: TranslateFn,
+): boolean {
+  const s = String(content ?? '').trim()
+  if (!s) return false
+  const copy = translate(locale, 'chat.err.E_MODEL_DAILY_LIMIT')
+  return copy !== 'chat.err.E_MODEL_DAILY_LIMIT' && copy === s
+}
+
 /**
  * Is this provider id a FatiaoAI account?
  *

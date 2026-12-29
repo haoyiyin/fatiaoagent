@@ -9,6 +9,8 @@ import { t } from '../i18n/i18n'
 import { HeroHeatmap } from './HeroHeatmap'
 import MessageBubble from './MessageBubble'
 import { isBalanceErrorRow, isRetryableErrorRow, retryTargetText } from './errorRetry'
+import FreeModelReplyAd, { type FreeModelReplyAdProps } from './FreeModelReplyAd'
+import type { FatiaoAiAdFillResponse } from './freeModelAdsModel'
 // #203：时间间隔分隔条（纯函数，固定 now 在 selfcheck 里跑）。
 import { shouldShowGapBetween, gapDividerParts, gapDividerAbsolute } from './gapTimestamps'
 import {
@@ -89,6 +91,9 @@ export default function MessageList({
   fatiaoActive,
   bots,
   onOpenFatiaoTopup,
+  replyFooterAd,
+  onAdEvent,
+  onOpenAdExternal,
 }: {
   onSend?: (text: string) => void
   /** When set, render this session instead of store.activeSessionId (history preview). */
@@ -108,6 +113,10 @@ export default function MessageList({
   bots?: readonly BotRecord[]
   /** Opens the in-place Steam top-up modal from the balance-error row. */
   onOpenFatiaoTopup?: () => void
+  /** Free-model reply-footer ad fill for the last finished assistant message. */
+  replyFooterAd?: { assistantMessageId: string; fill: FatiaoAiAdFillResponse } | null
+  onAdEvent?: FreeModelReplyAdProps['onEvent']
+  onOpenAdExternal?: (url: string) => void
 }): JSX.Element {
   const { store, dispatch, hasOlderMessages, loadingOlderMessages, loadOlderMessages } = useSession()
   const { settings } = useSettings()
@@ -900,6 +909,22 @@ export default function MessageList({
               })}
             </div>
           )}
+          {i === lastAssistantDisplayIdx &&
+            !isPreview &&
+            !isRunning &&
+            replyFooterAd &&
+            m.id === replyFooterAd.assistantMessageId &&
+            replyFooterAd.fill.status === 'filled' &&
+            replyFooterAd.fill.renderMode === 'native_card' && (
+              <div className="ft-free-reply-ad-wrap">
+                <FreeModelReplyAd
+                  fill={replyFooterAd.fill}
+                  locale={locale}
+                  onEvent={onAdEvent}
+                  onOpenExternal={onOpenAdExternal}
+                />
+              </div>
+            )}
           {/* Follow-up chips: only on last finished assistant with followUps */}
       {i === lastAssistantDisplayIdx &&
         !active?.running &&

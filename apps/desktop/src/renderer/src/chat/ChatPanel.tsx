@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from 'antd'
 import { MenuFoldOutlined } from '@ant-design/icons'
 import NewTaskPage from './NewTaskPage'
 import MessageList from './MessageList'
-import ChatComposer from './ChatComposer'
+import ChatComposer, { resolveEffectiveComposerModel } from './ChatComposer'
 import { useSession } from '../state/SessionContext'
 import { DEFAULT_BOT_ID } from '../state/mainChat'
 import { useSettings } from '../state/SettingsContext'
@@ -13,7 +13,27 @@ import type { BotMentionToken } from '../bots/mentions'
 import { PluginAskHost } from './AskUserModal'
 import ApprovalCard from './ApprovalCard'
 import { HostSlotOutlet } from '../slots/SlotHost'
-import { isBalanceErrorRow, isFatiaoProviderId } from './errorRetry'
+import {
+  isBalanceErrorRow,
+  isDailyLimitErrorRow,
+  isFatiaoProviderId,
+  retryTargetText,
+} from './errorRetry'
+import FreeModelSponsorCard from './FreeModelSponsorCard'
+import FreeQuotaExhaustedBanner from './FreeQuotaExhaustedBanner'
+import {
+  getFatiaoAdsApi,
+  isEligibleFatiaoFreeModel,
+  isSafeExternalAdUrl,
+  latestPromptAndReply,
+  pickAlternativePaidFatiaoModel,
+  sanitizeClientAdSnippet,
+  unwrapIpcResult,
+  type FatiaoAiAdEventParams,
+  type FatiaoAiAdFillResponse,
+} from './freeModelAdsModel'
+import { useChatModelOptions } from '../hooks/useChatModelOptions'
+import { isWebRuntime } from '../web/webIpcClient'
 
 interface ChatPanelProps {
   onSend: (
@@ -97,7 +117,8 @@ export default function ChatPanel({
   pendingApprovals = [],
   onRespondApproval = async () => undefined,
 }: ChatPanelProps): JSX.Element {
-  const { store } = useSession()
+  const { store, dispatch } = useSession()
+  const { options } = useChatModelOptions()
   const { settings } = useSettings()
   const { locale, lastChatModel } = settings
 
@@ -111,6 +132,15 @@ export default function ChatPanel({
   // default provider. Fetched once; `lastChatModel` covers an explicit pick.
   const [defaultProvider, setDefaultProvider] = useState<string | null>(null)
   const [dismissedBalanceId, setDismissedBalanceId] = useState<string | null>(null)
+  const [dismissedDailyLimitId, setDismissedDailyLimitId] = useState<string | null>(null)
+  const [workingAd, setWorkingAd] = useState<FatiaoAiAdFillResponse | null>(null)
+  const [dismissedWorkingToken, setDismissedWorkingToken] = useState<string | null>(null)
+  const requestedWorkingKeyRef = useRef<string | null>(null)
+  const [replyFooterAd, setReplyFooterAd] = useState<{
+    assistantMessageId: string
+    fill: FatiaoAiAdFillResponse
+  } | null>(null)
+  const requestedReplyKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -131,6 +161,7 @@ export default function ChatPanel({
   // A different session must not inherit the previous session's dismissed error id.
   useEffect(() => {
     setDismissedBalanceId(null)
+    setDismissedDailyLimitId(null)
   }, [activeSessionId])
 
   const lastMessage =
@@ -139,6 +170,10 @@ export default function ChatPanel({
       : null
   const balanceErrorId =
     lastMessage && lastMessage.role === 'system' && isBalanceErrorRow(lastMessage.content, locale, t)
+      ? lastMessage.id
+      : null
+  const dailyLimitErrorId =
+    lastMessage && lastMessage.role === 'system' && isDailyLimitErrorRow(lastMessage.content, locale, t)
       ? lastMessage.id
       : null
   const sessionProviderId =
@@ -152,6 +187,205 @@ export default function ChatPanel({
     !!balanceErrorId &&
     !running &&
     dismissedBalanceId !== balanceErrorId
+
+  const effectiveComposerModel = resolveEffectiveComposerModel({
+    sessionModelOverride: activeSession?.modelOverride,
+    botDefaultModel,
+    lastChatModel,
+    options,
+  })
+  const effectiveModel = effectiveComposerModel.model
+  const isEligibleFreeModel = isEligibleFatiaoFreeModel(effectiveModel, options)
+  const paidFallbackModel = pickAlternativePaidFatiaoModel(effectiveModel?.modelId, options)
+  const adSurface: 'desktop' | 'web' = isWebRuntime() ? 'web' : 'desktop'
+
+  const showFreeQuotaBanner =
+    fatiaoActive &&
+    !!dailyLimitErrorId &&
+    !running &&
+    !showBalanceBanner &&
+    dismissedDailyLimitId !== dailyLimitErrorId
+  const retryText = retryTargetText(activeSession?.messages, { running })
+
+  const { prompt, reply, lastAssistantId, userTurnCount } = latestPromptAndReply(
+    activeSession?.messages,
+  )
+  const adContextRef = useRef({ prompt, reply, locale, adSurface, userTurnCount })
+  adContextRef.current = { prompt, reply, locale, adSurface, userTurnCount }
+
+  const handleAdEvent = useCallback((params: FatiaoAiAdEventParams): void => {
+    try {
+      void getFatiaoAdsApi().modelAuthFatiaoAiAdsEvent?.(params)?.catch?.(() => {})
+    } catch {
+      /* ad telemetry must never break chat */
+    }
+  }, [])
+  const handleOpenAdExternal = useCallback((url: string): void => {
+    if (!isSafeExternalAdUrl(url)) return
+    try {
+      void getFatiaoAdsApi().modelAuthOAuthOpenExternal?.(url)?.catch?.(() => {})
+    } catch {
+      /* external opener failures must never break chat */
+    }
+  }, [])
+
+  // ── Slot 1 — composer working sponsor card (free Fatiao AI models only) ──
+  useEffect(() => {
+    setWorkingAd(null)
+    setDismissedWorkingToken(null)
+    requestedWorkingKeyRef.current = null
+  }, [activeSessionId])
+
+  useEffect(() => {
+    if (!running || !isEligibleFreeModel) {
+      setWorkingAd(null)
+      setDismissedWorkingToken(null)
+      requestedWorkingKeyRef.current = null
+    }
+  }, [running, isEligibleFreeModel])
+
+  const workingKey =
+    running && isEligibleFreeModel && activeSessionId && effectiveModel?.modelId
+      ? `${activeSessionId}:${userTurnCount}:${effectiveModel.modelId}`
+      : null
+
+  useEffect(() => {
+    if (!workingKey || !activeSessionId || !effectiveModel?.modelId) return
+    if (requestedWorkingKeyRef.current === workingKey) return
+    requestedWorkingKeyRef.current = workingKey
+    let cancelled = false
+    let settled = false
+    const fillFn = getFatiaoAdsApi().modelAuthFatiaoAiAdsFill
+    if (typeof fillFn !== 'function') return
+    const {
+      prompt: curPrompt,
+      locale: curLocale,
+      adSurface: curSurface,
+      userTurnCount: curTurnCount,
+    } = adContextRef.current
+    void (async () => {
+      try {
+        const raw = await fillFn({
+          modelId: effectiveModel.modelId,
+          surface: curSurface,
+          placement: 'composer_working',
+          prompt: sanitizeClientAdSnippet(curPrompt),
+          locale: curLocale,
+          sessionId: activeSessionId,
+          turnIndex: Math.max(1, curTurnCount),
+        })
+        if (cancelled) return
+        const res = unwrapIpcResult<FatiaoAiAdFillResponse>(raw)
+        if (
+          !cancelled &&
+          res &&
+          res.status === 'filled' &&
+          res.renderMode === 'native_card'
+        ) {
+          setWorkingAd(res)
+        }
+      } catch {
+        /* ads are best-effort and never break chat */
+      } finally {
+        settled = true
+      }
+    })()
+    return () => {
+      cancelled = true
+      if (!settled && requestedWorkingKeyRef.current === workingKey) {
+        requestedWorkingKeyRef.current = null
+      }
+    }
+  }, [workingKey, activeSessionId, effectiveModel?.modelId])
+
+  const showWorkingSponsorCard =
+    running &&
+    isEligibleFreeModel &&
+    workingAd?.status === 'filled' &&
+    workingAd.renderMode === 'native_card' &&
+    pendingApprovals.length === 0 &&
+    !showBalanceBanner &&
+    !showFreeQuotaBanner &&
+    dismissedWorkingToken !== (workingAd.impressionToken ?? null)
+
+  // ── Slot 2 — reply footer one-line text ad (free Fatiao AI models only) ──
+  useEffect(() => {
+    if (running || !isEligibleFreeModel) {
+      setReplyFooterAd(null)
+      requestedReplyKeyRef.current = null
+    }
+  }, [running, isEligibleFreeModel])
+
+  useEffect(() => {
+    setReplyFooterAd(null)
+    requestedReplyKeyRef.current = null
+  }, [activeSessionId])
+
+  const replyEligible =
+    !running &&
+    isEligibleFreeModel &&
+    Boolean(activeSessionId) &&
+    Boolean(effectiveModel?.modelId) &&
+    Boolean(lastAssistantId) &&
+    lastMessage?.role === 'assistant' &&
+    lastMessage.durationMs != null &&
+    reply.trim().length > 0
+  const replyKey = replyEligible
+    ? `${activeSessionId}:${lastAssistantId}:${effectiveModel?.modelId ?? ''}`
+    : null
+
+  useEffect(() => {
+    if (!replyKey || !replyEligible || !activeSessionId || !effectiveModel?.modelId || !lastAssistantId) {
+      return
+    }
+    if (requestedReplyKeyRef.current === replyKey) return
+    requestedReplyKeyRef.current = replyKey
+    let cancelled = false
+    let settled = false
+    const fillFn = getFatiaoAdsApi().modelAuthFatiaoAiAdsFill
+    if (typeof fillFn !== 'function') return
+    const {
+      prompt: curPrompt,
+      reply: curReply,
+      locale: curLocale,
+      adSurface: curSurface,
+      userTurnCount: curTurnCount,
+    } = adContextRef.current
+    void (async () => {
+      try {
+        const raw = await fillFn({
+          modelId: effectiveModel.modelId,
+          surface: curSurface,
+          placement: 'reply_footer',
+          prompt: sanitizeClientAdSnippet(curPrompt),
+          reply: sanitizeClientAdSnippet(curReply),
+          locale: curLocale,
+          sessionId: activeSessionId,
+          turnIndex: Math.max(1, curTurnCount),
+        })
+        if (cancelled) return
+        const res = unwrapIpcResult<FatiaoAiAdFillResponse>(raw)
+        if (
+          !cancelled &&
+          res &&
+          res.status === 'filled' &&
+          res.renderMode === 'native_card'
+        ) {
+          setReplyFooterAd({ assistantMessageId: lastAssistantId, fill: res })
+        }
+      } catch {
+        /* ads are best-effort and never break chat */
+      } finally {
+        settled = true
+      }
+    })()
+    return () => {
+      cancelled = true
+      if (!settled && requestedReplyKeyRef.current === replyKey) {
+        requestedReplyKeyRef.current = null
+      }
+    }
+  }, [replyKey, replyEligible, activeSessionId, effectiveModel?.modelId, lastAssistantId])
 
   /**
    * One reminder, one destination. Acting on the reminder (inline row button or
@@ -197,6 +431,16 @@ export default function ChatPanel({
         fatiaoActive={fatiaoActive}
         bots={bots}
         onOpenFatiaoTopup={onOpenFatiaoTopup ? openTopup : undefined}
+        replyFooterAd={
+          isEligibleFreeModel &&
+          !running &&
+          replyFooterAd &&
+          replyFooterAd.assistantMessageId === lastAssistantId
+            ? replyFooterAd
+            : null
+        }
+        onAdEvent={handleAdEvent}
+        onOpenAdExternal={handleOpenAdExternal}
       />
       <PluginAskHost locale={locale} />
       <ApprovalCard requests={pendingApprovals} onRespond={onRespondApproval} locale={locale} />
@@ -226,6 +470,47 @@ export default function ChatPanel({
             </button>
           </div>
         </div>
+      )}
+      {showFreeQuotaBanner && (
+        <FreeQuotaExhaustedBanner
+          locale={locale}
+          modelId={effectiveModel?.modelId ?? null}
+          paidFallbackModel={paidFallbackModel}
+          canRetryLastPrompt={Boolean(retryText)}
+          onSwitchToPaidModel={(model) => {
+            if (!activeSessionId) return
+            dispatch({
+              type: 'session/setModelOverride',
+              sessionId: activeSessionId,
+              modelOverride: model,
+            })
+            void window.api?.sessionSetModelOverride?.({
+              sessionId: activeSessionId,
+              modelOverride: model,
+            })
+          }}
+          onOpenFatiaoTopup={onOpenFatiaoTopup ? openTopup : undefined}
+          onRetryLastPrompt={
+            retryText
+              ? () => {
+                  setDismissedDailyLimitId(dailyLimitErrorId)
+                  void onSend(retryText)
+                }
+              : undefined
+          }
+          onDismiss={() => setDismissedDailyLimitId(dailyLimitErrorId)}
+        />
+      )}
+      {showWorkingSponsorCard && workingAd && (
+        <FreeModelSponsorCard
+          fill={workingAd}
+          locale={locale}
+          onDismiss={() =>
+            setDismissedWorkingToken(workingAd.impressionToken ?? '__dismissed__')
+          }
+          onEvent={handleAdEvent}
+          onOpenExternal={handleOpenAdExternal}
+        />
       )}
       <ChatComposer
         key={store.activeSessionId ?? 'none'}
