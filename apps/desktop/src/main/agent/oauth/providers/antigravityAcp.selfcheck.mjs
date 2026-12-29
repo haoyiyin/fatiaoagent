@@ -117,7 +117,7 @@ test('classifyAgyError: AUTH_REQUIRED', () => {
   assert.strictEqual(result.kind, 'AUTH_REQUIRED')
 })
 
-test('classifyAgyError: AUTH_REQUIRED for agy 1.5.30 sign-in prompt', () => {
+test('classifyAgyError: AUTH_REQUIRED for agy 1.6.5 sign-in prompt', () => {
   const result = classifyAgyError('Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.')
   assert.strictEqual(result.kind, 'AUTH_REQUIRED')
   for (const variant of ['not signed in', 'sign-in required', 'sign in required', 'please sign in', 'sign in to continue']) {
@@ -334,7 +334,7 @@ await test('antigravityAcp login/persistence/status with default store', async (
 
     setTimeout(() => {
       if (args?.[0] === '--version') {
-        proc.stdout.emit('data', Buffer.from('agy 1.5.20\n'))
+        proc.stdout.emit('data', Buffer.from('agy 1.6.5\n'))
         proc.stdout.emit('end')
         proc.emit('close', 0)
       } else if (args?.[0] === 'acp' && args?.[1] === '--login') {
@@ -413,7 +413,7 @@ await test('antigravityAcp selfcheck: ensureAgyBinaryInternal checks PATH entrie
 
       setTimeout(() => {
         if (args?.[0] === '--version') {
-          proc.stdout.emit('data', Buffer.from('agy 1.5.20\n'))
+          proc.stdout.emit('data', Buffer.from('agy 1.6.5\n'))
           proc.stdout.emit('end')
           proc.emit('close', 0)
         } else {
@@ -482,7 +482,7 @@ await test('antigravityAcp selfcheck: readQuota returns expired (not a JSON pars
       proc.kill = () => {}
       setTimeout(() => {
         if (args[0] === '--version') {
-          proc.stdout.emit('data', Buffer.from('agy 1.5.30\n'))
+          proc.stdout.emit('data', Buffer.from('agy 1.6.5\n'))
           proc.emit('close', 0)
         } else if (args[0] === 'usage' && args[1] === '--json') {
           proc.stderr.emit('data', Buffer.from(`${stderrMsg}\n`))
@@ -546,7 +546,7 @@ await test('antigravityAcp selfcheck: readQuota invokes usage --json', async () 
     proc.kill = () => {}
     setTimeout(() => {
       if (args[0] === '--version') {
-        proc.stdout.emit('data', Buffer.from('agy 1.5.22\n'))
+        proc.stdout.emit('data', Buffer.from('agy 1.6.5\n'))
         proc.emit('close', 0)
       } else if (args[0] === 'usage' && args[1] === '--json') {
         proc.stdout.emit('data', Buffer.from(report))
@@ -585,7 +585,7 @@ await test('antigravityAcp selfcheck: readQuota falls back to -p /usage --output
     proc.kill = () => {}
     setTimeout(() => {
       if (args[0] === '--version') {
-        proc.stdout.emit('data', Buffer.from('agy 1.5.20\n'))
+        proc.stdout.emit('data', Buffer.from('agy 1.6.5\n'))
         proc.emit('close', 0)
       } else if (args[0] === 'usage') {
         proc.stderr.emit('data', Buffer.from('Error: unknown flag: --json\n'))
@@ -627,7 +627,7 @@ await test('antigravityAcp selfcheck: listModels uses dynamic agy models output'
     proc.kill = () => {}
     setTimeout(() => {
       if (args[0] === '--version') {
-        proc.stdout.emit('data', Buffer.from('agy 1.5.22\n'))
+        proc.stdout.emit('data', Buffer.from('agy 1.6.5\n'))
         proc.emit('close', 0)
       } else if (args.length >= 3 && args[args.length - 3] === '--settings' && args[args.length - 2] === '{"modelProvider":""}' && args[args.length - 1] === 'models') {
         proc.stdout.emit('data', Buffer.from('gemini-4-neon-xhigh  Gemini 4 Neon (XHigh)\nclaude-sonnet-5-5-medium  Claude Sonnet 5.5 (Medium)\n'))
@@ -672,7 +672,7 @@ await test('antigravityAcp selfcheck: listModels falls back when agy is missing 
     proc.kill = () => {}
     setTimeout(() => {
       if (args[0] === '--version') {
-        proc.stdout.emit('data', Buffer.from('agy 1.5.22\n'))
+        proc.stdout.emit('data', Buffer.from('agy 1.6.5\n'))
         proc.emit('close', 0)
       } else {
         proc.stderr.emit('data', Buffer.from('Error: not logged in\n'))
@@ -830,7 +830,7 @@ await test('antigravityAcp: auto-installs agy on login when PATH is empty (loopb
   const tarOnlyBin = fs.mkdtempSync(path.join(os.tmpdir(), 'fatiao-tar-bin-'))
   const originalPath = process.env.PATH
   const originalHome = process.env.HOME
-  const mockVersion = '1.5.37'
+  const mockVersion = '1.6.5'
   let server = null
   let adapter = null
   try {
@@ -1011,7 +1011,7 @@ function makeInteractiveFakeSpawn({ promptExitCode = 0, successText = 'Success: 
     proc.kill = () => {}
     if (args[0] === '--version') {
       setTimeout(() => {
-        proc.stdout.emit('data', Buffer.from('agy 1.6.1\n'))
+        proc.stdout.emit('data', Buffer.from('agy 1.6.5\n'))
         proc.emit('close', 0)
       }, 5)
       return proc
@@ -1079,7 +1079,7 @@ for (const scenario of [
     expectedCode: '4/raw_code',
   },
 ]) {
-  await test(`antigravityAcp: interactive agy 1.6.1 login via stdin (${scenario.label})`, async () => {
+  await test(`antigravityAcp: interactive agy 1.6.5 login via stdin (${scenario.label})`, async () => {
     const { fakeSpawn, spawnedArgs, receivedStdin } = makeInteractiveFakeSpawn()
     const store = makeInMemStore()
     const adapter = createAntigravityAcpAdapter({
@@ -1154,7 +1154,7 @@ await test('antigravityAcp: legacy two-step fallback when acp --login exits 0 im
     proc.pid = 5151
     setTimeout(() => {
       if (args[0] === '--version') {
-        proc.stdout.emit('data', Buffer.from('agy 1.6.0\n'))
+        proc.stdout.emit('data', Buffer.from('agy 1.6.5\n'))
         proc.emit('close', 0)
       } else if (args[0] === 'acp' && args[1] === '--login') {
         proc.stdout.emit('data', Buffer.from('https://accounts.google.com/o/oauth2/auth?x=1\n'))
@@ -1217,7 +1217,7 @@ await test('antigravityAcp selfcheck: agy spawns default-disable auto-updater an
     proc.pid = 6001
     setTimeout(() => {
       if (args[0] === '--version') {
-        proc.stdout.emit('data', Buffer.from('agy 1.5.30\n'))
+        proc.stdout.emit('data', Buffer.from('agy 1.6.5\n'))
         proc.emit('close', 0)
       } else if (args[0] === 'acp' && args[1] === '--login') {
         proc.stdout.emit('data', Buffer.from('https://accounts.google.com/o/oauth2/auth?x=1\n'))
@@ -1332,7 +1332,7 @@ function makeReportSpawn({ captures = [], onSpawn = null, report = USAGE_REPORT_
     if (onSpawn) onSpawn({ args, opts, proc })
     setTimeout(() => {
       if (args[0] === '--version') {
-        proc.stdout.emit('data', Buffer.from('agy 1.5.37\n'))
+        proc.stdout.emit('data', Buffer.from('agy 1.6.5\n'))
         proc.emit('close', 0)
       } else if (args[args.length - 2] === 'usage' && args[args.length - 1] === '--json') {
         proc.stdout.emit('data', Buffer.from(report))
@@ -1368,7 +1368,7 @@ await test('antigravityAcp: listModels falls back to plain models when older agy
     const proc = makeFakeProc()
     setTimeout(() => {
       if (args[0] === '--version') {
-        proc.stdout.emit('data', Buffer.from('agy 1.5.20\n'))
+        proc.stdout.emit('data', Buffer.from('agy 1.6.5\n'))
         proc.emit('close', 0)
       } else if (args.includes('--settings')) {
         proc.stderr.emit('data', Buffer.from('Error: flags provided but not defined: -settings\n'))
@@ -1563,7 +1563,7 @@ await test('antigravityAcp: AUTH_REQUIRED marks sign-in dead so later background
     const proc = makeFakeProc()
     setTimeout(() => {
       if (args[0] === '--version') {
-        proc.stdout.emit('data', Buffer.from('agy 1.5.37\n'))
+        proc.stdout.emit('data', Buffer.from('agy 1.6.5\n'))
         proc.emit('close', 0)
       } else {
         proc.stderr.emit('data', Buffer.from('Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n'))
@@ -1611,7 +1611,7 @@ await test('antigravityAcp: RENEWAL_STALLED returns stale error (not expired) an
     const proc = makeFakeProc()
     setTimeout(() => {
       if (args[0] === '--version') {
-        proc.stdout.emit('data', Buffer.from('agy 1.5.37\n'))
+        proc.stdout.emit('data', Buffer.from('agy 1.6.5\n'))
         proc.emit('close', 0)
       } else {
         proc.stderr.emit('data', Buffer.from('refreshing oauth token: 502 Bad Gateway\n'))
@@ -1711,11 +1711,11 @@ await test('antigravityAcp: outdated system binary triggers freshen (agy update)
     const proc = makeFakeProc()
     setTimeout(() => {
       if (args[0] === '--version') {
-        const version = cmd === systemPath ? sysVersion : '1.5.37'
+        const version = cmd === systemPath ? sysVersion : '1.6.5'
         proc.stdout.emit('data', Buffer.from(`agy ${version}\n`))
         proc.emit('close', 0)
       } else if (args[0] === 'update') {
-        if (cmd === systemPath) sysVersion = '1.5.37'
+        if (cmd === systemPath) sysVersion = '1.6.5'
         proc.stdout.emit('data', Buffer.from('updated\n'))
         proc.emit('close', 0)
       } else if (args.includes('usage')) {

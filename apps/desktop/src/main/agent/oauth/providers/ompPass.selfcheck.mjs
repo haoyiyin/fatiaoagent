@@ -85,8 +85,8 @@ const FIXED_NOW = 1_760_000_000_000
 // ---------------------------------------------------------------------------
 {
   eq(OMP_PASS_PROVIDER_ID, 'omp-pass')
-  eq(OMP_PASS_DEFAULT_CLIENT_VERSION, '19.8.2')
-  eq(getOmpPassClientVersion(), '19.8.2')
+  eq(OMP_PASS_DEFAULT_CLIENT_VERSION, '19.8.16')
+  eq(getOmpPassClientVersion(), '19.8.16')
   const adapter = createOmpPassOAuthAdapter()
   eq(adapter.id, 'omp-pass')
   eq(adapter.displayName, 'OMP Pass')
@@ -429,7 +429,7 @@ const FIXED_NOW = 1_760_000_000_000
         return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 })
       }
       eq(init.headers.Authorization, 'Bearer fresh-access')
-      check(init.headers['X-Stencil-Client'].startsWith('omp/19.8.2 ('), 'client header on models')
+      check(init.headers['X-Stencil-Client'].startsWith('omp/19.8.16 ('), 'client header on models')
       eq(init.redirect, 'error')
       return new Response(JSON.stringify({
         data: [
@@ -453,7 +453,7 @@ const FIXED_NOW = 1_760_000_000_000
     }
     throw new Error(`unexpected ${s}`)
   }
-  setOmpPassClientVersion('19.8.2')
+  setOmpPassClientVersion('19.8.16')
   const adapter = createOmpPassOAuthAdapter({
     authBaseUrl: 'https://auth.example',
     cloudBaseUrl: 'https://cloud.example',
@@ -514,7 +514,7 @@ const FIXED_NOW = 1_760_000_000_000
 // 5. Request forwarding: paths, header stripping, session propagation, 403
 // ---------------------------------------------------------------------------
 {
-  setOmpPassClientVersion('19.8.2')
+  setOmpPassClientVersion('19.8.16')
   const store = makeStore({
     type: 'oauth',
     access: 'forward-access',
@@ -567,7 +567,7 @@ const FIXED_NOW = 1_760_000_000_000
   eq(res.status, 200)
   eq(seen.at(-1).url, 'https://cloud.example/v1/chat/completions?stream=true')
   eq(seen.at(-1).init.headers.Authorization, 'Bearer forward-access')
-  eq(seen.at(-1).init.headers['X-Stencil-Client'], `omp/19.8.2 (${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch})`)
+  eq(seen.at(-1).init.headers['X-Stencil-Client'], `omp/19.8.16 (${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch})`)
   eq(seen.at(-1).init.headers['X-Session-ID'], 'sess-1')
   for (const forbidden of ['authorization', 'x-api-key', 'cookie', 'host', 'content-length', 'x-fatiao-session-id', 'x-session-id']) {
     check(!(forbidden in seen.at(-1).init.headers), `stripped ${forbidden}`)

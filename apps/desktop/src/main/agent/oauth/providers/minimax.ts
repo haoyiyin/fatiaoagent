@@ -45,7 +45,7 @@ const MINIMAX_DEVICE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code'
 const REFRESH_BUFFER_MS = 5 * 60 * 1000
 const REFRESH_TIMEOUT_MS = 10_000
 const QUOTA_TIMEOUT_MS = 10_000
-export const MINIMAX_DEFAULT_CLIENT_VERSION = '1.0.0'
+export const MINIMAX_DEFAULT_CLIENT_VERSION = '1.0.31'
 
 let _minimaxClientVersion = MINIMAX_DEFAULT_CLIENT_VERSION
 

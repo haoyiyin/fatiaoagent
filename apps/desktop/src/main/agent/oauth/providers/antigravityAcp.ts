@@ -1,7 +1,7 @@
 /**
  * Google AI (Antigravity ACP) OAuth adapter — CLI bridge via official `agy` binary.
  *
- * CRITICAL: ALL auth, keyring, model discovery, inference, quota go through agy >= 1.5.19.
+ * CRITICAL: ALL auth, keyring, model discovery, inference, quota go through agy >= 1.6.5.
  * ZERO direct HTTP to undocumented Google Code Assist OAuth or quota endpoints.
  */
 

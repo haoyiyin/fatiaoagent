@@ -177,7 +177,7 @@ try {
     } else if (url.includes('/login/oauth/access_token')) {
       const headers = init?.headers
       assert.ok(headers?.Accept === 'application/json', '/login/oauth/access_token must have Accept: application/json')
-      assert.ok(headers?.['User-Agent'] === 'GitHubCopilotChat/0.35.0', '/login/oauth/access_token must have User-Agent header')
+      assert.ok(headers?.['User-Agent'] === 'GitHubCopilotChat/0.79.0', '/login/oauth/access_token must have User-Agent header')
       accessCallCount++
       if (accessCallCount < 3) {
         return {
@@ -427,8 +427,8 @@ try {
 
     assert.ok(capturedHeaders, 'forwardRequest sends headers')
     assert.ok(capturedHeaders.Authorization.startsWith('Bearer tid='), 'forwardRequest uses Copilot short-lived token in Authorization')
-    assert.strictEqual(capturedHeaders['User-Agent'], 'GitHubCopilotChat/0.35.0', 'forwardRequest sends User-Agent header')
-    assert.strictEqual(capturedHeaders['Editor-Version'], 'vscode/1.107.0', 'forwardRequest sends Editor-Version header')
+    assert.strictEqual(capturedHeaders['User-Agent'], 'GitHubCopilotChat/0.79.0', 'forwardRequest sends User-Agent header')
+    assert.strictEqual(capturedHeaders['Editor-Version'], 'vscode/1.151.1', 'forwardRequest sends Editor-Version header')
     assert.strictEqual(capturedHeaders['Copilot-Integration-Id'], 'vscode-chat', 'forwardRequest sends Copilot-Integration-Id header')
 
     globalThis.fetch = originalFetch
@@ -636,9 +636,9 @@ await test('githubCopilot selfcheck: forwardRequest strips lowercase/duplicate C
         );
         assert.ok(capturedHeaders, 'headers captured');
         assert.equal(capturedHeaders['Copilot-Integration-Id'], 'vscode-chat');
-        assert.equal(capturedHeaders['User-Agent'], 'GitHubCopilotChat/0.35.0');
-        assert.equal(capturedHeaders['Editor-Version'], 'vscode/1.107.0');
-        assert.equal(capturedHeaders['Editor-Plugin-Version'], 'copilot-chat/0.35.0');
+        assert.equal(capturedHeaders['User-Agent'], 'GitHubCopilotChat/0.79.0');
+        assert.equal(capturedHeaders['Editor-Version'], 'vscode/1.151.1');
+        assert.equal(capturedHeaders['Editor-Plugin-Version'], 'copilot-chat/0.79.0');
         assert.equal(capturedHeaders['copilot-integration-id'], undefined, 'lowercase duplicate stripped');
         assert.equal(capturedHeaders['user-agent'], undefined, 'lowercase user-agent stripped');
         assert.equal(capturedHeaders['x-custom'], 'keep', 'unrelated header preserved');

@@ -507,7 +507,7 @@ async function runAllTests() {
       assert.equal(hit.headers.authorization, `Bearer ${ACCESS_JWT}`)
       assert.equal(hit.headers['chatgpt-account-id'], 'acct-123')
       assert.equal(hit.headers.originator, 'codex-tui')
-      assert.match(hit.headers['user-agent'], /^codex-tui\/0\.170\.0 \(/)
+      assert.match(hit.headers['user-agent'], /^codex-tui\/0\.180\.0 \(/)
       assert.equal(hit.headers['openai-beta'], 'responses=experimental')
       assert.equal(hit.headers.accept, 'text/event-stream')
       assert.equal(hit.headers['content-type'], 'application/json')
@@ -553,7 +553,7 @@ async function runAllTests() {
         const url = new URL(req.url, 'http://127.0.0.1')
         if (url.pathname === '/codex/models') {
           modelsHeaders = req.headers
-          assert.equal(url.searchParams.get('client_version'), '0.170.0')
+          assert.equal(url.searchParams.get('client_version'), '0.180.0')
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({
             models: [
@@ -861,7 +861,7 @@ async function runAllTests() {
   await check('protocol version default/setter and codex-tui user-agent', async () => {
     const orig = getCodexProtocolVersion()
     try {
-      assert.equal(orig, '0.170.0')
+      assert.equal(orig, '0.180.0')
       setCodexProtocolVersion('0.199.0')
       assert.equal(getCodexProtocolVersion(), '0.199.0')
       let seenHeaders = null

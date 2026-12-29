@@ -454,11 +454,11 @@ async function testFullPkceLogin() {
 
   // ── platform identity headers ──
   assert.equal(initHeaders['x-client-bundle-id'], '')
-  assert.equal(initHeaders['x-client-version'], '0.2.3')
+  assert.equal(initHeaders['x-client-version'], '0.4.0-rc.1')
   assert.ok(['desktop-win', 'desktop-mac', 'web'].includes(initHeaders['x-client-platform']))
   assert.equal(initHeaders['x-client-locale'], init.locale)
   assert.match(initHeaders['x-client-timezone-offset'], /^-?\d+$/)
-  assert.equal(exchangeHeaders['x-client-version'], '0.2.3')
+  assert.equal(exchangeHeaders['x-client-version'], '0.4.0-rc.1')
 
   // ── auth_exchange payload ──
   assert.equal(exchange.code, 'mock-code')
@@ -710,7 +710,7 @@ async function testListModels() {
     const adapter = platformAdapter(platform, makeStore(), { modelsUrl: `${platform.origin}/models` })
     const models = await adapter.listModels({ dataRoot: tempDir() }, { type: 'oauth', access: 'tok-list-secret' })
     assert.equal(platform.state.modelsHeader['x-dsh-auth-token'], 'tok-list-secret')
-    assert.match(platform.state.modelsHeader['user-agent'], /^deepseek-harness\/0\.2\.3 /)
+    assert.match(platform.state.modelsHeader['user-agent'], /^deepseek-harness\/0\.4\.0-rc\.1 /)
     assert.equal(platform.state.modelsHeader.accept, 'application/json')
     assert.deepEqual(
       models.map((m) => m.id),
@@ -944,7 +944,7 @@ async function testForwardRequest() {
     assert.equal(headers['x-api-key'], undefined)
     assert.equal(headers.cookie, undefined)
     assert.equal(headers['anthropic-version'], '2023-06-01')
-    assert.match(headers['user-agent'], /^deepseek-harness\/0\.2\.3 /)
+    assert.match(headers['user-agent'], /^deepseek-harness\/0\.4\.0-rc\.1 /)
     assert.equal(headers['content-type'], 'application/json')
     assert.equal(calls[0].init.redirect, 'error')
     assert.equal(calls[0].init.signal, signal)
@@ -1089,7 +1089,7 @@ async function testLogout() {
   await adapter.logout({ dataRoot: tempDir() })
   assert.ok(platform.state.logoutHeader, 'logout must call the Platform')
   assert.equal(platform.state.logoutHeader['x-dsh-auth-token'], 'tok-logout-secret')
-  assert.equal(platform.state.logoutHeader['x-client-version'], '0.2.3')
+  assert.equal(platform.state.logoutHeader['x-client-version'], '0.4.0-rc.1')
   assert.deepEqual(store.map.get('deepseek'), { type: 'api_key', key: 'sk-existing-deepseek' })
 
   platform.state.logoutStatus = 500
