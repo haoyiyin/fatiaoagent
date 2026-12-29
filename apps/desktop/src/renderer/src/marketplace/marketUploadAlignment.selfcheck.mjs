@@ -14,10 +14,13 @@
 //      header row, second flex child"):
 //        1. `MarketPage.tsx` paints EXACTLY ONE `.ft-skills-header` row, and it is
 //           the `.ft-market-tabs` one.
-//        2. That row has exactly one `<Segmented>` and three
-//           `<WorkshopUploadButton>`s — kind="skill" | "plugin" | "bot", one per
-//           tab branch, every one of them AFTER (right of) the switch — and no
-//           upload button anywhere else.
+//        2. That row has exactly two `<Segmented>`s — the Steam-gated SOURCE
+//           switch (`market.source.community` / `market.source.workshop`) and the
+//           `Skills | Plugins | Bots` TABS switch — and three
+//           `<WorkshopUploadButton>`s (kind="skill" | "plugin" | "bot", one per
+//           tab branch, every one of them AFTER (right of) the switches). The
+//           community source branch renders the GitHub install button instead and
+//           no upload button at all, and no upload button lives anywhere else.
 //        3. `MarketPage` hands `hideWorkshopHeader` (and the hoisted refresh key /
 //           agreement banner) to BOTH `<SkillsPanel` and `<PluginsPanel`.
 //        4. Both panels paint their `.ft-skills-header` only when
@@ -141,11 +144,39 @@ check('MarketPage paints exactly ONE .ft-skills-header row (no second bar under 
 const header = rows[0] ?? ''
 
 // ── 2. The upload slot: three kinds, one per tab, all right of the switch ──────
-check('the top row keeps its ONE <Segmented> (Skills | Plugins | Bots)', () => {
-  assert.equal(count(header, /<Segmented\b/g), 1, `expected 1 <Segmented>, found ${count(header, /<Segmented\b/g)}`)
+check('the top row carries BOTH switches (Steam-gated source + Skills | Plugins | Bots)', () => {
+  // Two `<Segmented>`s now share the row: the source switcher (community vs the
+  // Steam Workshop) and the three-tab switcher. One switch each, never more.
+  assert.equal(
+    count(header, /<Segmented\b/g),
+    2,
+    `expected 2 <Segmented> (source + tabs), found ${count(header, /<Segmented\b/g)}`,
+  )
   for (const key of ['marketplace.tab.skills', 'marketplace.tab.plugins', 'marketplace.tab.bots']) {
     assert.ok(header.includes(key), `top row lost the ${key} option`)
   }
+  for (const key of ['market.source.community', 'market.source.workshop']) {
+    assert.ok(header.includes(key), `top row lost the ${key} option`)
+  }
+  // The source switcher is Steam-gated: no Steam, no switch — the page must not
+  // offer a shelf it cannot render.
+  assert.match(header, /\{steamAvailable \? \(/, 'the source switch must be gated on steamAvailable')
+})
+
+check('the community source shows the GitHub install button and NO upload button', () => {
+  const at = header.indexOf("{source === 'community' ? (")
+  assert.ok(at >= 0, 'the right slot lost its community branch')
+  const end = header.indexOf(") : tab === 'skills' ? (", at)
+  assert.ok(end > at, 'the community branch lost its boundary')
+  const branch = header.slice(at, end)
+  assert.ok(
+    branch.includes('data-ft-market-direct-btn="1"'),
+    'the community branch lost the GitHub install button',
+  )
+  assert.ok(
+    !branch.includes('<WorkshopUploadButton'),
+    'an upload button leaked into the community branch — that shelf is workshop-only',
+  )
 })
 
 check('the far-right slot renders <WorkshopUploadButton> for ALL THREE kinds', () => {

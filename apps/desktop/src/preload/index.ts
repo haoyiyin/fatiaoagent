@@ -641,6 +641,18 @@ const api = {
   }): Promise<unknown> => ipcRenderer.invoke('workshop:upload', args),
   workshopOpenExternal: (payload: { url: string }): Promise<unknown> =>
     ipcRenderer.invoke('workshop:openExternal', payload),
+  marketList: (args: { kind: 'skill' | 'plugin' | 'bot'; forceRefresh?: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke('market:list', args),
+  marketReadme: (args: { id: string; kind: 'skill' | 'plugin' | 'bot'; slug: string; official: boolean; repo?: string; subpath?: string; commitSha?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('market:readme', args),
+  marketInstall: (args: { itemId?: string; kind?: 'skill' | 'plugin' | 'bot'; directItem?: unknown; reinstall?: boolean; confirmed?: boolean; confirmHash?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('market:install', args),
+  marketUninstall: (args: { itemId?: string; kind: 'skill' | 'plugin' | 'bot'; slug: string }): Promise<unknown> =>
+    ipcRenderer.invoke('market:uninstall', args),
+  marketInspectRepo: (args: { input: string }): Promise<unknown> =>
+    ipcRenderer.invoke('market:inspectRepo', args),
+  marketOpenExternal: (payload: { url: string }): Promise<unknown> =>
+    ipcRenderer.invoke('market:openExternal', payload),
 
   // ── Artifacts ──
   artifactList: (params: { sessionId: string }): Promise<unknown> =>

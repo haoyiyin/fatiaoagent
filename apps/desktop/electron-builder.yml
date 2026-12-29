@@ -87,6 +87,9 @@ extraResources:
   # First-run auto-subscribe catalog (slug→itemId map, workshop/autoSubscribe.ts)
   - from: resources/workshop
     to: workshop
+  # Bundled offline fallback snapshots for the Community Market (src/main/market/catalog.ts)
+  - from: resources/market
+    to: market
   # macOS menu-bar template icons. These live in extraResources (→ resources/tray/)
   # rather than app.asar because nativeImage.createFromPath cannot reliably read a
   # PNG from inside asar; src/main/tray.ts probes process.resourcesPath/tray/ first.

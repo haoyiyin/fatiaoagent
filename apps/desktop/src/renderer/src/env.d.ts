@@ -1208,6 +1208,32 @@ interface Window {
     workshopUnsubscribe: (args: { itemId: string; kind: 'skill' | 'plugin' | 'bot' }) => Promise<unknown>
     workshopSync: () => Promise<unknown>
     workshopOpenExternal: (payload: { url: string }) => Promise<unknown>
+    // Community Market (skills / plugins / bots from GitHub + the official index)
+    marketList: (args: { kind: 'skill' | 'plugin' | 'bot'; forceRefresh?: boolean }) => Promise<unknown>
+    marketReadme: (args: {
+      id: string
+      kind: 'skill' | 'plugin' | 'bot'
+      slug: string
+      official: boolean
+      repo?: string
+      subpath?: string
+      commitSha?: string
+    }) => Promise<unknown>
+    marketInstall: (args: {
+      itemId?: string
+      kind?: 'skill' | 'plugin' | 'bot'
+      directItem?: unknown
+      reinstall?: boolean
+      confirmed?: boolean
+      confirmHash?: string
+    }) => Promise<unknown>
+    marketUninstall: (args: {
+      itemId?: string
+      kind: 'skill' | 'plugin' | 'bot'
+      slug: string
+    }) => Promise<unknown>
+    marketInspectRepo: (args: { input: string }) => Promise<unknown>
+    marketOpenExternal: (payload: { url: string }) => Promise<unknown>
     workshopUpload: (args: {
       kind: 'skill' | 'plugin' | 'bot'
       slug: string

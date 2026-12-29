@@ -100,6 +100,7 @@ Nginx/Caddy による HTTPS リバースプロキシ設定と環境変数は [de
 - **マルチプロバイダー対応**: OpenAI / Anthropic / Google / DeepSeek / Moonshot / Groq / Mistral / Qwen / MiniMax / xAI / Azure / OpenRouter などの公式 API キー、カスタム互換エンドポイント、ならびに個人サブスクリプション向け OAuth ログインに対応（*各プロバイダーの利用規約に従ってご利用ください*）。
 - **アーティファクト編集＆オフライン Office / PDF 出力**: `.docx` / `.xlsx` / `.pptx` / HTML / PDF をアプリ内で編集し、同梱 LibreOffice エンジン（MPL-2.0）でローカル変換できます。
 - **プラグイン＆35種類の組み込みスキル**: ブラウザ操作、デスクトップ操作（`cua-driver`）、ローカル RAG（ONNX Runtime）、オフライン音声入力（Whisper）、文書・表計算・PDF・図解スキルを標準搭載。
+- **コミュニティマーケット＆GitHub ディスカバリー**: Steam なしでも利用可能（コミュニティ版、macOS、Windows、Linux WebUI）。Steam 実行時はマーケットに **コミュニティ** と **Steam ワークショップ** の両タブが表示されます（既定はコミュニティ）。[`haoyiyin/fatiaoagent-market`](https://github.com/haoyiyin/fatiaoagent-market) を基盤とし、作者は公開 GitHub リポジトリに `fatiao-skill`、`fatiao-plugin`、`fatiao-bot` のトピックを付けてスキル・プラグイン・Bot を公開できます（複数パッケージのリポジトリでは `fatiao-market.json` を任意で追加）。PR は不要で、定期インデックスは 30 分ごとに更新されます。任意の `owner/repo` を直接確認・インストールすることもでき、インストール前にローカルで静的安全チェックが実行されます。
 - **9言語 UI**: 英語、簡体字中国語、繁体字中国語、日本語、韓国語、スペイン語、ロシア語、ベトナム語、アラビア語。
 
 ---
