@@ -597,9 +597,9 @@ export default function LeftSidebar({
     const onShortcutRename = (event: Event): void => {
       const sessionId = (event as CustomEvent<{ sessionId?: unknown }>).detail?.sessionId
       if (typeof sessionId !== 'string' || !sessionId || isMainChat(sessionId)) return
-      const target = store.sessions.find((s) => s.id === sessionId)
-      if (!target) return
-      startRename(sessionId, resolveSessionTitle(target.title, locale))
+      const sessionRow = store.sessions.find((s) => s.id === sessionId)
+      if (!sessionRow) return
+      startRename(sessionId, resolveSessionTitle(sessionRow.title, locale))
     }
     window.addEventListener(SHORTCUT_RENAME_SESSION_EVENT, onShortcutRename)
     return () => window.removeEventListener(SHORTCUT_RENAME_SESSION_EVENT, onShortcutRename)
