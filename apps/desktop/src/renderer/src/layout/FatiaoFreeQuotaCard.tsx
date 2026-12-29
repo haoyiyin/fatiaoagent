@@ -3,11 +3,9 @@ import { t, type AppLocale } from '../i18n/i18n'
 import { buildFatiaoWebUrl } from './quotaRingModel'
 import {
   deriveWeeklyQuotaProgress,
-  formatCompactTokenCount,
   formatShortDateYmd,
   getFatiaoAdsApi,
   unwrapIpcResult,
-  type FatiaoAiFreeQuotaModelUsage,
   type FatiaoAiFreeQuotaResetResult,
   type FatiaoAiFreeQuotaStatus,
 } from '../chat/freeModelAdsModel'
@@ -58,50 +56,15 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-function zeroUsageModel(model: FatiaoAiFreeQuotaModelUsage): FatiaoAiFreeQuotaModelUsage {
-  const weekly = model.weeklyQuota
-  const limit =
-    model.weeklyAccountTokenLimit ??
-    weekly?.limitTokens ??
-    weekly?.accountTokenLimit ??
-    model.dailyAccountTokenLimit
-  return {
-    ...model,
-    usedTokens: 0,
-    remainingTokens: typeof limit === 'number' ? limit : model.remainingTokens,
-    usedPct: 0,
-    remainingPct: 100,
-    isExhausted: false,
-    ...(weekly
-      ? {
-          weeklyQuota: {
-            ...weekly,
-            usedTokens: 0,
-            remainingTokens: typeof limit === 'number' ? limit : weekly.remainingTokens,
-            usedPct: 0,
-            remainingPct: 100,
-            isExhausted: false,
-          },
-        }
-      : {}),
-  }
-}
-
 function applyResetToStatus(
   status: FatiaoAiFreeQuotaStatus,
   decrementCard: boolean,
 ): FatiaoAiFreeQuotaStatus {
-  const freeModels = Array.isArray(status.freeModels)
-    ? status.freeModels.map(zeroUsageModel)
-    : []
   const availableCount = decrementCard
     ? Math.max(0, (status.vouchers?.availableCount ?? 0) - 1)
     : (status.vouchers?.availableCount ?? 0)
   return {
     ...status,
-    freeModels,
-    usedTokens: 0,
-    remainingTokens: status.weeklyAccountTokenLimit ?? status.remainingTokens,
     usedPct: 0,
     remainingPct: 100,
     isExhausted: false,
@@ -109,9 +72,6 @@ function applyResetToStatus(
       ? {
           weeklyQuota: {
             ...status.weeklyQuota,
-            usedTokens: 0,
-            remainingTokens:
-              status.weeklyQuota.limitTokens ?? status.weeklyQuota.remainingTokens,
             usedPct: 0,
             remainingPct: 100,
             isExhausted: false,
@@ -263,10 +223,6 @@ export default function FatiaoFreeQuotaCard({
             used: progress.usedPct,
             left: progress.remainingPct,
           })}
-        </span>
-        <span className="ft-free-quota-tokens">
-          {formatCompactTokenCount(progress.usedTokens)} /{' '}
-          {formatCompactTokenCount(progress.limitTokens)}
         </span>
       </div>
       <div

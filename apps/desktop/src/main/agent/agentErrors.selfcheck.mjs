@@ -452,7 +452,7 @@ check(
 
 // ── Single-model daily token limit → E_MODEL_DAILY_LIMIT ──
 const dailyCopy = (src.match(/E_MODEL_DAILY_LIMIT:\s*\n?\s*'([^']*)'/) || [])[1] ?? ''
-const DAILY_ZH = '当前免费模型本周滚动额度已用完。可使用重置周额卡立即重置，或切换其他模型后重试。'
+const DAILY_ZH = '本周免费模型滚动额度已用完。可使用重置周额卡立即重置，或切换其他模型后重试。'
 const DAILY_EN = 'Weekly rolling quota reached for this free model. Redeem a weekly reset card to reset immediately, or switch to another model.'
 check(/\|\s*'E_MODEL_DAILY_LIMIT'/.test(src), 'AgentErrorCode union declares E_MODEL_DAILY_LIMIT')
 check(dailyCopy === DAILY_ZH, 'FRIENDLY_ZH.E_MODEL_DAILY_LIMIT copy matches the spec')
@@ -483,6 +483,16 @@ check(
   check(
     classifyAgentError('429 weekly rolling token limit reached').code === 'E_MODEL_DAILY_LIMIT',
     'plain weekly rolling token limit wording → E_MODEL_DAILY_LIMIT',
+  )
+  check(
+    classifyAgentError('429: weekly free-model rolling quota reached').code ===
+      'E_MODEL_DAILY_LIMIT',
+    'shared weekly free-model rolling quota wording → E_MODEL_DAILY_LIMIT',
+  )
+  check(
+    classifyAgentError('429 {"error":{"message":"weekly free-model rolling quota reached"}}').code ===
+      'E_MODEL_DAILY_LIMIT',
+    'wrapped weekly free-model rolling quota message → E_MODEL_DAILY_LIMIT',
   )
   check(
     classifyAgentError('429 too many requests').code === 'E_MODEL_RATE',

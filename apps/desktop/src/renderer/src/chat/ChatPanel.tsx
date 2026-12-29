@@ -214,7 +214,7 @@ export default function ChatPanel({
     if (typeof fn !== 'function') return
     void (async () => {
       try {
-        const raw = await fn(freeQuotaModelId ? { modelId: freeQuotaModelId } : {})
+        const raw = await fn({})
         if (cancelled) return
         const next = unwrapIpcResult<FatiaoAiFreeQuotaStatus>(raw)
         if (!cancelled && next && typeof next === 'object') setFreeQuotaStatus(next)
@@ -236,7 +236,7 @@ export default function ChatPanel({
     if (typeof fn !== 'function') return
     void (async () => {
       try {
-        const raw = await fn(freeQuotaModelId ? { modelId: freeQuotaModelId } : {})
+        const raw = await fn({})
         if (cancelled) return
         const next = unwrapIpcResult<FatiaoAiFreeQuotaStatus>(raw)
         if (!cancelled && next && typeof next === 'object') setFreeQuotaStatus(next)
@@ -465,7 +465,7 @@ export default function ChatPanel({
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           {isEligibleFreeModel &&
-            deriveWeeklyQuotaProgress(freeQuotaStatus, freeQuotaModelId) !== null && (
+            deriveWeeklyQuotaProgress(freeQuotaStatus) !== null && (
               <FreeModelQuotaPill
                 locale={locale}
                 modelId={freeQuotaModelId}

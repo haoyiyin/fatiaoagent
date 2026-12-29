@@ -2672,7 +2672,7 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_MODEL_RATE': '模型请求过于频繁。请稍后再试。',
   // 上游额度耗尽（insufficient credits / 402 / 余额不足）：不是限流，也不是超时。
   'chat.err.E_MODEL_BALANCE': '模型额度不足（上游返回余额不足）。请充值或更换模型。',
-  'chat.err.E_MODEL_DAILY_LIMIT': '当前免费模型本周滚动额度已用完。可使用重置周额卡立即重置，或切换其他模型后重试。',
+  'chat.err.E_MODEL_DAILY_LIMIT': '本周免费模型滚动额度已用完。可使用重置周额卡立即重置，或切换其他模型后重试。',
   'chat.err.E_FREE_QUOTA_NOT_EXHAUSTED': '周额度尚未用完，用完后可使用重置周额卡。',
   // 上游暂时没有可用供给（503）：不是额度用尽、也不是网络/超时。
   'chat.err.E_MODEL_UNAVAILABLE': '当前模型暂无可用供给。请切换到其他模型，或稍后重试。',

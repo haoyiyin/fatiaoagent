@@ -6,7 +6,6 @@ import {
   formatShortDateYmd,
   getFatiaoAdsApi,
   unwrapIpcResult,
-  type FatiaoAiFreeQuotaModelUsage,
   type FatiaoAiFreeQuotaResetResult,
   type FatiaoAiFreeQuotaStatus,
 } from './freeModelAdsModel'
@@ -67,50 +66,15 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-function zeroUsageModel(model: FatiaoAiFreeQuotaModelUsage): FatiaoAiFreeQuotaModelUsage {
-  const weekly = model.weeklyQuota
-  const limit =
-    model.weeklyAccountTokenLimit ??
-    weekly?.limitTokens ??
-    weekly?.accountTokenLimit ??
-    model.dailyAccountTokenLimit
-  return {
-    ...model,
-    usedTokens: 0,
-    remainingTokens: typeof limit === 'number' ? limit : model.remainingTokens,
-    usedPct: 0,
-    remainingPct: 100,
-    isExhausted: false,
-    ...(weekly
-      ? {
-          weeklyQuota: {
-            ...weekly,
-            usedTokens: 0,
-            remainingTokens: typeof limit === 'number' ? limit : weekly.remainingTokens,
-            usedPct: 0,
-            remainingPct: 100,
-            isExhausted: false,
-          },
-        }
-      : {}),
-  }
-}
-
 function applyResetToStatus(
   status: FatiaoAiFreeQuotaStatus,
   decrementCard: boolean,
 ): FatiaoAiFreeQuotaStatus {
-  const freeModels = Array.isArray(status.freeModels)
-    ? status.freeModels.map(zeroUsageModel)
-    : []
   const availableCount = decrementCard
     ? Math.max(0, (status.vouchers?.availableCount ?? 0) - 1)
     : (status.vouchers?.availableCount ?? 0)
   return {
     ...status,
-    freeModels,
-    usedTokens: 0,
-    remainingTokens: status.weeklyAccountTokenLimit ?? status.remainingTokens,
     usedPct: 0,
     remainingPct: 100,
     isExhausted: false,
@@ -118,9 +82,6 @@ function applyResetToStatus(
       ? {
           weeklyQuota: {
             ...status.weeklyQuota,
-            usedTokens: 0,
-            remainingTokens:
-              status.weeklyQuota.limitTokens ?? status.weeklyQuota.remainingTokens,
             usedPct: 0,
             remainingPct: 100,
             isExhausted: false,
@@ -169,13 +130,13 @@ export default function FreeQuotaExhaustedBanner({
     const fn = api.modelAuthFatiaoAiFreeQuotaStatus
     if (typeof fn !== 'function') return null
     try {
-      const raw = await fn(modelId ? { modelId } : {})
+      const raw = await fn({})
       const next = unwrapIpcResult<FatiaoAiFreeQuotaStatus>(raw)
       return next && typeof next === 'object' ? next : null
     } catch {
       return null
     }
-  }, [modelId])
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
@@ -203,7 +164,7 @@ export default function FreeQuotaExhaustedBanner({
     if (typeof fn !== 'function') return
     void (async () => {
       try {
-        const raw = await fn(modelId ? { modelId } : {})
+        const raw = await fn({})
         if (cancelled) return
         const next = unwrapIpcResult<FatiaoAiFreeQuotaStatus>(raw)
         if (!cancelled && next && typeof next === 'object') {
@@ -220,7 +181,7 @@ export default function FreeQuotaExhaustedBanner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modelId])
 
-  const progress = deriveWeeklyQuotaProgress(status, modelId)
+  const progress = deriveWeeklyQuotaProgress(status)
   const canResetNow = progress?.canResetNow === true
   const availableCount = progress?.availableCards ?? 0
   const pendingCards = progress?.pendingCards ?? 0
@@ -316,17 +277,23 @@ export default function FreeQuotaExhaustedBanner({
 
   return (
     <div
-      className="ft-chat-free-quota-banner"
+      className={`ft-chat-free-quota-banner${
+        resetSucceeded ? ' ft-chat-free-quota-banner--success' : ''
+      }`}
       data-ft-free-quota-banner="1"
       role="status"
     >
       <div className="ft-chat-free-quota-body">
-        <div className="ft-chat-free-quota-title">
-          {t(locale, 'chat.freeQuota.bannerTitle')}
-        </div>
-        <div className="ft-chat-free-quota-hint">
-          {t(locale, 'chat.freeQuota.bannerHint')}
-        </div>
+        {!resetSucceeded ? (
+          <>
+            <div className="ft-chat-free-quota-title">
+              {t(locale, 'chat.freeQuota.bannerTitle')}
+            </div>
+            <div className="ft-chat-free-quota-hint">
+              {t(locale, 'chat.freeQuota.bannerHint')}
+            </div>
+          </>
+        ) : null}
         <div
           className="ft-chat-free-quota-bar ft-free-quota-bar"
           role="progressbar"
@@ -348,7 +315,7 @@ export default function FreeQuotaExhaustedBanner({
             {canRetryLastPrompt && onRetryLastPrompt ? (
               <Button
                 size="small"
-                type="link"
+                type="primary"
                 data-ft-free-quota-retry-btn="1"
                 onClick={onRetryLastPrompt}
               >
@@ -389,7 +356,7 @@ export default function FreeQuotaExhaustedBanner({
         ) : null}
       </div>
       <div className="ft-chat-free-quota-actions">
-        {progress ? (
+        {progress && !resetSucceeded ? (
           <Button
             size="small"
             type="primary"
@@ -406,7 +373,7 @@ export default function FreeQuotaExhaustedBanner({
               : t(locale, 'chat.freeQuota.resetNow', { count: availableCount })}
           </Button>
         ) : null}
-        {showExhaustedHint ? (
+        {showExhaustedHint && !resetSucceeded ? (
           <span className="ft-free-quota-hint">
             {t(locale, 'chat.freeQuota.availableWhenExhausted')}
           </span>

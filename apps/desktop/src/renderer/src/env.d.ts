@@ -865,14 +865,17 @@ type FatiaoAiFreeQuotaModelUsage = {
 }
 
 type FatiaoAiWeeklyQuotaSummary = {
-  usedTokens: number
-  limitTokens: number
-  remainingTokens: number
+  usedTokens?: number
+  limitTokens?: number
+  remainingTokens?: number
+  active?: boolean
+  quotaWindow?: string
   usedPct: number
   remainingPct: number
   isExhausted: boolean
   windowDays: number
   windowStart: string
+  windowEnd?: string
   resetAt: string
 }
 
@@ -881,12 +884,17 @@ type FatiaoAiFreeQuotaStatus = {
   windowDays?: number
   windowStart?: string
   windowEnd?: string
+  quotaActive?: boolean
+  resetAt?: string
+  usedPct?: number
+  remainingPct?: number
+  isExhausted?: boolean
   beijingDate: string
   dayStart: string
   dayEnd: string
   latestManualResetAt?: string | null
   weeklyQuota?: FatiaoAiWeeklyQuotaSummary
-  freeModels: FatiaoAiFreeQuotaModelUsage[]
+  freeModels?: FatiaoAiFreeQuotaModelUsage[]
   vouchers: {
     availableCount: number
     pendingCount?: number

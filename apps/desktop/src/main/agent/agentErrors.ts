@@ -33,7 +33,7 @@ const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
   // 单模型周滚动 token 额度耗尽（上游 `E_DAILY_MODEL_TOKEN_LIMIT` / `weekly
   // rolling token limit` / 旧 `daily token limit`）：不是瞬时限流，原地重试无用，
   // 可用重置周额卡立即重置，或换模型。
-  E_MODEL_DAILY_LIMIT: '当前免费模型本周滚动额度已用完。可使用重置周额卡立即重置，或切换其他模型后重试。',
+  E_MODEL_DAILY_LIMIT: '本周免费模型滚动额度已用完。可使用重置周额卡立即重置，或切换其他模型后重试。',
   // 上游暂时没有可用供给（`503 E_CAPACITY_UNAVAILABLE` / `E_PRICING_UNAVAILABLE` /
   // `provider_temporarily_unavailable` / `no eligible provider capacity`）：既不是额度
   // 用尽（充值无用），也不是限流，更不是超时。以前这类 503 落到 E_MODEL_ERROR
@@ -262,7 +262,7 @@ export function classifyAgentError(
       }
     }
     if (
-      /E_DAILY_MODEL_TOKEN_LIMIT|weekly\s+(?:rolling\s+)?token\s+limit|daily\s+token\s+limit/i.test(
+      /E_DAILY_MODEL_TOKEN_LIMIT|weekly\s+(?:rolling\s+)?token\s+limit|weekly\s+free-model\s+rolling\s+quota|daily\s+token\s+limit/i.test(
         msg,
       )
     ) {
