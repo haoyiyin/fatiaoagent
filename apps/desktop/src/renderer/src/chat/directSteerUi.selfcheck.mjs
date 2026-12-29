@@ -78,8 +78,69 @@ function between(src, from, to) {
   const reject = between(bridge, 'if (wasBusy && res && res.ok === false) {', '// Busy send that main ran FRESH')
   assert.ok(reject.includes('rollbackDirectSteer()'), 'busy rejection rolls the inserted bubble back')
   assert.equal(reject.includes('terminalSyncRef.current.add(sid)'), false, 'busy rejection must NOT set terminalSyncRef (live run still active)')
-  assert.ok(reject.includes('return false'), 'busy rejection returns false so the composer restores the draft')
+  assert.ok(reject.includes('return cancelledByStop ? true : false'), 'Stop-cancelled busy rejection returns true; real rejection returns false')
+  assert.ok(reject.includes('const cancelledByStop ='), 'busy rejection classifies Stop cancellation')
+  assert.ok(reject.includes("res.message === 'cancelled'"), 'main cancelled rejection is classified as Stop')
+  assert.ok(reject.includes('cancelIntentRef.current.has(sid)'), 'renderer Stop intent is classified as Stop')
+  assert.ok(reject.includes('runGenRef.current.get(sid) !== runGen'), 'superseded generation is classified as Stop')
+  assert.ok(reject.includes('if (!cancelledByStop) {'), 'error toast dispatch is gated on non-cancelled rejection')
   ok('busy rejection rolls back without stealing the live run terminal sync')
+
+  // Behavioral truth table for the shipped rejection predicate.
+  const decideBusyReject = (res, stopIntent, currentGen, runGen) => {
+    const cancelledByStop = res.message === 'cancelled' || stopIntent || currentGen !== runGen
+    return { accepted: cancelledByStop ? true : false, toasts: cancelledByStop ? 0 : 1 }
+  }
+  assert.deepEqual(
+    decideBusyReject({ message: 'cancelled' }, false, 1, 1),
+    { accepted: true, toasts: 0 },
+    'Stop-cancelled busy rejection skips error toast and returns true',
+  )
+  assert.deepEqual(
+    decideBusyReject({ message: 'queue full' }, true, 1, 1),
+    { accepted: true, toasts: 0 },
+    'renderer Stop intent suppresses the busy rejection toast and returns true',
+  )
+  assert.deepEqual(
+    decideBusyReject({ message: 'queue full' }, false, 1, 1),
+    { accepted: false, toasts: 1 },
+    'non-cancelled busy rejection shows error toast and returns false',
+  )
+  ok('busy rejection replica: Stop-cancelled skips toast and returns true; non-cancelled toasts and returns false')
+}
+
+{
+  const ensureBlock = between(bridge, '// Ensure per-session disk folder before agent:run', 'let runFailed = false')
+  assert.ok(
+    ensureBlock.includes('const existingSession = storeRef.current.sessions.find((s) => s.id === sid)'),
+    'existingSession is looked up at the top of the ensureDir try block',
+  )
+  const gateNeedle = 'if (!(wasBusy && existingSession?.sessionDir)) {'
+  assert.ok(ensureBlock.includes(gateNeedle), 'sessionEnsureDir is skipped when busy send already has a sessionDir')
+  const gateAt = ensureBlock.indexOf(gateNeedle)
+  const ensureAt = ensureBlock.indexOf('window.api.sessionEnsureDir(')
+  assert.ok(gateAt >= 0 && ensureAt > gateAt, 'sessionEnsureDir sits inside the existing-sessionDir gate')
+  assert.equal(
+    (ensureBlock.match(/window\.api\.sessionEnsureDir\(/g) ?? []).length,
+    1,
+    'there is one sessionEnsureDir RPC site, gated by the busy existing-dir check',
+  )
+  ok('mid-run send with existing sessionDir skips redundant sessionEnsureDir RPC')
+}
+
+{
+  const preRun = between(bridge, 'A direct steer lands while the session is already running', 'const runPromise = window.api.agentRun')
+  assert.ok(preRun.includes('wasBusy &&'), 'pre-agentRun Stop guard is scoped to wasBusy')
+  assert.ok(preRun.includes('runGenRef.current.get(sid) !== runGen ||'), 'pre-agentRun guard rejects superseded generation')
+  assert.ok(preRun.includes('cancelIntentRef.current.has(sid) ||'), 'pre-agentRun guard rejects Stop intent')
+  assert.ok(preRun.includes('abortedPromoteRef.current.has(sid))'), 'pre-agentRun guard rejects aborted promote')
+  assert.ok(preRun.includes('rollbackDirectSteer()'), 'pre-agentRun Stop guard rolls the inserted bubble back')
+  assert.ok(preRun.includes('return true'), 'pre-agentRun Stop guard returns without firing agentRun')
+  assert.equal(preRun.includes('window.api.agentRun('), false, 'pre-agentRun guard sits before agentRun')
+  const runCall = between(bridge, 'const runPromise = window.api.agentRun', 'const res = await runPromise')
+  assert.ok(runCall.includes('...(wasBusy ? { fromBusy: true } : {})'), 'busy sends pass fromBusy: true to agentRun')
+  assert.ok(runCall.includes('releaseFire()'), 'releaseFire stays immediately after agentRun fire')
+  ok('pre-agentRun Stop guard rolls back + skips agentRun; busy sends pass fromBusy: true')
 }
 
 {

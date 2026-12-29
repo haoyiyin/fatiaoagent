@@ -3271,6 +3271,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         (!existingSession && storeRef.current.activeBotId && storeRef.current.activeBotId !== DEFAULT_BOT_ID
           ? storeRef.current.activeBotId
           : undefined)
+      if (!(wasBusy && existingSession?.sessionDir)) {
       const dirRes = (await window.api.sessionEnsureDir({
         sessionId: sid,
         // File-only first turn → wall-clock title; an empty string would stay
@@ -3314,6 +3315,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           rollbackDirectSteer()
           return false
         }
+      }
       }
     } catch {
       const cur2 = storeRef.current
@@ -3377,6 +3379,15 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       } catch {
         // warmup is best-effort — never block Send on a warmup failure
       }
+      if (
+        wasBusy &&
+        (runGenRef.current.get(sid) !== runGen ||
+          cancelIntentRef.current.has(sid) ||
+          abortedPromoteRef.current.has(sid))
+      ) {
+        rollbackDirectSteer()
+        return true
+      }
       const runPromise = window.api.agentRun({
         sessionId: sid,
         goal,
@@ -3385,6 +3396,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         ...(mounts && Object.keys(mounts).length ? { mounts } : {}),
         ...(opts?.mentions?.length ? { mentions: opts.mentions } : {}),
         attachments: attachments?.map((a) => ({ name: a.name, relPath: a.relPath, size: a.size })),
+        ...(wasBusy ? { fromBusy: true } : {}),
       }) as Promise<{
         ok?: boolean
         queued?: boolean
@@ -3442,7 +3454,11 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       // and owns its own terminal event, so terminalSyncRef must NOT be set.
       if (wasBusy && res && res.ok === false) {
         rollbackDirectSteer()
-        if (!cancelIntentRef.current.has(sid)) {
+        const cancelledByStop =
+          res.message === 'cancelled' ||
+          cancelIntentRef.current.has(sid) ||
+          runGenRef.current.get(sid) !== runGen
+        if (!cancelledByStop) {
           dispatch({
             type: 'message/append',
             sessionId: sid,
@@ -3454,7 +3470,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             },
           })
         }
-        return false
+        return cancelledByStop ? true : false
       }
       // Busy send that main ran FRESH to completion (the prior run had already
       // finished before agentRun arrived): the inserted bubble must be finalized

@@ -425,9 +425,68 @@ function makeResident(overrides = {}) {
   check('agentIpc submitGoal routes live sandbox through sandboxSteer', sgBody.includes('sandboxSteer(sessionId, text)'))
   check('agentIpc submitGoal no longer calls followUpResident', !sgBody.includes('followUpResident(sessionId, text)'))
   check('agentIpc submitGoal no longer calls sandboxFollowUp', !sgBody.includes('sandboxFollowUp(sessionId, text)'))
+  const runSchemaStart = agentIpc.indexOf('export const RunSchema = z.object({')
+  const runSchemaEnd = agentIpc.indexOf('\n})', runSchemaStart)
+  const runSchemaSrc = runSchemaStart >= 0 && runSchemaEnd > runSchemaStart ? agentIpc.slice(runSchemaStart, runSchemaEnd) : ''
+  check('RunSchema accepts fromBusy', runSchemaSrc.includes('fromBusy: z.boolean().optional(),'))
+
   const hiddenGuards = (sgBody.match(/hiddenUserTurn !== true/g) || []).length
-  check('agentIpc submitGoal guards both live steer branches with hiddenUserTurn !== true', hiddenGuards === 2, String(hiddenGuards))
-  check("agentIpc logs route: 'resident.steer'", sgBody.includes("route: 'resident.steer'"))
+  check('agentIpc submitGoal has a single outer hiddenUserTurn !== true wrapper', hiddenGuards === 1, String(hiddenGuards))
+  const outerStart = sgBody.indexOf('if (hiddenUserTurn !== true) {')
+  let outerEnd = -1
+  if (outerStart >= 0) {
+    let depth = 0
+    for (let i = sgBody.indexOf('{', outerStart); i < sgBody.length; i++) {
+      if (sgBody[i] === '{') depth++
+      else if (sgBody[i] === '}') {
+        depth--
+        if (depth === 0) {
+          outerEnd = i
+          break
+        }
+      }
+    }
+  }
+  const outerBlock = outerStart >= 0 && outerEnd > outerStart ? sgBody.slice(outerStart, outerEnd + 1) : ''
+  const residentHeader = 'if (!hasMentions && (getResident(sessionId) || inprocLive)) {'
+  const sandboxHeader = 'if (!hasMentions && getMainSettings().agentSandbox && sandboxSupported()) {'
+  check(
+    'agentIpc submitGoal wraps both live steer branches in outer hiddenUserTurn !== true',
+    outerBlock.includes(residentHeader) && outerBlock.includes(sandboxHeader),
+  )
+  check(
+    'agentIpc submitGoal preserves verbatim !hasMentions live steer headers',
+    sgBody.includes(residentHeader) && sgBody.includes(sandboxHeader),
+  )
+  check("agentIpc logs route: 'resident.native'", sgBody.includes("route: 'resident.native'"))
+
+  const fromBusyGuard = `if (fromBusy === true) {
+      if (skipDrain.has(sessionId)) {
+        return { ok: false, message: 'cancelled' }
+      }
+    } else {
+      skipDrain.delete(sessionId)
+    }`
+  check('agentIpc submitGoal gates fromBusy against skipDrain without clearing it', sgBody.includes(fromBusyGuard))
+  check(
+    'agentIpc submitGoal re-checks skipDrain after acquiring submitChains for fromBusy',
+    sgBody.includes("if (fromBusy === true && skipDrain.has(sessionId)) return { ok: false, message: 'cancelled' }"),
+  )
+  const residentIdx = sgBody.indexOf(residentHeader)
+  const sandboxIdx = sgBody.indexOf(sandboxHeader)
+  const residentSlice = residentIdx >= 0 && sandboxIdx > residentIdx ? sgBody.slice(residentIdx, sandboxIdx) : ''
+  const sandboxSlice = sandboxIdx >= 0 ? sgBody.slice(sandboxIdx) : ''
+  const cancelledReturn = "if (skipDrain.has(sessionId)) {\n        return { ok: false, message: 'cancelled' }\n      }"
+  check(
+    'agentIpc resident steer loop breaks immediately and returns cancelled on Stop',
+    residentSlice.includes('if (skipDrain.has(sessionId)) break') && residentSlice.includes(cancelledReturn),
+  )
+  check(
+    'agentIpc sandbox steer loop breaks immediately and returns cancelled on Stop',
+    sandboxSlice.includes('!skipDrain.has(sessionId) &&') &&
+      sandboxSlice.includes('if (skipDrain.has(sessionId)) break') &&
+      sandboxSlice.includes(cancelledReturn),
+  )
 
   check('piSession sets steeringMode: all', piSrc.includes("steeringMode: 'all'"))
   check('piSession clears steering on abort', piSrc.includes('clearSteeringKeepingFollowUp(session)'))
