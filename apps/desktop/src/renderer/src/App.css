@@ -11198,9 +11198,9 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-shortcut-keybtn {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end;
   gap: 4px;
-  min-width: 88px;
+  min-width: 44px;
   min-height: 28px;
   padding-block: 2px;
   padding-inline: 8px;
@@ -11227,6 +11227,8 @@ html[data-platform="darwin"] .ft-bot-rail {
   border-color: var(--ft-primary);
   background: var(--ft-accent-soft);
   color: var(--ft-primary);
+  min-width: 96px;
+  justify-content: center;
 }
 .ft-shortcut-keybtn.is-customized {
   border-color: var(--ft-primary);
@@ -11236,6 +11238,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  direction: ltr;
   gap: 3px;
   flex-wrap: wrap;
 }

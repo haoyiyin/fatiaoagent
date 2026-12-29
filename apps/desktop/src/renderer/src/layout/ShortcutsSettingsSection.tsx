@@ -325,7 +325,7 @@ export default function ShortcutsSettingsSection(): JSX.Element {
                               {t(locale, 'settings.shortcuts.recording')}
                             </span>
                           ) : resolvedCombo ? (
-                            <span className="ft-shortcut-keys">
+                            <span className="ft-shortcut-keys" dir="ltr">
                               {formatShortcutParts(resolvedCombo, platform).map((part, index) => (
                                 <kbd className="ft-shortcut-kbd" key={`${def.id}-${index}-${part}`}>
                                   {part}

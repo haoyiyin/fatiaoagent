@@ -206,6 +206,34 @@ function shortcutCssFailures(css) {
   return failures
 }
 
+/**
+ * Keycap direction gate. A keyboard chord is a physical left-to-right sequence:
+ * in `dir="rtl"` the flex row of `.ft-shortcut-keys` reverses to `[H] [Shift]
+ * [Ctrl]`, which reads as a different shortcut. The key list therefore pins
+ * itself to `dir="ltr"` in the component and `direction: ltr` in CSS, and the
+ * single-key row aligns to the trailing edge (toward the clear button) instead
+ * of floating in the middle of an 88px box.
+ */
+function keycapDirectionFailures(component, css) {
+  const failures = []
+  if (!/<span className="ft-shortcut-keys" dir="ltr">/.test(component)) {
+    failures.push('ShortcutsSettingsSection must render .ft-shortcut-keybtn keys with dir="ltr"')
+  }
+  const full = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  const section = shortcutCssSection(full)
+  const ruleBody = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(section)?.[1] ?? ''
+  }
+  if (!/direction\s*:\s*ltr\s*;/.test(ruleBody('.ft-shortcut-keys'))) {
+    failures.push('.ft-shortcut-keys must pin direction: ltr')
+  }
+  if (!/justify-content\s*:\s*flex-end\s*;/.test(ruleBody('.ft-shortcut-keybtn'))) {
+    failures.push('.ft-shortcut-keybtn must justify-content: flex-end so short keys hug the clear button')
+  }
+  return failures
+}
+
 // ── static gates ────────────────────────────────────────────────────────────
 await check('static: ShortcutsSettingsSection has no global keydown, static Modal, emoji, or CJK literals', () => {
   assert.deepEqual(componentHygieneFailures(componentSrc), [])
@@ -268,6 +296,30 @@ await check('NEG static: an unknown t() key or a missing locale entry turns the 
 
 await check('static: App.css shortcut styles are flat, token-only, and RTL-safe', () => {
   assert.deepEqual(shortcutCssFailures(appCss), [])
+})
+
+await check('static: keycaps keep LTR order and align right on the RTL-safe flex row', () => {
+  assert.deepEqual(keycapDirectionFailures(componentSrc, appCss), [])
+})
+
+await check('NEG static: dropping dir="ltr", direction: ltr, or flex-end turns the keycap gate red', () => {
+  const noDir = componentSrc.replace('<span className="ft-shortcut-keys" dir="ltr">', '<span className="ft-shortcut-keys">')
+  assert.notStrictEqual(noDir, componentSrc)
+  assert.ok(keycapDirectionFailures(noDir, appCss).length > 0, 'missing dir=ltr not detected')
+
+  const noKeyDirection = appCss.replace(
+    /(\.ft-shortcut-keys\s*\{[^}]*?)\n  direction: ltr;/,
+    '$1',
+  )
+  assert.notStrictEqual(noKeyDirection, appCss)
+  assert.ok(keycapDirectionFailures(componentSrc, noKeyDirection).length > 0, 'missing flex direction not detected')
+
+  const centred = appCss.replace(
+    /(\.ft-shortcut-keybtn\s*\{[^}]*?)justify-content: flex-end;/,
+    '$1justify-content: center;',
+  )
+  assert.notStrictEqual(centred, appCss)
+  assert.ok(keycapDirectionFailures(componentSrc, centred).length > 0, 'centred key button not detected')
 })
 
 await check('NEG static: box-shadow, hex, rgba, raw radius and invalid border each turn the CSS gate red', () => {
