@@ -5,13 +5,15 @@
  * must never leak secrets, never follow unsafe URLs, never throw into chat on
  * soft/network failures, and never block the sandboxed worker bundle on an
  * Electron import. This gate pins context redaction, URL safety, policy
- * gating, soft-failure behaviour, tracker privacy and free-quota errors.
+ * gating, soft-failure behaviour, tracker privacy, the persistent
+ * `X-Fatiao-Device-Id` contract, rolling 7-day quota normalisation and
+ * free-quota errors.
  *
  * run: node --import tsx apps/desktop/src/main/agent/oauth/providers/fatiaoaiAds.selfcheck.mjs
  */
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,7 +28,9 @@ import {
   fillFatiaoAiAd,
   isSafeAdUrl,
   recordFatiaoAiAdEvent,
+  resetFatiaoClientDeviceIdCache,
   resetFatiaoAiFreeQuota,
+  resolveFatiaoClientDeviceId,
   sanitizeAdContextText,
 } from './fatiaoaiAds.ts'
 
@@ -106,6 +110,64 @@ await check('fatiaoaiAds.ts and runtimePolicy.ts contain no electron imports', (
   // Negative control: the detector catches both import forms.
   assert.equal(electronImportRe.test("import { ipcMain } from 'electron'"), true)
   assert.equal(electronImportRe.test("const x = require('electron')"), true)
+  // The persistent device-id helper must stay on plain node builtins only.
+  assert.ok(adsSrc.includes("from 'node:fs'"), 'device id must use node:fs')
+  assert.ok(adsSrc.includes("from 'node:path'"), 'device id must use node:path')
+  assert.ok(adsSrc.includes("from 'node:crypto'"), 'device id must use node:crypto')
+  assert.equal(/\bprocess\s*\.\s*exit\s*\(/.test(adsSrc), false, 'ads client must not exit the worker')
+})
+
+await check('resolveFatiaoClientDeviceId persists .fatiao-client-device-id and survives a reload', () => {
+  const deviceDir = mkdtempSync(join(tmpdir(), 'fatiao-device-id-'))
+  try {
+    resetFatiaoClientDeviceIdCache()
+    const first = resolveFatiaoClientDeviceId(deviceDir)
+    assert.match(first, /^[A-Za-z0-9_-]{12,128}$/)
+    const filePath = join(deviceDir, '.fatiao-client-device-id')
+    assert.equal(existsSync(filePath), true, 'device id file must be created')
+    assert.equal(readFileSync(filePath, 'utf8').trim(), first)
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(filePath).mode & 0o777, 0o600, 'device id file must be 0o600')
+    }
+
+    // Same process → memoised.
+    assert.equal(resolveFatiaoClientDeviceId(deviceDir), first)
+    // Simulated app restart → re-read from disk, same id.
+    resetFatiaoClientDeviceIdCache()
+    assert.equal(resolveFatiaoClientDeviceId(deviceDir), first)
+    // A third, independent call still agrees (no rewrite churn).
+    resetFatiaoClientDeviceIdCache()
+    assert.equal(resolveFatiaoClientDeviceId(deviceDir), first)
+
+    // Corrupt on-disk value → regenerated and rewritten, never trusted.
+    writeFileSync(filePath, 'not a valid id ###\n', 'utf8')
+    resetFatiaoClientDeviceIdCache()
+    const regenerated = resolveFatiaoClientDeviceId(deviceDir)
+    assert.notEqual(regenerated, 'not a valid id ###')
+    assert.match(regenerated, /^[A-Za-z0-9_-]{12,128}$/)
+    assert.equal(readFileSync(filePath, 'utf8').trim(), regenerated)
+
+    // Empty data root → process-scoped in-memory id (stable, no throw, no file).
+    resetFatiaoClientDeviceIdCache()
+    const inMemory = resolveFatiaoClientDeviceId('')
+    assert.match(inMemory, /^[A-Za-z0-9_-]{12,128}$/)
+    assert.equal(resolveFatiaoClientDeviceId(), inMemory)
+    assert.equal(resolveFatiaoClientDeviceId(''), inMemory)
+
+    // Unwritable data root → falls back instead of throwing.
+    const blockingFile = join(deviceDir, 'not-a-dir')
+    writeFileSync(blockingFile, 'x', 'utf8')
+    resetFatiaoClientDeviceIdCache()
+    const fallback = resolveFatiaoClientDeviceId(join(blockingFile, 'nested'))
+    assert.match(fallback, /^[A-Za-z0-9_-]{12,128}$/)
+  } finally {
+    resetFatiaoClientDeviceIdCache()
+    try {
+      rmSync(deviceDir, { recursive: true, force: true })
+    } catch {
+      /* ignore */
+    }
+  }
 })
 
 await check('all four ads/free-quota IPC channels exist in ipc, preload and env.d.ts', () => {
@@ -279,6 +341,78 @@ const quotaStatus = {
   },
 }
 
+// Newer backend: rolling 7-day weekly quota plus explicit voucher flags.
+const quotaStatusRolling = {
+  quotaWindow: 'rolling_7d',
+  windowDays: 7,
+  windowStart: '2026-06-01T00:00:00+08:00',
+  windowEnd: '2026-06-08T00:00:00+08:00',
+  beijingDate: '2026-06-05',
+  dayStart: '2026-06-05T00:00:00+08:00',
+  dayEnd: '2026-06-06T00:00:00+08:00',
+  latestManualResetAt: '2026-06-04T00:00:00+08:00',
+  weeklyQuota: {
+    usedTokens: 6_000_000,
+    limitTokens: 10_000_000,
+    remainingTokens: 4_000_000,
+    usedPct: 60,
+    remainingPct: 40,
+    isExhausted: false,
+    windowDays: 7,
+    windowStart: '2026-06-01T00:00:00+08:00',
+    resetAt: '2026-06-08T00:00:00+08:00',
+  },
+  freeModels: [
+    {
+      modelId: 'deepseek-v4.1-flash-free',
+      displayName: 'DeepSeek V4.1 Flash Free',
+      dailyAccountTokenLimit: 1_000_000,
+      weeklyAccountTokenLimit: 5_000_000,
+      usedTokens: 5_000_000,
+      remainingTokens: 0,
+      usedPct: 100,
+      remainingPct: 0,
+      isExhausted: true,
+      windowStart: '2026-06-01T00:00:00+08:00',
+      resetAt: '2026-06-08T00:00:00+08:00',
+    },
+    {
+      modelId: 'kimi-free',
+      displayName: 'Kimi Free',
+      dailyAccountTokenLimit: 1_000_000,
+      weeklyAccountTokenLimit: 5_000_000,
+      usedTokens: 1_000_000,
+      remainingTokens: 4_000_000,
+      usedPct: 20,
+      remainingPct: 80,
+      isExhausted: false,
+      windowStart: '2026-06-01T00:00:00+08:00',
+      resetAt: '2026-06-08T00:00:00+08:00',
+    },
+  ],
+  vouchers: {
+    availableCount: 3,
+    pendingCount: 1,
+    redeemedThisWeek: 2,
+    redeemedTotal: 9,
+    redeemedToday: 1,
+    dailyRedeemLimit: 1,
+    isExhausted: false,
+    canResetNow: false,
+    nextExpiringAt: '2026-07-01T00:00:00+08:00',
+    expiryDays: 30,
+  },
+  referral: {
+    code: 'FATIAO999',
+    inviteUrl: 'https://fatiaoai.com/r/FATIAO999',
+    qualifiedFriends: 2,
+    pendingFriends: 1,
+    pendingCount: 1,
+    hasPendingInviteeCard: true,
+    vouchersEarnedTotal: 4,
+  },
+}
+
 try {
   await check('fillFatiaoAiAd returns disabled without networking when policy disables ads', async () => {
     setAdsPolicy({ enabled: false })
@@ -366,6 +500,12 @@ try {
     const req = requests.find((r) => r.path === '/oauth/v1/ads/fill')
     assert.ok(req, 'fill request was not sent')
     assert.equal(req.headers.authorization, 'Bearer ads-access-token-123')
+    assert.equal(
+      req.headers['x-fatiao-device-id'],
+      resolveFatiaoClientDeviceId(tempDir),
+      'fill must carry the persistent device id',
+    )
+    assert.equal(existsSync(join(tempDir, '.fatiao-client-device-id')), true)
     assert.equal(req.json.surface, 'desktop')
     assert.equal(req.json.modelId, 'deepseek-v4.1-flash-free')
     assert.equal(req.json.placement, 'composer_working')
@@ -526,6 +666,11 @@ try {
     const eventReq = requests.find((r) => r.path === '/oauth/v1/ads/events')
     assert.ok(eventReq, 'event request missing')
     assert.equal(eventReq.headers.authorization, 'Bearer ads-access-token-123')
+    assert.equal(
+      eventReq.headers['x-fatiao-device-id'],
+      resolveFatiaoClientDeviceId(tempDir),
+      'events must carry the persistent device id',
+    )
     assert.deepEqual(eventReq.json, {
       impressionToken: 'imp-1',
       event: 'rendered',
@@ -538,6 +683,11 @@ try {
     assert.equal(sawTracker, true, 'tracker GET was not fired')
     const trackerReq = requests.find((r) => r.method === 'GET' && r.path === '/tracker/pixel')
     assert.equal(trackerReq.headers.authorization, undefined, 'tracker must not receive Authorization')
+    assert.equal(
+      trackerReq.headers['x-fatiao-device-id'],
+      undefined,
+      'third-party tracker pixels must never receive the device id',
+    )
     assert.equal(trackerReq.headers.cookie, undefined)
     const trackerInit = seen.find((entry) => entry.url.endsWith('/tracker/pixel'))?.init
     assert.ok(trackerInit)
@@ -546,6 +696,8 @@ try {
     assert.equal(trackerInit.credentials, 'omit')
     assert.equal(trackerInit.headers?.Authorization, undefined)
     assert.equal(trackerInit.headers?.authorization, undefined)
+    assert.equal(trackerInit.headers?.['X-Fatiao-Device-Id'], undefined)
+    assert.equal(trackerInit.headers?.['x-fatiao-device-id'], undefined)
 
     // recorded: false suppresses the tracker pixel.
     requests.length = 0
@@ -598,7 +750,7 @@ try {
     assert.deepEqual(networkFail, { ok: false, recorded: false })
   })
 
-  await check('fetchFatiaoAiFreeQuotaStatus parses status, modelId query and structured errors', async () => {
+  await check('fetchFatiaoAiFreeQuotaStatus normalizes a legacy daily payload into weekly percentages', async () => {
     handler = async (req, res, _body, url) => {
       if (req.method === 'GET' && url.pathname === '/oauth/v1/free-quota/status') {
         sendJson(res, 200, quotaStatus)
@@ -612,11 +764,63 @@ try {
       { modelId: 'deepseek-v4.1-flash-free' },
       baseOpts,
     )
-    assert.deepEqual(status, quotaStatus)
+
+    // Backward-compatible fields survive untouched.
+    assert.equal(status.beijingDate, quotaStatus.beijingDate)
+    assert.equal(status.dayStart, quotaStatus.dayStart)
+    assert.equal(status.dayEnd, quotaStatus.dayEnd)
+    assert.equal(status.latestManualResetAt, null)
+    assert.equal(status.freeModels.length, 1)
+    assert.equal(status.freeModels[0].modelId, 'deepseek-v4.1-flash-free')
+    assert.equal(status.freeModels[0].dailyAccountTokenLimit, 1_000_000)
+    assert.equal(status.freeModels[0].usedTokens, 12_345)
+    assert.equal(status.freeModels[0].remainingTokens, 987_655)
+    assert.equal(status.freeModels[0].windowStart, '2026-06-01T00:00:00+08:00')
+    assert.equal(status.freeModels[0].resetAt, '2026-06-02T00:00:00+08:00')
+    assert.equal(status.referral.code, 'FATIAO123')
+    assert.equal(status.referral.inviteUrl, 'https://fatiaoai.com/r/FATIAO123')
+    assert.equal(status.vouchers.availableCount, 2)
+    assert.equal(status.vouchers.dailyRedeemLimit, 1)
+    assert.equal(status.vouchers.expiryDays, 30)
+
+    // Legacy server omitted the weekly fields — they are derived, never missing.
+    const model = status.freeModels[0]
+    assert.equal(model.weeklyAccountTokenLimit, 1_000_000)
+    assert.equal(typeof model.usedPct, 'number')
+    assert.ok(model.usedPct > 0 && model.usedPct < 100, `usedPct ${model.usedPct}`)
+    assert.equal(model.remainingPct, 100 - model.usedPct)
+    assert.equal(model.isExhausted, false)
+
+    // weeklyQuota is synthesised from the (most-used) free model.
+    const weekly = status.weeklyQuota
+    assert.ok(weekly, 'weeklyQuota must be synthesised when the server omits it')
+    assert.equal(weekly.windowDays, 7)
+    assert.equal(weekly.usedTokens, 12_345)
+    assert.equal(weekly.limitTokens, 1_000_000)
+    assert.equal(weekly.remainingTokens, 987_655)
+    assert.equal(weekly.usedPct, model.usedPct)
+    assert.equal(weekly.remainingPct, 100 - weekly.usedPct)
+    assert.equal(weekly.isExhausted, false)
+    assert.equal(weekly.windowStart, '2026-06-01T00:00:00+08:00')
+    assert.equal(weekly.resetAt, '2026-06-02T00:00:00+08:00')
+    assert.equal(status.windowDays, 7)
+
+    // Voucher fallbacks are deterministic; the server's canResetNow is trusted.
+    assert.equal(status.vouchers.pendingCount, 0)
+    assert.equal(status.vouchers.isExhausted, false)
+    assert.equal(status.vouchers.canResetNow, true)
+    assert.equal(status.vouchers.nextExpiringAt, '2026-07-01T00:00:00+08:00')
+    assert.equal(status.referral.vouchersEarnedTotal, 3)
+
     const req = requests.find((r) => r.path === '/oauth/v1/free-quota/status')
     assert.ok(req)
     assert.equal(req.search, '?modelId=deepseek-v4.1-flash-free')
     assert.equal(req.headers.authorization, 'Bearer ads-access-token-123')
+    assert.equal(
+      req.headers['x-fatiao-device-id'],
+      resolveFatiaoClientDeviceId(tempDir),
+      'quota status must carry the persistent device id',
+    )
 
     requests.length = 0
     await fetchFatiaoAiFreeQuotaStatus(store, {}, baseOpts)
@@ -635,11 +839,73 @@ try {
     )
   })
 
+  await check('fetchFatiaoAiFreeQuotaStatus parses rolling 7-day weeklyQuota and voucher flags', async () => {
+    handler = async (req, res, _body, url) => {
+      if (req.method === 'GET' && url.pathname === '/oauth/v1/free-quota/status') {
+        sendJson(res, 200, quotaStatusRolling)
+        return
+      }
+      sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: 'not found' } })
+    }
+    const status = await fetchFatiaoAiFreeQuotaStatus(store, {}, baseOpts)
+
+    assert.equal(status.quotaWindow, 'rolling_7d')
+    assert.equal(status.windowDays, 7)
+    assert.equal(status.windowStart, '2026-06-01T00:00:00+08:00')
+    assert.equal(status.windowEnd, '2026-06-08T00:00:00+08:00')
+    assert.equal(status.latestManualResetAt, '2026-06-04T00:00:00+08:00')
+    assert.deepEqual(status.weeklyQuota, quotaStatusRolling.weeklyQuota)
+
+    // Percentages/exhaustion are populated per model even when the server sends them.
+    const [exhausted, healthy] = status.freeModels
+    assert.equal(exhausted.weeklyAccountTokenLimit, 5_000_000)
+    assert.equal(exhausted.usedPct, 100)
+    assert.equal(exhausted.remainingPct, 0)
+    assert.equal(exhausted.isExhausted, true)
+    assert.equal(healthy.usedPct, 20)
+    assert.equal(healthy.remainingPct, 80)
+    assert.equal(healthy.isExhausted, false)
+
+    // Server booleans win over the derived ones.
+    assert.equal(status.vouchers.pendingCount, 1)
+    assert.equal(status.vouchers.isExhausted, false)
+    assert.equal(status.vouchers.canResetNow, false)
+    assert.equal(status.vouchers.redeemedThisWeek, 2)
+    assert.equal(status.vouchers.redeemedTotal, 9)
+    assert.equal(status.referral.pendingCount, 1)
+    assert.equal(status.referral.hasPendingInviteeCard, true)
+  })
+
+  await check('fetchFatiaoAiFreeQuotaStatus derives voucher exhaustion when the server omits flags', async () => {
+    const exhaustedPayload = JSON.parse(JSON.stringify(quotaStatus))
+    exhaustedPayload.freeModels[0].usedTokens = 1_000_000
+    exhaustedPayload.freeModels[0].remainingTokens = 0
+    delete exhaustedPayload.vouchers.canResetNow
+    delete exhaustedPayload.vouchers.isExhausted
+    handler = async (req, res, _body, url) => {
+      if (req.method === 'GET' && url.pathname === '/oauth/v1/free-quota/status') {
+        sendJson(res, 200, exhaustedPayload)
+        return
+      }
+      sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: 'not found' } })
+    }
+    const status = await fetchFatiaoAiFreeQuotaStatus(store, {}, baseOpts)
+
+    assert.equal(status.freeModels[0].usedPct, 100)
+    assert.equal(status.freeModels[0].remainingPct, 0)
+    assert.equal(status.freeModels[0].isExhausted, true)
+    assert.equal(status.weeklyQuota?.usedPct, 100)
+    assert.equal(status.weeklyQuota?.remainingPct, 0)
+    assert.equal(status.weeklyQuota?.isExhausted, true)
+    assert.equal(status.vouchers.isExhausted, true)
+    assert.equal(status.vouchers.canResetNow, true) // availableCount 2 × exhausted
+  })
+
   await check('resetFatiaoAiFreeQuota returns 200 payload and preserves 409/429 business codes', async () => {
     handler = async (req, res, _body, url) => {
       if (req.method === 'POST' && url.pathname === '/oauth/v1/free-quota/reset') {
         sendJson(res, 200, {
-          status: quotaStatus,
+          status: quotaStatusRolling,
           resetAt: '2026-06-01T01:02:03.000Z',
           voucherId: 'voucher-1',
           resetId: 'reset-1',
@@ -650,16 +916,39 @@ try {
     }
     requests.length = 0
     const out = await resetFatiaoAiFreeQuota(store, baseOpts)
-    assert.deepEqual(out, {
-      status: quotaStatus,
-      resetAt: '2026-06-01T01:02:03.000Z',
-      voucherId: 'voucher-1',
-      resetId: 'reset-1',
+    assert.equal(out.resetAt, '2026-06-01T01:02:03.000Z')
+    assert.equal(out.voucherId, 'voucher-1')
+    assert.equal(out.resetId, 'reset-1')
+    assert.deepEqual(out.status, {
+      ...quotaStatusRolling,
     })
+    assert.equal(out.status.weeklyQuota?.usedPct, 60)
+    assert.equal(out.status.vouchers.pendingCount, 1)
     const req = requests.find((r) => r.path === '/oauth/v1/free-quota/reset')
     assert.equal(req.method, 'POST')
     assert.equal(req.body, '{}')
     assert.equal(req.headers.authorization, 'Bearer ads-access-token-123')
+    assert.equal(
+      req.headers['x-fatiao-device-id'],
+      resolveFatiaoClientDeviceId(tempDir),
+      'quota reset must carry the persistent device id',
+    )
+
+    // 409 E_FREE_QUOTA_NOT_EXHAUSTED (reset attempted while still under quota).
+    handler = async (_req, res) => {
+      sendJson(res, 409, {
+        error: { code: 'E_FREE_QUOTA_NOT_EXHAUSTED', message: 'Free quota is not exhausted yet' },
+      })
+    }
+    await assert.rejects(
+      () => resetFatiaoAiFreeQuota(store, baseOpts),
+      (err) => {
+        assert.equal(err.code, 'E_FREE_QUOTA_NOT_EXHAUSTED')
+        assert.equal(err.status, 409)
+        assert.match(err.message, /not exhausted/i)
+        return true
+      },
+    )
 
     handler = async (_req, res) => {
       sendJson(res, 409, {
@@ -670,6 +959,7 @@ try {
       () => resetFatiaoAiFreeQuota(store, baseOpts),
       (err) => {
         assert.equal(err.code, 'E_NO_RESET_VOUCHER')
+        assert.equal(err.status, 409)
         assert.match(err.message, /No reset voucher available/)
         return true
       },

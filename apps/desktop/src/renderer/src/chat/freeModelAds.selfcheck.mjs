@@ -24,6 +24,9 @@ import { t } from '../i18n/i18n.ts'
 import { isDailyLimitErrorRow } from './errorRetry.ts'
 import {
   createViewabilityTracker,
+  deriveWeeklyQuotaProgress,
+  formatCompactTokenCount,
+  formatShortDateYmd,
   getFatiaoAdsApi,
   isEligibleFatiaoFreeModel,
   isSafeExternalAdUrl,
@@ -407,6 +410,265 @@ function check(cond, label) {
   check(typeof getFatiaoAdsApi() === 'object', 'getFatiaoAdsApi works without window.api')
 }
 
+// ── 7b. Weekly rolling quota helpers + strict exhausted-only redemption ────
+{
+  const makeStatus = ({
+    usedTokens,
+    limitTokens = 1000,
+    availableCount = 0,
+    pendingCount = 0,
+    serverCanResetNow = false,
+    serverIsExhausted,
+    nextExpiringAt = '2027-01-28T12:00:00.000Z',
+  }) => ({
+    beijingDate: '2027-01-21',
+    dayStart: '2027-01-21T00:00:00+08:00',
+    dayEnd: '2027-01-22T00:00:00+08:00',
+    freeModels: [
+      {
+        modelId: 'deepseek-v4.1-flash-free',
+        displayName: 'DeepSeek V4.1 Flash Free',
+        dailyAccountTokenLimit: limitTokens,
+        usedTokens,
+        remainingTokens: Math.max(0, limitTokens - usedTokens),
+        windowStart: '2027-01-21T00:00:00+08:00',
+        resetAt: '2027-01-28T00:00:00+08:00',
+        weeklyAccountTokenLimit: limitTokens,
+        ...(typeof serverIsExhausted === 'boolean' ? { isExhausted: serverIsExhausted } : {}),
+      },
+    ],
+    vouchers: {
+      availableCount,
+      pendingCount,
+      canResetNow: serverCanResetNow,
+      nextExpiringAt,
+      expiryDays: 30,
+    },
+    referral: {
+      code: 'FATIAO123',
+      inviteUrl: 'https://fatiaoai.com/r/FATIAO123',
+      qualifiedFriends: 0,
+      pendingFriends: 0,
+      vouchersEarnedTotal: 0,
+    },
+  })
+
+  check(deriveWeeklyQuotaProgress(null) === null, 'deriveWeeklyQuotaProgress: null status → null')
+  check(
+    deriveWeeklyQuotaProgress({ ...makeStatus({ usedTokens: 0 }), freeModels: [] }) === null,
+    'deriveWeeklyQuotaProgress: no free model → null',
+  )
+  check(
+    deriveWeeklyQuotaProgress(makeStatus({ usedTokens: 0, limitTokens: 0 })) === null,
+    'deriveWeeklyQuotaProgress: no free model limit → null',
+  )
+
+  const p245 = deriveWeeklyQuotaProgress(makeStatus({ usedTokens: 245, limitTokens: 1000 }))
+  check(
+    p245 &&
+      p245.usedPct === 24.5 &&
+      p245.remainingPct === 75.5 &&
+      p245.remainingTokens === 755 &&
+      p245.tone === 'ok' &&
+      p245.isExhausted === false,
+    `deriveWeeklyQuotaProgress: 24.5% used → 24.5/75.5, tone ok (${JSON.stringify(p245)})`,
+  )
+  const p750 = deriveWeeklyQuotaProgress(makeStatus({ usedTokens: 750, limitTokens: 1000 }))
+  check(p750?.usedPct === 75 && p750?.tone === 'warn', 'deriveWeeklyQuotaProgress: 75% used → warn tone')
+  const p990 = deriveWeeklyQuotaProgress(
+    makeStatus({ usedTokens: 990, limitTokens: 1000, availableCount: 5, serverCanResetNow: true }),
+  )
+  check(
+    p990?.usedPct === 99 &&
+      p990?.remainingPct === 1 &&
+      p990?.tone === 'danger' &&
+      p990?.isExhausted === false &&
+      p990?.canResetNow === false,
+    'deriveWeeklyQuotaProgress: 99% with 5 cards is NOT resettable (strict exhausted-only)',
+  )
+  const p100 = deriveWeeklyQuotaProgress(
+    makeStatus({ usedTokens: 1000, limitTokens: 1000, availableCount: 1, serverCanResetNow: false }),
+  )
+  check(
+    p100?.usedPct === 100 &&
+      p100?.remainingPct === 0 &&
+      p100?.isExhausted === true &&
+      p100?.tone === 'danger' &&
+      p100?.canResetNow === true,
+    'deriveWeeklyQuotaProgress: 100% with 1 card IS resettable',
+  )
+  const p100none = deriveWeeklyQuotaProgress(
+    makeStatus({ usedTokens: 1000, limitTokens: 1000, availableCount: 0 }),
+  )
+  check(
+    p100none?.isExhausted === true && p100none?.canResetNow === false,
+    'deriveWeeklyQuotaProgress: 100% with 0 cards is NOT resettable',
+  )
+  const pServerFalse = deriveWeeklyQuotaProgress(
+    makeStatus({ usedTokens: 1000, limitTokens: 1000, availableCount: 2, serverIsExhausted: false }),
+  )
+  check(
+    pServerFalse?.isExhausted === false && pServerFalse?.canResetNow === false,
+    'deriveWeeklyQuotaProgress: prefers server isExhausted boolean when present',
+  )
+  const pMeta = deriveWeeklyQuotaProgress(
+    makeStatus({ usedTokens: 0, availableCount: 2, pendingCount: 3 }),
+  )
+  check(
+    pMeta &&
+      pMeta.usedPct === 0 &&
+      pMeta.remainingPct === 100 &&
+      pMeta.tone === 'ok' &&
+      pMeta.availableCards === 2 &&
+      pMeta.pendingCards === 3 &&
+      pMeta.nextExpiringAt === '2027-01-28T12:00:00.000Z' &&
+      pMeta.inviteUrl === 'https://fatiaoai.com/r/FATIAO123',
+    'deriveWeeklyQuotaProgress: exposes cards, pending, expiry and invite URL',
+  )
+
+  check(
+    formatCompactTokenCount(10_000_000) === '10M' &&
+      formatCompactTokenCount(2_450_000) === '2.45M' &&
+      formatCompactTokenCount(520_000) === '520K' &&
+      formatCompactTokenCount(850) === '850',
+    'formatCompactTokenCount matches 10M / 2.45M / 520K / 850',
+  )
+  check(
+    formatShortDateYmd('2027-01-28T00:00:00.000Z') === '2027-01-28' &&
+      formatShortDateYmd('2027-01-28') === '2027-01-28' &&
+      formatShortDateYmd('') === '' &&
+      formatShortDateYmd(null) === '' &&
+      formatShortDateYmd(undefined) === '' &&
+      formatShortDateYmd('not-a-date') === '',
+    'formatShortDateYmd returns YYYY-MM-DD or empty string',
+  )
+}
+
+// ── 7c. Weekly quota UI wiring + anti-abuse disclosure + CSS hygiene ─────────
+{
+  const settingsCard = readFileSync(join(here, '..', 'layout', 'FatiaoFreeQuotaCard.tsx'), 'utf8')
+  const pill = readFileSync(join(here, 'FreeModelQuotaPill.tsx'), 'utf8')
+  const oauth = readFileSync(join(here, '..', 'layout', 'OAuthProvidersSection.tsx'), 'utf8')
+  const chatPanel = readFileSync(join(here, 'ChatPanel.tsx'), 'utf8')
+  const banner = readFileSync(join(here, 'FreeQuotaExhaustedBanner.tsx'), 'utf8')
+  const i18nSrc = readFileSync(join(here, '..', 'i18n', 'i18n.ts'), 'utf8')
+  const appCss = readFileSync(join(here, '..', 'App.css'), 'utf8')
+
+  const rowStart = oauth.indexOf('className="ft-oauth-row ft-fatiao-row"')
+  const sharingBarStart = oauth.indexOf('className="ft-sharing-bar"')
+  const cardMount = oauth.indexOf('<FatiaoFreeQuotaCard')
+  check(
+    rowStart >= 0 &&
+      sharingBarStart > rowStart &&
+      cardMount > sharingBarStart &&
+      /data-ft-sharing-master-bar="1"[\s\S]*<\/div>\s*\)\}\s*\{fatiaoActiveConnected && \(\s*<FatiaoFreeQuotaCard/.test(oauth),
+    'FatiaoFreeQuotaCard mounts after .ft-sharing-bar, outside the fatiaoai-oauth row',
+  )
+  const fatiaoRowToSharing = oauth.slice(rowStart, sharingBarStart)
+  check(
+    !fatiaoRowToSharing.includes('<FatiaoFreeQuotaCard') &&
+      !fatiaoRowToSharing.includes('<QuotaRing'),
+    'neither FatiaoFreeQuotaCard nor QuotaRing is mounted inside the fatiaoai-oauth row',
+  )
+  check(
+    /isEligibleFreeModel\s*&&[\s\S]{0,400}<FreeModelQuotaPill/.test(chatPanel),
+    'FreeModelQuotaPill mounts in ChatPanel gated on isEligibleFreeModel',
+  )
+  check(
+    chatPanel.includes('initialStatus={freeQuotaStatus}') &&
+      chatPanel.includes('onStatusChange={setFreeQuotaStatus}'),
+    'ChatPanel passes initialStatus/onStatusChange to both pill and banner (shared 0% sync)',
+  )
+  check(
+    /<FreeQuotaExhaustedBanner[\s\S]*?initialStatus=\{freeQuotaStatus\}[\s\S]*?onStatusChange=\{setFreeQuotaStatus\}/.test(
+      chatPanel,
+    ),
+    'FreeQuotaExhaustedBanner receives shared status + onStatusChange',
+  )
+  check(
+    settingsCard.includes('disabled={!progress.canResetNow || resetting}') &&
+      pill.includes('disabled={!progress.canResetNow || resetting}') &&
+      banner.includes('disabled={!canResetNow || resetting}'),
+    'reset buttons in Settings card, chat pill and banner are strictly disabled unless canResetNow',
+  )
+
+  const forbidden = [
+    '50 万',
+    '500,000',
+    '500k',
+    '同 ip',
+    '同设备',
+    'same ip',
+    'same device',
+    '临时邮箱',
+    '2 天',
+    '2 days',
+    '2 个不同自然日',
+    '2 distinct',
+    '首次调用',
+    '首次呼叫',
+    'first call',
+    '今日已用',
+    '每日最多 3',
+    'max 3 per day',
+  ]
+  const scanTargets = [
+    ['FatiaoFreeQuotaCard.tsx', settingsCard],
+    ['FreeModelQuotaPill.tsx', pill],
+    ['FreeQuotaExhaustedBanner.tsx', banner],
+    ['i18n.ts', i18nSrc],
+    ...['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant'].map((code) => [
+      `${code}.json`,
+      readFileSync(join(here, '..', 'i18n', 'locales', `${code}.json`), 'utf8'),
+    ]),
+  ]
+  for (const [name, text] of scanTargets) {
+    const lower = text.toLowerCase()
+    const hits = forbidden.filter((term) => lower.includes(term.toLowerCase()))
+    check(hits.length === 0, `${name}: zero internal anti-abuse rule disclosure (${hits.join(', ')})`)
+  }
+
+  const emoji = /\p{Extended_Pictographic}/u
+  for (const [name, text] of [
+    ['FatiaoFreeQuotaCard.tsx', settingsCard],
+    ['FreeModelQuotaPill.tsx', pill],
+    ['FreeQuotaExhaustedBanner.tsx', banner],
+  ]) {
+    check(!emoji.test(text), `${name}: zero Extended_Pictographic emoji`)
+    check(
+      !text.includes("document.addEventListener('keydown'") &&
+        !text.includes('document.addEventListener("keydown"'),
+      `${name}: no document keydown listener`,
+    )
+    check(!/Modal\.(confirm|info|warning|error|success)\s*\(/.test(text), `${name}: no static Modal calls`)
+  }
+
+  const cssStart = appCss.indexOf('.ft-free-quota-card {')
+  const cssEnd = appCss.indexOf('/* F4', cssStart)
+  const newCss = cssStart >= 0 && cssEnd > cssStart ? appCss.slice(cssStart, cssEnd) : ''
+  check(newCss.length > 500, 'new weekly quota CSS block exists before F4')
+  check(!newCss.includes('box-shadow'), 'new weekly quota CSS has ZERO box-shadow')
+  check(!/#[0-9a-fA-F]{3,8}\b/.test(newCss), 'new weekly quota CSS has ZERO #hex colours')
+  check(!newCss.includes('rgba('), 'new weekly quota CSS has ZERO rgba() literals')
+  check(
+    !newCss.includes('1px solid var(--ft-border'),
+    'new weekly quota CSS never writes invalid 1px solid border tokens',
+  )
+  for (const cls of [
+    '.ft-free-quota-card',
+    '.ft-free-quota-bar',
+    '.ft-free-quota-bar-fill',
+    '.ft-free-quota-bar-fill--ok',
+    '.ft-free-quota-bar-fill--warn',
+    '.ft-free-quota-bar-fill--danger',
+    '.ft-chat-quota-pill',
+    '.ft-chat-quota-pill-bar',
+    '.ft-chat-quota-popover',
+  ]) {
+    check(newCss.includes(cls), `new weekly quota CSS styles ${cls}`)
+  }
+}
+
 // ── 8. Static hygiene on the new .ts/.tsx component/model files ─────────────
 {
   const files = [
@@ -414,6 +676,8 @@ function check(cond, label) {
     'FreeModelSponsorCard.tsx',
     'FreeModelReplyAd.tsx',
     'FreeQuotaExhaustedBanner.tsx',
+    'FreeModelQuotaPill.tsx',
+    'ChatPanel.tsx',
   ]
   const emoji = /\p{Extended_Pictographic}/u
   for (const name of files) {
@@ -437,15 +701,10 @@ function check(cond, label) {
 {
   check(t('zh', 'chat.ads.sponsored') === '赞助', 'zh sponsored copy')
   check(t('en', 'chat.ads.learnMore') === 'Learn more', 'en learnMore copy')
-  check(t('zh', 'chat.freeQuota.bannerTitle') === '今日免费模型额度已用完', 'zh quota title')
-  check(t('en', 'chat.freeQuota.bannerTitle') === 'Daily free model quota reached', 'en quota title')
+  check(t('zh', 'chat.freeQuota.bannerTitle') === '本周免费模型额度已用完', 'zh quota title')
+  check(t('en', 'chat.freeQuota.bannerTitle') === 'Weekly free model quota reached', 'en quota title')
   check(
-    t('zh', 'chat.freeQuota.voucherProgress', {
-      available: 2,
-      used: 1,
-      limit: 3,
-      qualified: 4,
-    }).includes('2') &&
+    t('zh', 'chat.freeQuota.voucherProgress', { available: 2 }).includes('2') &&
       t('en', 'chat.freeQuota.switchedPaid', { model: 'GLM 5' }).includes('GLM 5'),
     'placeholder interpolation works in shipped dictionaries',
   )
@@ -470,6 +729,20 @@ function check(cond, label) {
     'chat.freeQuota.copyInvite',
     'chat.freeQuota.inviteCopied',
     'chat.freeQuota.dismiss',
+    'chat.freeQuota.title',
+    'chat.freeQuota.rollingPill',
+    'chat.freeQuota.usedLeft',
+    'chat.freeQuota.cardsAvailable',
+    'chat.freeQuota.earliestExpiry',
+    'chat.freeQuota.verifyingCount',
+    'chat.freeQuota.resetNote',
+    'chat.freeQuota.resetWeeklyNow',
+    'chat.freeQuota.availableWhenExhausted',
+    'chat.freeQuota.copyInviteLink',
+    'chat.freeQuota.inviteFriends',
+    'chat.freeQuota.thisWeekUsed',
+    'chat.freeQuota.refresh',
+    'chat.err.E_FREE_QUOTA_NOT_EXHAUSTED',
   ]
   check(
     enKeys.every((key) => typeof t('en', key) === 'string' && !cjk.test(t('en', key))),

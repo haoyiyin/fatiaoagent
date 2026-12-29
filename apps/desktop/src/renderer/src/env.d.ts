@@ -854,22 +854,47 @@ type FatiaoAiFreeQuotaModelUsage = {
   modelId: string
   displayName: string
   dailyAccountTokenLimit: number
+  weeklyAccountTokenLimit?: number
   usedTokens: number
   remainingTokens: number
+  usedPct?: number
+  remainingPct?: number
+  isExhausted?: boolean
+  windowStart: string
+  resetAt: string
+}
+
+type FatiaoAiWeeklyQuotaSummary = {
+  usedTokens: number
+  limitTokens: number
+  remainingTokens: number
+  usedPct: number
+  remainingPct: number
+  isExhausted: boolean
+  windowDays: number
   windowStart: string
   resetAt: string
 }
 
 type FatiaoAiFreeQuotaStatus = {
+  quotaWindow?: string
+  windowDays?: number
+  windowStart?: string
+  windowEnd?: string
   beijingDate: string
   dayStart: string
   dayEnd: string
   latestManualResetAt?: string | null
+  weeklyQuota?: FatiaoAiWeeklyQuotaSummary
   freeModels: FatiaoAiFreeQuotaModelUsage[]
   vouchers: {
     availableCount: number
+    pendingCount?: number
+    redeemedThisWeek?: number
+    redeemedTotal?: number
     redeemedToday: number
     dailyRedeemLimit: number
+    isExhausted?: boolean
     canResetNow: boolean
     nextExpiringAt?: string | null
     expiryDays: number
@@ -879,6 +904,8 @@ type FatiaoAiFreeQuotaStatus = {
     inviteUrl: string
     qualifiedFriends: number
     pendingFriends: number
+    pendingCount?: number
+    hasPendingInviteeCard?: boolean
     vouchersEarnedTotal: number
   }
 }

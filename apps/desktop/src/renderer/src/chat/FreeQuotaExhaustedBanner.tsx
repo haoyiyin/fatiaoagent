@@ -2,8 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from 'antd'
 import { t, type AppLocale } from '../i18n/i18n'
 import {
+  deriveWeeklyQuotaProgress,
+  formatShortDateYmd,
   getFatiaoAdsApi,
   unwrapIpcResult,
+  type FatiaoAiFreeQuotaModelUsage,
   type FatiaoAiFreeQuotaResetResult,
   type FatiaoAiFreeQuotaStatus,
 } from './freeModelAdsModel'
@@ -13,13 +16,15 @@ export interface FreeQuotaExhaustedBannerProps {
   modelId: string | null
   paidFallbackModel: { providerId: string; modelId: string; label: string } | null
   canRetryLastPrompt: boolean
+  initialStatus?: FatiaoAiFreeQuotaStatus | null
+  onStatusChange?: (status: FatiaoAiFreeQuotaStatus | null) => void
   onSwitchToPaidModel?: (model: { providerId: string; modelId: string }) => void
   onOpenFatiaoTopup?: () => void
   onRetryLastPrompt?: () => void
   onDismiss: () => void
 }
 
-type ResetErrorKind = 'none' | 'noVoucher' | 'dailyLimit' | 'failed'
+type ResetErrorKind = 'none' | 'noVoucher' | 'notExhausted' | 'dailyLimit' | 'failed'
 
 function readErrorCode(err: unknown): string | null {
   if (err && typeof err === 'object') {
@@ -32,8 +37,7 @@ function readErrorCode(err: unknown): string | null {
     }
     return null
   }
-  const text = String(err ?? '')
-  const match = /\b(E_[A-Z0-9_]+)\b/.exec(text)
+  const match = /\b(E_[A-Z0-9_]+)\b/.exec(String(err ?? ''))
   return match ? match[1] : null
 }
 
@@ -63,22 +67,94 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
+function zeroUsageModel(model: FatiaoAiFreeQuotaModelUsage): FatiaoAiFreeQuotaModelUsage {
+  const weekly = model.weeklyQuota
+  const limit =
+    model.weeklyAccountTokenLimit ??
+    weekly?.limitTokens ??
+    weekly?.accountTokenLimit ??
+    model.dailyAccountTokenLimit
+  return {
+    ...model,
+    usedTokens: 0,
+    remainingTokens: typeof limit === 'number' ? limit : model.remainingTokens,
+    usedPct: 0,
+    remainingPct: 100,
+    isExhausted: false,
+    ...(weekly
+      ? {
+          weeklyQuota: {
+            ...weekly,
+            usedTokens: 0,
+            remainingTokens: typeof limit === 'number' ? limit : weekly.remainingTokens,
+            usedPct: 0,
+            remainingPct: 100,
+            isExhausted: false,
+          },
+        }
+      : {}),
+  }
+}
+
+function applyResetToStatus(
+  status: FatiaoAiFreeQuotaStatus,
+  decrementCard: boolean,
+): FatiaoAiFreeQuotaStatus {
+  const freeModels = Array.isArray(status.freeModels)
+    ? status.freeModels.map(zeroUsageModel)
+    : []
+  const availableCount = decrementCard
+    ? Math.max(0, (status.vouchers?.availableCount ?? 0) - 1)
+    : (status.vouchers?.availableCount ?? 0)
+  return {
+    ...status,
+    freeModels,
+    usedTokens: 0,
+    remainingTokens: status.weeklyAccountTokenLimit ?? status.remainingTokens,
+    usedPct: 0,
+    remainingPct: 100,
+    isExhausted: false,
+    ...(status.weeklyQuota
+      ? {
+          weeklyQuota: {
+            ...status.weeklyQuota,
+            usedTokens: 0,
+            remainingTokens:
+              status.weeklyQuota.limitTokens ?? status.weeklyQuota.remainingTokens,
+            usedPct: 0,
+            remainingPct: 100,
+            isExhausted: false,
+          },
+        }
+      : {}),
+    vouchers: {
+      ...status.vouchers,
+      availableCount,
+      isExhausted: false,
+      canResetNow: false,
+    },
+  }
+}
+
 /**
- * Calm, non-blocking free-model daily quota strip rendered above the composer.
+ * Calm, non-blocking weekly free-model quota strip rendered above the composer.
  * Loads voucher/referral status best-effort; every failure stays inline and
- * never opens a modal or throws into chat.
+ * never opens a modal or throws into chat. Reset is exhausted-only and the
+ * parent status is updated so the chat header pill stays in sync.
  */
 export default function FreeQuotaExhaustedBanner({
   locale,
   modelId,
   paidFallbackModel,
   canRetryLastPrompt,
+  initialStatus,
+  onStatusChange,
   onSwitchToPaidModel,
   onOpenFatiaoTopup,
   onRetryLastPrompt,
   onDismiss,
 }: FreeQuotaExhaustedBannerProps): JSX.Element {
-  const [status, setStatus] = useState<FatiaoAiFreeQuotaStatus | null>(null)
+  const [status, setStatus] = useState<FatiaoAiFreeQuotaStatus | null>(initialStatus ?? null)
   const [resetting, setResetting] = useState(false)
   const [resetError, setResetError] = useState<ResetErrorKind>('none')
   const [resetSucceeded, setResetSucceeded] = useState(false)
@@ -113,8 +189,11 @@ export default function FreeQuotaExhaustedBanner({
   }, [])
 
   useEffect(() => {
+    if (initialStatus && typeof initialStatus === 'object') setStatus(initialStatus)
+  }, [initialStatus])
+
+  useEffect(() => {
     let cancelled = false
-    setStatus(null)
     setResetSucceeded(false)
     setResetError('none')
     setSwitchedModel(null)
@@ -127,7 +206,10 @@ export default function FreeQuotaExhaustedBanner({
         const raw = await fn(modelId ? { modelId } : {})
         if (cancelled) return
         const next = unwrapIpcResult<FatiaoAiFreeQuotaStatus>(raw)
-        if (!cancelled && next && typeof next === 'object') setStatus(next)
+        if (!cancelled && next && typeof next === 'object') {
+          setStatus(next)
+          onStatusChange?.(next)
+        }
       } catch {
         /* status is best-effort; the banner still renders its static copy */
       }
@@ -135,10 +217,22 @@ export default function FreeQuotaExhaustedBanner({
     return () => {
       cancelled = true
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modelId])
 
+  const progress = deriveWeeklyQuotaProgress(status, modelId)
+  const canResetNow = progress?.canResetNow === true
+  const availableCount = progress?.availableCards ?? 0
+  const pendingCards = progress?.pendingCards ?? 0
+  const usedPct = progress ? progress.usedPct : 100
+  const remainingPct = progress ? progress.remainingPct : 0
+  const tone = progress?.tone ?? 'danger'
+  const expiryYmd = formatShortDateYmd(progress?.nextExpiringAt)
+  const inviteUrl = progress?.inviteUrl ?? status?.referral?.inviteUrl ?? ''
+  const showExhaustedHint = availableCount > 0 && !(progress?.isExhausted === true)
+
   const handleReset = async (): Promise<void> => {
-    if (resetting) return
+    if (resetting || !canResetNow) return
     const api = getFatiaoAdsApi()
     const fn = api.modelAuthFatiaoAiFreeQuotaReset
     if (typeof fn !== 'function') {
@@ -151,17 +245,30 @@ export default function FreeQuotaExhaustedBanner({
       const raw = await fn()
       const result = unwrapIpcResult<FatiaoAiFreeQuotaResetResult>(raw)
       if (!mountedRef.current) return
-      if (result?.status && typeof result.status === 'object') {
-        setStatus(result.status)
-      } else {
-        const fresh = await fetchStatus()
-        if (mountedRef.current && fresh) setStatus(fresh)
+      let nextStatus: FatiaoAiFreeQuotaStatus | null =
+        result?.status && typeof result.status === 'object' ? result.status : null
+      let decrementCard = false
+      if (!nextStatus) {
+        nextStatus = await fetchStatus()
+        decrementCard = !nextStatus
       }
-      if (mountedRef.current) setResetSucceeded(true)
+      if (mountedRef.current) {
+        if (nextStatus) {
+          const applied = applyResetToStatus(nextStatus, decrementCard)
+          setStatus(applied)
+          onStatusChange?.(applied)
+        } else if (status) {
+          const applied = applyResetToStatus(status, true)
+          setStatus(applied)
+          onStatusChange?.(applied)
+        }
+        setResetSucceeded(true)
+      }
     } catch (err) {
       if (!mountedRef.current) return
       const code = readErrorCode(err)
       if (code === 'E_NO_RESET_VOUCHER') setResetError('noVoucher')
+      else if (code === 'E_FREE_QUOTA_NOT_EXHAUSTED') setResetError('notExhausted')
       else if (code === 'E_FREE_QUOTA_RESET_DAILY_LIMIT') setResetError('dailyLimit')
       else setResetError('failed')
     } finally {
@@ -170,7 +277,6 @@ export default function FreeQuotaExhaustedBanner({
   }
 
   const handleCopyInvite = async (): Promise<void> => {
-    const inviteUrl = status?.referral?.inviteUrl
     if (!inviteUrl) return
     const ok = await copyTextToClipboard(inviteUrl)
     if (!ok || !mountedRef.current) return
@@ -194,24 +300,19 @@ export default function FreeQuotaExhaustedBanner({
     onOpenFatiaoTopup?.()
   }
 
-  const vouchers = status?.vouchers
-  const canResetNow = vouchers?.canResetNow === true
-  const availableCount = vouchers?.availableCount ?? 0
-  const redeemLimit = vouchers?.dailyRedeemLimit ?? 3
-  const redeemedToday = vouchers?.redeemedToday ?? 0
-  const qualifiedFriends = status?.referral?.qualifiedFriends ?? 0
-  const inviteUrl = status?.referral?.inviteUrl ?? ''
   const canSwitchPaid = Boolean(paidFallbackModel && onSwitchToPaidModel)
   const showTopup = !canSwitchPaid && Boolean(onOpenFatiaoTopup)
 
   const errorCopy =
     resetError === 'noVoucher'
       ? t(locale, 'chat.freeQuota.noVoucher')
-      : resetError === 'dailyLimit'
-        ? t(locale, 'chat.freeQuota.resetDailyLimit')
-        : resetError === 'failed'
-          ? t(locale, 'chat.freeQuota.resetFailed')
-          : ''
+      : resetError === 'notExhausted'
+        ? t(locale, 'chat.err.E_FREE_QUOTA_NOT_EXHAUSTED')
+        : resetError === 'dailyLimit'
+          ? t(locale, 'chat.freeQuota.resetDailyLimit')
+          : resetError === 'failed'
+            ? t(locale, 'chat.freeQuota.resetFailed')
+            : ''
 
   return (
     <div
@@ -225,6 +326,21 @@ export default function FreeQuotaExhaustedBanner({
         </div>
         <div className="ft-chat-free-quota-hint">
           {t(locale, 'chat.freeQuota.bannerHint')}
+        </div>
+        <div
+          className="ft-chat-free-quota-bar ft-free-quota-bar"
+          role="progressbar"
+          aria-valuenow={usedPct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <div
+            className={`ft-free-quota-bar-fill ft-free-quota-bar-fill--${tone}`}
+            style={{ width: `${usedPct}%` }}
+          />
+        </div>
+        <div className="ft-chat-free-quota-meta">
+          {t(locale, 'chat.freeQuota.usedLeft', { used: usedPct, left: remainingPct })}
         </div>
         {resetSucceeded ? (
           <div className="ft-chat-free-quota-meta ft-chat-free-quota-meta-success">
@@ -242,12 +358,13 @@ export default function FreeQuotaExhaustedBanner({
           </div>
         ) : status ? (
           <div className="ft-chat-free-quota-meta">
-            {t(locale, 'chat.freeQuota.voucherProgress', {
-              available: availableCount,
-              used: redeemedToday,
-              limit: redeemLimit,
-              qualified: qualifiedFriends,
-            })}
+            {t(locale, 'chat.freeQuota.voucherProgress', { available: availableCount })}
+            {expiryYmd
+              ? ` · ${t(locale, 'chat.freeQuota.earliestExpiry', { date: expiryYmd })}`
+              : ''}
+            {pendingCards > 0
+              ? ` · ${t(locale, 'chat.freeQuota.verifyingCount', { count: pendingCards })}`
+              : ''}
           </div>
         ) : null}
         {errorCopy ? (
@@ -272,12 +389,15 @@ export default function FreeQuotaExhaustedBanner({
         ) : null}
       </div>
       <div className="ft-chat-free-quota-actions">
-        {canResetNow ? (
+        {progress ? (
           <Button
             size="small"
             type="primary"
             loading={resetting}
-            disabled={resetting}
+            disabled={!canResetNow || resetting}
+            title={
+              showExhaustedHint ? t(locale, 'chat.freeQuota.availableWhenExhausted') : undefined
+            }
             data-ft-free-quota-reset-btn="1"
             onClick={() => void handleReset()}
           >
@@ -285,6 +405,11 @@ export default function FreeQuotaExhaustedBanner({
               ? t(locale, 'chat.freeQuota.resetting')
               : t(locale, 'chat.freeQuota.resetNow', { count: availableCount })}
           </Button>
+        ) : null}
+        {showExhaustedHint ? (
+          <span className="ft-free-quota-hint">
+            {t(locale, 'chat.freeQuota.availableWhenExhausted')}
+          </span>
         ) : null}
         {canSwitchPaid || showTopup ? (
           <Button
