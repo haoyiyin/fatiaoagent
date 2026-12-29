@@ -452,8 +452,8 @@ check(
 
 // ── Single-model daily token limit → E_MODEL_DAILY_LIMIT ──
 const dailyCopy = (src.match(/E_MODEL_DAILY_LIMIT:\s*\n?\s*'([^']*)'/) || [])[1] ?? ''
-const DAILY_ZH = '本周免费模型滚动额度已用完。可使用重置周额卡立即重置，或切换其他模型后重试。'
-const DAILY_EN = 'Weekly rolling quota reached for this free model. Redeem a weekly reset card to reset immediately, or switch to another model.'
+const DAILY_ZH = '本周免费模型滚动额度已用完。可使用重置卡立即重置，或切换其他模型后重试。'
+const DAILY_EN = 'Weekly rolling quota reached. Redeem a reset card to reset immediately, or switch to another model.'
 check(/\|\s*'E_MODEL_DAILY_LIMIT'/.test(src), 'AgentErrorCode union declares E_MODEL_DAILY_LIMIT')
 check(dailyCopy === DAILY_ZH, 'FRIENDLY_ZH.E_MODEL_DAILY_LIMIT copy matches the spec')
 check(fnBody.includes("code: 'E_MODEL_DAILY_LIMIT'"), 'classifyAgentError returns E_MODEL_DAILY_LIMIT')

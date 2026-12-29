@@ -217,7 +217,6 @@ export default function FreeModelQuotaPill({
   if (!progress) return null
 
   const expiryYmd = formatShortDateYmd(progress.nextExpiringAt)
-  const showExhaustedHint = progress.availableCards > 0 && !progress.isExhausted
   const errorCopy =
     errorCode === 'E_FREE_QUOTA_NOT_EXHAUSTED'
       ? t(locale, 'chat.err.E_FREE_QUOTA_NOT_EXHAUSTED')
@@ -290,11 +289,9 @@ export default function FreeModelQuotaPill({
         <Button
           size="small"
           type="primary"
+          autoInsertSpace={false}
           data-ft-chat-pill-reset-btn="1"
           disabled={!progress.canResetNow || resetting}
-          title={
-            showExhaustedHint ? t(locale, 'chat.freeQuota.availableWhenExhausted') : undefined
-          }
           loading={resetting}
           onClick={() => void handleReset()}
         >
@@ -313,11 +310,6 @@ export default function FreeModelQuotaPill({
             : t(locale, 'chat.freeQuota.copyInviteLink')}
         </Button>
       </div>
-      {showExhaustedHint ? (
-        <div className="ft-free-quota-hint">
-          {t(locale, 'chat.freeQuota.availableWhenExhausted')}
-        </div>
-      ) : null}
     </div>
   )
 
