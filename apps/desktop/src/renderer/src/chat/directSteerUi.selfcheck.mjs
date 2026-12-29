@@ -143,6 +143,46 @@ function between(src, from, to) {
   ok('pre-agentRun Stop guard rolls back + skips agentRun; busy sends pass fromBusy: true')
 }
 
+// A busy steer acks in milliseconds, but HTTP/WebUI can deliver rapid Sends over
+// parallel sockets. runOne must therefore wait (bounded) for the busy ack before
+// releaseFire() so send order stays strict FIFO, while idle runs never wait.
+function strictOrderOk(src) {
+  const raceAt = src.indexOf('await Promise.race([')
+  const releaseAt = src.indexOf('releaseFire()')
+  const resAt = src.indexOf('const res = await runPromise')
+  return raceAt >= 0 && releaseAt > raceAt && resAt > releaseAt
+}
+{
+  const runCall = between(bridge, 'const runPromise = window.api.agentRun', 'const res = await runPromise')
+  const runSpan = `${runCall}const res = await runPromise`
+  const busyAt = runSpan.indexOf('if (wasBusy) {')
+  const raceAt = runSpan.indexOf('await Promise.race([')
+  const releaseAt = runSpan.indexOf('releaseFire()')
+  const clearAt = runSpan.indexOf('window.clearTimeout(fireWaitTimer)')
+  assert.ok(busyAt >= 0, 'busy ack wait is gated on wasBusy (idle runs never wait)')
+  assert.ok(raceAt > busyAt, 'Promise.race sits inside the wasBusy branch')
+  assert.ok(
+    runSpan.includes('runPromise.then(() => undefined, () => undefined)'),
+    'busy ack wait races the in-flight runPromise (never rethrows its rejection)',
+  )
+  assert.match(runSpan, /new Promise<void>\(\(r\) => \{/, 'busy ack wait rides a timer promise')
+  assert.match(runSpan, /fireWaitTimer = window\.setTimeout\(r, 1500\)/, 'busy ack wait is bounded at 1500ms')
+  assert.match(
+    runSpan,
+    /if \(fireWaitTimer !== undefined\) window\.clearTimeout\(fireWaitTimer\)/,
+    'busy ack wait clears its timer once the race settles',
+  )
+  assert.ok(clearAt > raceAt, 'the timer is cleared after the race resolves')
+  assert.ok(releaseAt > clearAt, 'the bounded busy ack wait completes before releaseFire()')
+  assert.ok(strictOrderOk(runSpan), 'releaseFire() stays strictly before `const res = await runPromise`')
+  // Negative control: dropping the bounded ack wait (release immediately after
+  // the fire) lets a rapid second HTTP/WebUI Send overtake the first queued ack.
+  const oldShape = `${runSpan.slice(0, Math.max(busyAt, 0))}releaseFire()\n      const res = await runPromise`
+  assert.equal(oldShape.includes('Promise.race(['), false, 'negative control: shape really drops the wait')
+  assert.equal(strictOrderOk(oldShape), false, 'negative control: unwaited busy release reorders rapid steers')
+  ok('busy steer waits (bounded 1500ms) for its ack before releaseFire; releaseFire stays before the res await')
+}
+
 {
   const warm = between(bridge, 'A direct steer lands while the session is already running', 'const runPromise = window.api.agentRun')
   assert.ok(warm.includes('if (!wasBusy) try {'), 'agentWarmup is skipped while the session is already running')

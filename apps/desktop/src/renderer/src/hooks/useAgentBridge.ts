@@ -3403,6 +3403,20 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         message?: string
         fatiaoCode?: string
       }>
+      if (wasBusy) {
+        // A busy steer acks in milliseconds ({ ok: true, queued: true }). Wait
+        // briefly for its ack before releasing the next send so rapid multi-send
+        // HTTP/WebUI calls cannot overtake each other across parallel sockets
+        // (bounded so a fallback into a fresh run cannot stall subsequent sends).
+        let fireWaitTimer: number | undefined
+        await Promise.race([
+          runPromise.then(() => undefined, () => undefined),
+          new Promise<void>((r) => {
+            fireWaitTimer = window.setTimeout(r, 1500)
+          }),
+        ])
+        if (fireWaitTimer !== undefined) window.clearTimeout(fireWaitTimer)
+      }
       // Next send may fire now — send order preserved by the chain.
       releaseFire()
       const res = await runPromise
