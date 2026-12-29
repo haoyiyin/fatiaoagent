@@ -830,6 +830,7 @@ function check(cond, label) {
     'placeholder interpolation works in shipped dictionaries',
   )
   const cjk = /[\u4e00-\u9fff]/
+  const i18nSrc = readFileSync(join(here, '..', 'i18n', 'i18n.ts'), 'utf8')
   const enKeys = [
     'chat.ads.sponsored',
     'chat.ads.adBadge',
@@ -858,7 +859,6 @@ function check(cond, label) {
     'chat.freeQuota.verifyingCount',
     'chat.freeQuota.resetNote',
     'chat.freeQuota.resetWeeklyNow',
-    'chat.freeQuota.availableWhenExhausted',
     'chat.freeQuota.copyInviteLink',
     'chat.freeQuota.inviteFriends',
     'chat.freeQuota.thisWeekUsed',
@@ -873,6 +873,52 @@ function check(cond, label) {
     enKeys.every((key) => t('zh', key) !== key && t('en', key) !== key),
     'all new keys resolve in zh and en',
   )
+  check(
+    t('zh', 'chat.freeQuota.verifyingCount', { count: 1 }) === '发放中 1 张',
+    'zh verifyingCount reads 发放中 1 张 (no 核实)',
+  )
+  check(t('zh', 'chat.freeQuota.resetWeeklyNow') === '重置', 'zh resetWeeklyNow reads 重置')
+  check(
+    t('zh', 'chat.freeQuota.resetNow', { count: 1 }) === '重置（1）',
+    'zh resetNow reads 重置（1）',
+  )
+  check(
+    t('zh', 'chat.freeQuota.cardsAvailable', { count: 1 }) === '可用重置卡：1 张',
+    'zh cardsAvailable reads 可用重置卡：1 张 (no 周额卡)',
+  )
+  check(
+    t('zh', 'chat.freeQuota.earliestExpiry', { date: '2027-01-28' }) === '2027-01-28 到期',
+    'zh earliestExpiry reads 2027-01-28 到期 (no 最早)',
+  )
+  const quotaSurfaces = [
+    ['FatiaoFreeQuotaCard.tsx', readFileSync(join(here, '..', 'layout', 'FatiaoFreeQuotaCard.tsx'), 'utf8')],
+    ['FreeModelQuotaPill.tsx', readFileSync(join(here, 'FreeModelQuotaPill.tsx'), 'utf8')],
+    ['FreeQuotaExhaustedBanner.tsx', readFileSync(join(here, 'FreeQuotaExhaustedBanner.tsx'), 'utf8')],
+  ]
+  for (const [name, text] of quotaSurfaces) {
+    check(
+      !text.includes('availableWhenExhausted') && !text.includes('showExhaustedHint'),
+      `${name}: zero availableWhenExhausted/showExhaustedHint references`,
+    )
+  }
+  const staleCopyTargets = [
+    ['i18n.ts', i18nSrc],
+    ['zh-hant.json', readFileSync(join(here, '..', 'i18n', 'locales', 'zh-hant.json'), 'utf8')],
+  ]
+  const staleTerms = [
+    '周额卡',
+    '週額卡',
+    '核实发放中',
+    '核實發放中',
+    '立即重置周额',
+    '立即重置週額',
+    '周额度用完后可使用',
+    '週額度用完後可使用',
+  ]
+  for (const [name, text] of staleCopyTargets) {
+    const hits = staleTerms.filter((term) => text.includes(term))
+    check(hits.length === 0, `${name}: zero stale quota copy terms (${hits.join(', ')})`)
+  }
 }
 
 // ── 10. Wave 2 wiring + ad-free OutputPanel + flat CSS block ────────────────
