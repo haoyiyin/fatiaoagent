@@ -57,6 +57,7 @@ import type { AppLocale } from '../i18n/i18n'
 import { t } from '../i18n/i18n'
 import { ModelVendorIcon } from './ModelVendorIcon'
 import { isAddModelValue } from './composerModelOptions'
+import { SHORTCUT_OPEN_MODEL_PICKER_EVENT } from '../shortcuts/shortcutModel'
 import { extractModelPickerProviders, filterModelPickerOptions } from './modelPickerSearch'
 import { placePopupHorizontally } from './popupGeometry'
 
@@ -218,6 +219,15 @@ export function ModelPicker({
     setActive(NONE)
     if (returnFocus) triggerRef.current?.focus()
   }, [])
+
+  useEffect(() => {
+    const onShortcutOpen = (): void => {
+      if (open) closeList(true)
+      else if (options.length > 0) openList()
+    }
+    window.addEventListener(SHORTCUT_OPEN_MODEL_PICKER_EVENT, onShortcutOpen)
+    return () => window.removeEventListener(SHORTCUT_OPEN_MODEL_PICKER_EVENT, onShortcutOpen)
+  }, [closeList, open, openList, options.length])
 
   // Dismiss on a press anywhere outside the picker. The listbox and the level menus
   // are PORTALED to <body> (the composer card clips its children — see the placement

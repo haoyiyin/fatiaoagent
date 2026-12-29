@@ -1283,6 +1283,7 @@ export default function ChatComposer({
           onMentionsChange={handleMentionsChange}
           onSubmitKey={send}
           onPasteFiles={handlePasteFiles}
+          sendKeyMode={settings.sendKeyMode}
         />
       </div>
       {/* ONE bottom toolbar row, card width: plus → attach → `@` (regular session and

@@ -25,13 +25,44 @@ export interface UseGlobalShortcutsOptions {
   enabled?: boolean
 }
 
-function hasOpenBlockingModal(doc: Document): boolean {
+export interface BlockingModalDocumentLike {
+  querySelector?: (selector: string) => unknown
+  querySelectorAll?: (selector: string) => ArrayLike<unknown>
+}
+
+interface BlockingModalElementLike {
+  style?: { display?: string } | null
+  closest?: (selector: string) => BlockingModalElementLike | null
+}
+
+export function hasOpenBlockingModal(
+  doc: Document | BlockingModalDocumentLike | null | undefined,
+): boolean {
+  if (!doc) return false
   try {
-    if (doc.querySelector('[role="dialog"], .ft-oauth-models-backdrop') != null) return true
-    const wraps = doc.querySelectorAll('.ant-modal-wrap')
-    for (const wrap of Array.from(wraps)) {
-      const style = (wrap as HTMLElement).style
-      if (!style || style.display !== 'none') return true
+    const root = doc as BlockingModalDocumentLike
+    const qs = root.querySelector
+    if (typeof qs === 'function' && qs.call(doc, '.ft-oauth-models-backdrop') != null) return true
+    const qsa = root.querySelectorAll
+    if (typeof qsa !== 'function') return false
+    const dialogs = Array.from(qsa.call(doc, '[role="dialog"]') ?? [])
+    for (const raw of dialogs) {
+      const el = raw as BlockingModalElementLike | null
+      if (!el) continue
+      if (el.style?.display === 'none') continue
+      let wrap: BlockingModalElementLike | null = null
+      try {
+        wrap = typeof el.closest === 'function' ? el.closest('.ant-modal-wrap') : null
+      } catch {
+        wrap = null
+      }
+      if (wrap?.style?.display === 'none') continue
+      return true
+    }
+    const wraps = Array.from(qsa.call(doc, '.ant-modal-wrap') ?? [])
+    for (const raw of wraps) {
+      const wrap = raw as BlockingModalElementLike | null
+      if (wrap?.style?.display !== 'none') return true
     }
   } catch {
     return false
