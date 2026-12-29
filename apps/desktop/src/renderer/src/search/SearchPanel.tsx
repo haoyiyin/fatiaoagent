@@ -31,6 +31,7 @@ import { CloseOutlined, SearchOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { subscribeArtifactChanged } from '../state/artifactEvents'
 import { t } from '../i18n/i18n'
+import { SHORTCUT_FOCUS_SEARCH_EVENT } from '../shortcuts/shortcutModel'
 import {
   clampSnippet,
   groupHits,
@@ -87,6 +88,17 @@ export default function SearchPanel({
   const inputRef = useRef<InputRef | null>(null)
   const seqRef = useRef(0)
   const searching = isSearchableQuery(query)
+
+  useEffect(() => {
+    const onShortcutFocus = (): void => {
+      const inp = inputRef.current
+      if (!inp) return
+      inp.focus()
+      inp.input?.select?.()
+    }
+    window.addEventListener(SHORTCUT_FOCUS_SEARCH_EVENT, onShortcutFocus)
+    return () => window.removeEventListener(SHORTCUT_FOCUS_SEARCH_EVENT, onShortcutFocus)
+  }, [])
 
   const grouped = useMemo(() => groupHits(items), [items])
   const flat = useMemo(

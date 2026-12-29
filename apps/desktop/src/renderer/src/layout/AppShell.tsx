@@ -1,7 +1,7 @@
 import { useRef, useState, useCallback, useEffect, type PointerEvent as ReactPointerEvent, lazy, Suspense } from 'react'
-import { Layout, Button, Empty, message as antdMessage } from 'antd'
+import { Layout, Button, Empty, Modal, message as antdMessage } from 'antd'
 import { PlusOutlined } from '@ant-design/icons'
-import LeftSidebar from './LeftSidebar'
+import LeftSidebar, { resolveSessionTitle } from './LeftSidebar'
 import BotRail from './BotRail'
 import ChatPanel from '../chat/ChatPanel'
 import TitleBar from './TitleBar'
@@ -12,12 +12,13 @@ import {
   OPEN_PLUGIN_CONFIG_EVENT,
   OPEN_PLUGIN_PAGE_EVENT,
   OPEN_SETTINGS_MODEL_EVENT,
+  OPEN_SETTINGS_SHORTCUTS_EVENT,
   type OpenSettingsModelDetail,
   type SettingsTabKey,
 } from './settingsNav'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
-import { MAIN_CHAT_ID, DEFAULT_BOT_ID, botIdFromMainChatId, mainChatId } from '../state/mainChat'
+import { MAIN_CHAT_ID, DEFAULT_BOT_ID, botIdFromMainChatId, isMainChat, mainChatId, newSessionId } from '../state/mainChat'
 import { useAgentBridge } from '../hooks/useAgentBridge'
 import { loadLayout, saveLayout } from '../state/storage'
 import { buildBotAvatarPrompt } from '../bots/BotAvatar'
@@ -25,7 +26,18 @@ import { DEFAULT_OVERLAY_PCT, clampOverlayPct, hostWidthForWindow } from './over
 import { shouldCollapseOutputOnEscape } from './overlayEscape'
 import { FATIAOAI_OAUTH_PROVIDER_ID } from './quotaRingModel'
 import type { LayoutState } from '../types/session'
-import { requestComposerFill } from '../chat/composerFocus'
+import { requestComposerFill, requestComposerFocus } from '../chat/composerFocus'
+import { buildSidebarRows } from '../state/sidebarRows'
+import { isBackgroundSessionId } from '../state/sessionCap'
+import { useGlobalThinkingLevel } from '../chat/ThinkingLevelPicker'
+import { THINKING_UI_LEVELS, thinkingLevelLabelKey } from '../chat/thinkingLevelPickerModel'
+import {
+  SHORTCUT_FOCUS_SEARCH_EVENT,
+  SHORTCUT_OPEN_MODEL_PICKER_EVENT,
+  SHORTCUT_RENAME_SESSION_EVENT,
+  type ShortcutActionId,
+} from '../shortcuts/shortcutModel'
+import { useGlobalShortcuts, type ShortcutHandlers } from '../shortcuts/useGlobalShortcuts'
 import { t } from '../i18n/i18n'
 import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/SlotHost'
 import { createCompletionChimeListener } from '../chat/completionChime'
@@ -66,7 +78,8 @@ function isValidSizes(sizes: number[]): sizes is [number, number] {
 }
 
 export default function AppShell(): JSX.Element {
-  const { settings, theme } = useSettings()
+  const { settings, theme, setTheme, setLastPermissionMode } = useSettings()
+  const { level: thinkingLevel, setLevel: setThinkingLevel } = useGlobalThinkingLevel()
   const { store, dispatch } = useSession()
   const { onSend, onStop, running, messageQueue, queueHeld, updateQueuedMessage, cancelQueuedMessage, editAndRerun, promoteQueuedMessage, pendingApprovals, onRespondApproval } = useAgentBridge({
     onUploadWarnings: (warnings) => {
@@ -111,6 +124,9 @@ export default function AppShell(): JSX.Element {
     dispatch({ type: 'session/setActiveBot', botId: railBots[0].id })
   }, [botsLoading, railBots, activeBotId, dispatch])
   const [createBotOpen, setCreateBotOpen] = useState(false)
+  const [deleteSessionTarget, setDeleteSessionTarget] = useState<{ id: string; title: string; sessionDir?: string | null } | null>(null)
+  const [deletingSession, setDeletingSession] = useState(false)
+  const shortcutBrowserCreatingRef = useRef(false)
   const { options: modelOptions } = useChatModelOptions()
   const peerBots = railBots.filter((b) => b.id !== activeBotId)
   // issue #233: an artifact search hit opens the Library with the query seeded.
@@ -431,6 +447,12 @@ export default function AppShell(): JSX.Element {
     return () => window.removeEventListener(OPEN_SETTINGS_MODEL_EVENT, onOpenSettingsModel)
   }, [enterSettings])
 
+  useEffect(() => {
+    const onOpenSettingsShortcuts = () => enterSettings('shortcuts')
+    window.addEventListener(OPEN_SETTINGS_SHORTCUTS_EVENT, onOpenSettingsShortcuts)
+    return () => window.removeEventListener(OPEN_SETTINGS_SHORTCUTS_EVENT, onOpenSettingsShortcuts)
+  }, [enterSettings])
+
   const consumeOAuthLoginIntent = useCallback(() => setOauthLoginIntent(null), [])
   const consumeOAuthTopupIntent = useCallback(() => setOauthTopupIntent(null), [])
 
@@ -625,6 +647,329 @@ export default function AppShell(): JSX.Element {
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [showOverlay, handleCollapseOutput])
+
+  const confirmDeleteSession = async (): Promise<void> => {
+    if (!deleteSessionTarget || deletingSession) return
+    const target = store.sessions.find((s) => s.id === deleteSessionTarget.id)
+    if (target?.running) {
+      antdMessage.error(t(settings.locale, 'nav.err.running'))
+      setDeleteSessionTarget(null)
+      return
+    }
+    const userSessions = store.sessions.filter((s) => !isBackgroundSessionId(s.id))
+    const goesToHero =
+      userSessions.length <= 1 ||
+      (store.activeSessionId === deleteSessionTarget.id && userSessions.length === 1)
+    setDeletingSession(true)
+    try {
+      let raw: unknown
+      try {
+        raw = await window.api.sessionDeleteDir({
+          sessionId: deleteSessionTarget.id,
+          ...(deleteSessionTarget.sessionDir ? { relativeDir: deleteSessionTarget.sessionDir } : {}),
+        })
+      } catch {
+        antdMessage.error(t(settings.locale, 'automation.deleteFail'))
+        return
+      }
+      if (raw && typeof raw === 'object' && 'ok' in raw && (raw as { ok: boolean }).ok === false) {
+        const m = (raw as { message?: string }).message ?? ''
+        const fc = (raw as { fatiaoCode?: string }).fatiaoCode
+        const code = fc ?? m
+        antdMessage.error(
+          t(settings.locale, code === 'E_SESSION_RUNNING' ? 'nav.err.running' : 'automation.deleteFail'),
+        )
+        return
+      }
+      dispatch({ type: 'session/delete', sessionId: deleteSessionTarget.id })
+      setDeleteSessionTarget(null)
+      if (goesToHero) requestComposerFocus()
+    } finally {
+      setDeletingSession(false)
+    }
+  }
+
+  const stepSession = (delta: -1 | 1): boolean => {
+    const { mainChat, rows } = buildSidebarRows(store.sessions, {
+      activeSessionId: store.activeSessionId,
+      botId: activeBotId,
+      locale: settings.locale,
+    })
+    const ordered = [...(mainChat ? [mainChat] : []), ...rows]
+    if (ordered.length <= 1) return false
+    const idx = ordered.findIndex((s) => s.id === store.activeSessionId)
+    const nextIdx =
+      idx < 0
+        ? delta > 0
+          ? 0
+          : ordered.length - 1
+        : (idx + delta + ordered.length) % ordered.length
+    dispatch({ type: 'session/select', sessionId: ordered[nextIdx].id })
+    setMainView('chat')
+    requestComposerFocus()
+    return true
+  }
+
+  const shortcutHandlers: ShortcutHandlers = {
+    'chat.newSession': () => {
+      dispatch({ type: 'session/create', sessionId: newSessionId(), botId: activeBotId })
+      setMainView('chat')
+      requestComposerFocus()
+    },
+    'chat.mainChat': () => {
+      dispatch({ type: 'session/select', sessionId: mainChatId(activeBotId) })
+      setMainView('chat')
+      requestComposerFocus()
+    },
+    'chat.prevSession': () => stepSession(-1),
+    'chat.nextSession': () => stepSession(1),
+    'chat.focusComposer': () => {
+      if (mainView !== 'chat') setMainView('chat')
+      requestComposerFocus()
+      window.setTimeout(() => requestComposerFocus(), 40)
+    },
+    'chat.stopGeneration': () => {
+      if (!running) return false
+      onStop()
+    },
+    'chat.openModelPicker': () => {
+      if (mainView !== 'chat') {
+        setMainView('chat')
+        window.setTimeout(
+          () => window.dispatchEvent(new Event(SHORTCUT_OPEN_MODEL_PICKER_EVENT)),
+          60,
+        )
+      } else {
+        window.dispatchEvent(new Event(SHORTCUT_OPEN_MODEL_PICKER_EVENT))
+      }
+    },
+    'chat.cycleThinkingLevel': () => {
+      const idx = THINKING_UI_LEVELS.indexOf(thinkingLevel)
+      const next = THINKING_UI_LEVELS[(idx + 1 + THINKING_UI_LEVELS.length) % THINKING_UI_LEVELS.length]
+      void setThinkingLevel(next)
+      antdMessage.info(
+        t(settings.locale, 'shortcuts.toast.thinkingChanged', {
+          level: t(settings.locale, thinkingLevelLabelKey(next)),
+        }),
+      )
+    },
+    'chat.togglePermissionMode': () => {
+      const sessionPm = activeSession?.permissionMode
+      const sessionApprovals =
+        sessionPm && typeof sessionPm === 'object' && (sessionPm.approvals === 'skip' || sessionPm.approvals === 'auto')
+          ? sessionPm.approvals
+          : null
+      const lastPm = settings.lastPermissionMode
+      const current: 'auto' | 'skip' =
+        sessionApprovals ??
+        (lastPm && typeof lastPm === 'object' && lastPm.approvals === 'skip' ? 'skip' : 'auto')
+      const next = { approvals: current === 'skip' ? ('auto' as const) : ('skip' as const) }
+      if (store.activeSessionId) {
+        dispatch({ type: 'session/setPermissionMode', sessionId: store.activeSessionId, permissionMode: next })
+      }
+      setLastPermissionMode(next)
+      antdMessage.info(
+        t(
+          settings.locale,
+          next.approvals === 'skip' ? 'shortcuts.toast.permissionSkip' : 'shortcuts.toast.permissionAuto',
+        ),
+      )
+    },
+    'chat.copyLastReply': () => {
+      const last = [...(activeSession?.messages ?? [])]
+        .reverse()
+        .find(
+          (m) => m.role === 'assistant' && typeof m.content === 'string' && m.content.trim().length > 0,
+        )
+      if (!last) {
+        antdMessage.info(t(settings.locale, 'shortcuts.toast.noReplyToCopy'))
+        return
+      }
+      void navigator.clipboard
+        ?.writeText(last.content)
+        .then(() => antdMessage.success(t(settings.locale, 'chat.copied')))
+        .catch(() => {})
+    },
+    'chat.renameSession': () => {
+      const sid = store.activeSessionId
+      if (!sid) {
+        antdMessage.info(t(settings.locale, 'shortcuts.toast.needActiveSession'))
+        return
+      }
+      if (isMainChat(sid)) {
+        antdMessage.info(t(settings.locale, 'shortcuts.toast.cannotRenameMain'))
+        return
+      }
+      if (rightExpanded) setRightExpanded(false)
+      if (layout.siderCollapsed) handleCollapse(false)
+      if (mainView !== 'chat') setMainView('chat')
+      const sidebarMounted = !layout.siderCollapsed && !isExpanded
+      const fireRename = () => {
+        window.dispatchEvent(
+          new CustomEvent(SHORTCUT_RENAME_SESSION_EVENT, { detail: { sessionId: sid } }),
+        )
+      }
+      if (sidebarMounted) fireRename()
+      else window.setTimeout(fireRename, 60)
+    },
+    'chat.deleteSession': () => {
+      const sid = store.activeSessionId
+      if (!sid) {
+        antdMessage.info(t(settings.locale, 'shortcuts.toast.needActiveSession'))
+        return
+      }
+      if (isMainChat(sid)) {
+        antdMessage.info(t(settings.locale, 'shortcuts.toast.cannotDeleteMain'))
+        return
+      }
+      if (activeSession?.running) {
+        antdMessage.error(t(settings.locale, 'nav.err.running'))
+        return
+      }
+      setDeleteSessionTarget({
+        id: sid,
+        title: resolveSessionTitle(activeSession?.title, settings.locale),
+        sessionDir: activeSession?.sessionDir,
+      })
+    },
+    'nav.search': () => {
+      const sidebarHidden = layout.siderCollapsed || isExpanded
+      if (isExpanded) setRightExpanded(false)
+      if (layout.siderCollapsed) handleCollapse(false)
+      window.dispatchEvent(new Event(SHORTCUT_FOCUS_SEARCH_EVENT))
+      if (sidebarHidden) {
+        window.setTimeout(() => window.dispatchEvent(new Event(SHORTCUT_FOCUS_SEARCH_EVENT)), 60)
+      }
+    },
+    'nav.settings': () => {
+      if (mainView === 'settings') closeSettings()
+      else enterSettings('general')
+    },
+    'nav.shortcuts': () => {
+      if (mainView === 'settings' && settingsTab === 'shortcuts') closeSettings()
+      else enterSettings('shortcuts')
+    },
+    'nav.toggleSidebar': () => {
+      if (isExpanded) handleToggleExpand()
+      else handleCollapse(!layout.siderCollapsed)
+    },
+    'nav.toggleOutput': () => {
+      if (mainView !== 'chat') {
+        setMainView('chat')
+        if (store.activeSessionId) handleShowOutput()
+        return
+      }
+      if (outputVisible) handleCollapseOutput()
+      else if (store.activeSessionId) handleShowOutput()
+      else antdMessage.info(t(settings.locale, 'shortcuts.toast.needActiveSession'))
+    },
+    'nav.expandOutput': () => {
+      if (mainView !== 'chat' || (!store.activeSessionId && !activeArtifactTabId)) return false
+      if (!outputVisible) handleShowOutput()
+      handleToggleExpand()
+    },
+    'nav.newBrowserTab': () => {
+      const sid = store.activeSessionId
+      if (!sid) {
+        antdMessage.info(t(settings.locale, 'shortcuts.toast.needActiveSession'))
+        return
+      }
+      if (shortcutBrowserCreatingRef.current) return
+      if ((activeSession?.openedBrowserTabs?.length ?? 0) >= 8) {
+        antdMessage.warning(t(settings.locale, 'output.browserTabCap'))
+        return
+      }
+      shortcutBrowserCreatingRef.current = true
+      setMainView('chat')
+      handleShowOutput()
+      void window.api.browser
+        .create({ botId: activeBotId })
+        .then((res) => {
+          if (!res.ok) {
+            antdMessage.warning(res.message || t(settings.locale, 'chat.unknownError'))
+            return
+          }
+          const tabId = res.value?.tabId
+          if (!tabId) return
+          dispatch({
+            type: 'ui/openBrowserTab',
+            sessionId: sid,
+            tab: { id: tabId, title: res.value?.state?.title ?? '', url: res.value?.state?.url ?? '' },
+          })
+        })
+        .catch((err: unknown) => {
+          antdMessage.warning(err instanceof Error ? err.message : String(err))
+        })
+        .finally(() => {
+          shortcutBrowserCreatingRef.current = false
+        })
+    },
+    'nav.openComputerTab': () => {
+      const sid = store.activeSessionId
+      if (!sid) {
+        antdMessage.info(t(settings.locale, 'shortcuts.toast.needActiveSession'))
+        return
+      }
+      const desktopView = window.fatiao?.desktopView
+      const statusPromise = desktopView?.containerStatus?.({ botId: activeBotId })
+      if (!statusPromise) {
+        antdMessage.warning(t(settings.locale, 'output.computerUnavailable'))
+        return
+      }
+      void statusPromise
+        .then((res) => {
+          if (res?.ok && res.value?.dockerAvailable) {
+            setMainView('chat')
+            handleShowOutput()
+            dispatch({ type: 'ui/openComputerTab', sessionId: sid, botId: activeBotId })
+          } else {
+            antdMessage.warning(t(settings.locale, 'output.computerUnavailable'))
+          }
+        })
+        .catch(() => {
+          antdMessage.warning(t(settings.locale, 'output.computerUnavailable'))
+        })
+    },
+    'nav.toggleTheme': () => {
+      setTheme(theme === 'dark' ? 'light' : 'dark')
+    },
+    'nav.botConfig': () => {
+      setMainView(mainView === 'botconfig' ? 'chat' : 'botconfig')
+    },
+    'nav.activity': () => handleMainViewChange('activity'),
+    'nav.library': () => handleMainViewChange('library'),
+    'nav.marketplace': () => handleMainViewChange('marketplace'),
+    'nav.market': () => handleMainViewChange('market'),
+    'nav.newBot': () => setCreateBotOpen(true),
+    'bot.prev': () => {
+      if (railBots.length <= 1) return false
+      const idx = railBots.findIndex((b) => b.id === activeBotId)
+      handleSelectBot(railBots[idx <= 0 ? railBots.length - 1 : idx - 1].id)
+      return true
+    },
+    'bot.next': () => {
+      if (railBots.length <= 1) return false
+      const idx = railBots.findIndex((b) => b.id === activeBotId)
+      handleSelectBot(railBots[idx < 0 ? 0 : (idx + 1) % railBots.length].id)
+      return true
+    },
+  }
+
+  for (let n = 1; n <= 9; n += 1) {
+    const actionId = `bot.switch${n}` as ShortcutActionId
+    shortcutHandlers[actionId] = () => {
+      const target = railBots[n - 1]
+      if (!target) return false
+      handleSelectBot(target.id)
+      return true
+    }
+  }
+
+  useGlobalShortcuts({
+    overrides: settings.shortcuts,
+    platform: window.api?.platform,
+    handlers: shortcutHandlers,
+  })
 
   const chatPanel = (
     <ChatPanel
@@ -860,6 +1205,23 @@ export default function AppShell(): JSX.Element {
         </>
       ) : null}
       {createBotOpen ? (<Suspense fallback={null}><CreateBotModal open={createBotOpen} locale={settings.locale} modelOptions={modelOptions} bots={bots} onCancel={() => setCreateBotOpen(false)} onCreated={(bot) => { setCreateBotOpen(false); refreshBots(); dispatch({ type: 'session/setActiveBot', botId: bot.id }); setMainView('chat'); }} /></Suspense>) : null}
+      <Modal
+        open={Boolean(deleteSessionTarget)}
+        destroyOnHidden
+        centered
+        title={t(settings.locale, 'shortcuts.deleteSession.title')}
+        okText={t(settings.locale, 'common.delete')}
+        cancelText={t(settings.locale, 'common.cancel')}
+        okButtonProps={{ danger: true, loading: deletingSession }}
+        onOk={() => void confirmDeleteSession()}
+        onCancel={() => {
+          if (!deletingSession) setDeleteSessionTarget(null)
+        }}
+      >
+        {deleteSessionTarget
+          ? t(settings.locale, 'shortcuts.deleteSession.desc', { title: deleteSessionTarget.title })
+          : null}
+      </Modal>
     </div>
   )
 }

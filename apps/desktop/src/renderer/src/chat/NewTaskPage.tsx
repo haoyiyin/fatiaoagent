@@ -113,6 +113,9 @@ export default function NewTaskPage({ onSubmit, peerBots, botDefaultModel = null
   const [permissionMode, setPermissionMode] = useState<SessionPermissionMode>(
     lastPermissionMode ?? { approvals: 'auto' },
   )
+  useEffect(() => {
+    if (lastPermissionMode) setPermissionMode(lastPermissionMode)
+  }, [lastPermissionMode])
   const [modelVal, setModelVal] = useState<string | undefined>(() =>
     modelValueFromOverride(botDefaultModel ?? lastChatModel ?? null),
   )
@@ -143,7 +146,7 @@ export default function NewTaskPage({ onSubmit, peerBots, botDefaultModel = null
   //
   // Module scope, NOT a per-mount ref: this page unmounts whenever the user
   // switches views mid-draft, and a ref would hand the next attach a fresh id —
-  // one visible draft then became two session folders (issue #6: the second 📎
+  // one visible draft then became two session folders (issue #6: the second paperclip
   // after a page switch created a second, identically-titled session).
   // (draft sid state lives in `pendingDraftSid` at module scope)
   const { options, loginPromptOptions, refreshFatiaoAi } = useChatModelOptions()
@@ -543,7 +546,7 @@ export default function NewTaskPage({ onSubmit, peerBots, botDefaultModel = null
       clearHeroDraft()
       textRef.current = ''
       pendingDraftSid = null
-      // Explicit user gesture (📎 → upload resolved → session/create switches the
+      // Explicit user gesture (paperclip -> upload resolved -> session/create switches the
       // view to ChatComposer). The request is stamped + dispatched here and consumed
       // ONCE by the composer that mounts; nothing focus-related runs on render.
       requestComposerFocus()
@@ -654,6 +657,7 @@ export default function NewTaskPage({ onSubmit, peerBots, botDefaultModel = null
           onAttachmentsChange={handleAttachmentsChange}
           onMentionsChange={handleMentionsChange}
           onSubmitKey={send}
+          sendKeyMode={settings.sendKeyMode}
         />
       </div>
       {/* ONE bottom toolbar row, card width: plus → attach → `@` | model → the right
