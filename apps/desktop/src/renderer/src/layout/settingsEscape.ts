@@ -74,7 +74,7 @@ export function hasOpenAntdOverlay(root: { querySelector: (sel: string) => unkno
   }
 }
 
-export const SETTINGS_MODAL_SELECTOR = '[role="dialog"], .ft-oauth-models-backdrop, [data-ft-model-form="open"]'
+export const SETTINGS_MODAL_SELECTOR = '[role="dialog"], .ft-oauth-models-backdrop, [data-ft-model-form="open"], [data-ft-shortcut-recording="1"]'
 
 /** Escape at the panel root closes it unless a text field, an open overlay, or a modal/form owns the key. */
 export function shouldCloseSettingsOnEscape(

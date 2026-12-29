@@ -40,7 +40,7 @@ import {
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
-import { DEFAULT_BOT_ID, mainChatId, newSessionId } from '../state/mainChat'
+import { DEFAULT_BOT_ID, isMainChat, mainChatId, newSessionId } from '../state/mainChat'
 import { groupByProject } from '../state/sidebarRows'
 import { expandGroupsForSearch, normalizeProjectPathKey } from '../state/sidebarRows'
 import type { ProjectGroup } from '../state/sidebarRows'
@@ -53,6 +53,7 @@ import {
   mainChatAfterBotDelete,
   nextBotAfterDelete,
 } from '../bots/botConfigModel'
+import { SHORTCUT_RENAME_SESSION_EVENT } from '../shortcuts/shortcutModel'
 import { HostSlotOutlet } from '../slots/SlotHost'
 import type { MainView } from './mainView'
 import { BotAvatar } from '../bots/BotAvatar'
@@ -592,6 +593,18 @@ export default function LeftSidebar({
     setRenamingId(null)
   }
 
+  useEffect(() => {
+    const onShortcutRename = (event: Event): void => {
+      const sessionId = (event as CustomEvent<{ sessionId?: unknown }>).detail?.sessionId
+      if (typeof sessionId !== 'string' || !sessionId || isMainChat(sessionId)) return
+      const sessionRow = store.sessions.find((s) => s.id === sessionId)
+      if (!sessionRow) return
+      startRename(sessionId, resolveSessionTitle(sessionRow.title, locale))
+    }
+    window.addEventListener(SHORTCUT_RENAME_SESSION_EVENT, onShortcutRename)
+    return () => window.removeEventListener(SHORTCUT_RENAME_SESSION_EVENT, onShortcutRename)
+  }, [store.sessions, locale])
+
   const commitRename = (sessionId: string, raw: string) => {
     clearSessionFocusTimer()
     setComposerFocusSuppressed(false)
@@ -1030,7 +1043,7 @@ export default function LeftSidebar({
                       }
                     }}
                   >
-                    <span style={{ transform: isExpanded ? 'rotate(90deg)' : 'rotate(0deg)', transition: 'transform var(--ft-ease)', display: 'inline-block', fontSize: 10 }}>▶</span>
+                    <span style={{ transform: isExpanded ? 'rotate(90deg)' : 'rotate(0deg)', transition: 'transform var(--ft-ease)', display: 'inline-block', fontSize: 10 }}>▸</span>
                     {projectRenamePath === groupPath ? (
                       <Input
                         size="small"

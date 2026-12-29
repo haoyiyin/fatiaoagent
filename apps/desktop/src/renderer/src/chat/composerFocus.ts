@@ -1,3 +1,5 @@
+import type { SendKeyMode } from '../shortcuts/shortcutModel'
+
 /** Fired when shell wants chat composer caret (new task / delete last / view hop). */
 export const FOCUS_COMPOSER_EVENT = 'fatiao:focus-composer'
 
@@ -70,6 +72,18 @@ export function requestComposerFocus(): void {
   })
 }
 
+/**
+ * Focus composer from an explicit keyboard shortcut (e.g. Shift+Escape, Mod+N).
+ * Unlike sidebar pointer timers, a keyboard shortcut is a fresh user gesture and
+ * must not be dropped because an outside pointer-down happened < 600ms ago.
+ */
+export function requestComposerFocusFromShortcut(): void {
+  if (suppressed) return
+  lastPointerWasOutsideComposer = false
+  lastPointerDownAt = 0
+  requestComposerFocus()
+}
+
 export function requestComposerFill(text: string): void {
   window.dispatchEvent(new CustomEvent(FILL_COMPOSER_EVENT, { detail: { text } }))
   requestComposerFocus()
@@ -95,18 +109,21 @@ export type ComposerKeyIntent = 'native' | 'submit' | 'escape'
  * single-key delete of a FULL selection IS the native command, so intercepting it
  * (preventDefault) is what turned "select all + Delete" into per-character deletes.
  */
-export function composerKeyIntent(e: {
-  key: string
-  shiftKey?: boolean
-  ctrlKey?: boolean
-  metaKey?: boolean
-  altKey?: boolean
-}): ComposerKeyIntent {
+export function composerKeyIntent(
+  e: {
+    key: string
+    shiftKey?: boolean
+    ctrlKey?: boolean
+    metaKey?: boolean
+    altKey?: boolean
+  },
+  sendKeyMode: SendKeyMode = 'enter',
+): ComposerKeyIntent {
   // Any modifier chord belongs to the platform (Ctrl/Cmd+A select-all, Cmd+Backspace,
   // Alt+Arrow word-jump, …) — EXCEPT the historical Ctrl/Cmd+Enter submit chord.
   if (e.ctrlKey || e.metaKey) return e.key === 'Enter' && !e.shiftKey ? 'submit' : 'native'
   if (e.altKey) return 'native'
-  if (e.key === 'Enter' && !e.shiftKey) return 'submit'
+  if (e.key === 'Enter' && !e.shiftKey) return sendKeyMode === 'mod-enter' ? 'native' : 'submit'
   if (e.key === 'Escape') return 'escape'
   return 'native'
 }

@@ -10998,3 +10998,310 @@ html[data-platform="darwin"] .ft-bot-rail {
   object-fit: cover;
   border-radius: var(--ft-radius-sm);
 }
+
+/* ── Keyboard shortcuts settings (Settings ▸ Shortcuts) ── */
+.ft-shortcuts-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: var(--ft-text);
+}
+.ft-shortcuts-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ft-shortcuts-header-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.ft-shortcuts-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ft-text-title);
+}
+.ft-shortcuts-subtitle {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ft-text-secondary);
+}
+.ft-shortcuts-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ft-shortcuts-badge {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 2px;
+  padding-inline: 8px;
+  border: var(--ft-border);
+  border-color: var(--ft-primary);
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-accent-soft);
+  color: var(--ft-primary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.ft-shortcuts-send-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-surface);
+}
+.ft-shortcuts-send-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ft-text-title);
+}
+.ft-shortcuts-search-row {
+  display: flex;
+  width: 100%;
+}
+.ft-shortcuts-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.ft-shortcuts-search-input {
+  width: 100%;
+  min-width: 0;
+  padding-block: 8px;
+  padding-inline: 10px 38px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-code);
+  color: var(--ft-text);
+  font: inherit;
+  font-size: 13px;
+  transition: border-color var(--ft-ease), background-color var(--ft-ease);
+}
+.ft-shortcuts-search-input::placeholder {
+  color: var(--ft-text-muted);
+}
+.ft-shortcuts-search-input:focus {
+  outline: none;
+  border-color: var(--ft-focus);
+  background: var(--ft-bg-surface);
+}
+.ft-shortcuts-search-btn {
+  position: absolute;
+  inset-inline-end: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--ft-radius-sm);
+  background: transparent;
+  color: var(--ft-text-secondary);
+  cursor: pointer;
+  transition: background-color var(--ft-ease), color var(--ft-ease);
+}
+.ft-shortcuts-search-btn:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
+.ft-shortcuts-search-btn:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+}
+.ft-shortcuts-error {
+  padding-block: 8px;
+  padding-inline: 10px;
+  border: var(--ft-border);
+  border-color: var(--ft-danger);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-danger-bg);
+  color: var(--ft-danger-text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.ft-shortcuts-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.ft-shortcuts-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ft-shortcuts-category {
+  margin: 0;
+  padding-inline: 2px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ft-text-title);
+}
+.ft-shortcuts-group-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-surface);
+  overflow: hidden;
+}
+.ft-shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 9px;
+  padding-inline: 14px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  transition: background-color var(--ft-ease);
+}
+.ft-shortcut-row + .ft-shortcut-row {
+  border-top: var(--ft-border);
+}
+.ft-shortcut-row:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-shortcut-row[data-ft-shortcut-customized="1"] {
+  background: var(--ft-accent-soft);
+}
+.ft-shortcut-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--ft-text);
+}
+.ft-shortcut-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.ft-shortcut-keybtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 44px;
+  min-height: 28px;
+  padding-block: 2px;
+  padding-inline: 8px;
+  border: var(--ft-border);
+  border-color: transparent;
+  border-radius: var(--ft-radius-sm);
+  background: transparent;
+  color: var(--ft-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color var(--ft-ease), border-color var(--ft-ease), color var(--ft-ease);
+}
+.ft-shortcut-keybtn:hover {
+  background: var(--ft-bg-hover);
+  border-color: var(--ft-border-strong-color);
+}
+.ft-shortcut-keybtn:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+}
+.ft-shortcut-keybtn[data-ft-shortcut-recording="1"],
+.ft-shortcut-keybtn.is-recording {
+  border-color: var(--ft-primary);
+  background: var(--ft-accent-soft);
+  color: var(--ft-primary);
+  min-width: 96px;
+  justify-content: center;
+}
+.ft-shortcut-keybtn.is-customized {
+  border-color: var(--ft-primary);
+  background: var(--ft-bg-surface);
+}
+.ft-shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  direction: ltr;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+.ft-shortcut-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding-block: 0;
+  padding-inline: 7px;
+  border: var(--ft-border-strong);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-code);
+  color: var(--ft-text-title);
+  font-family: var(--ft-mono);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+}
+.ft-shortcut-recording-label {
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+}
+.ft-shortcut-unbound {
+  font-size: 12px;
+  color: var(--ft-text-muted);
+}
+.ft-shortcut-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--ft-radius-sm);
+  background: transparent;
+  color: var(--ft-text-secondary);
+  cursor: pointer;
+  transition: background-color var(--ft-ease), color var(--ft-ease);
+}
+.ft-shortcut-icon-btn:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
+.ft-shortcut-icon-btn:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+}
+.ft-shortcuts-empty {
+  padding-block: 24px;
+  padding-inline: 12px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-muted);
+  color: var(--ft-text-secondary);
+  font-size: 13px;
+  text-align: center;
+}
+.ft-shortcuts-conflict,
+.ft-shortcuts-reset-confirm {
+  color: var(--ft-text);
+  font-size: 13px;
+  line-height: 1.6;
+}

@@ -10,6 +10,7 @@ import type { ClipboardEvent, FormEvent, KeyboardEvent } from 'react'
 
 import type { Attachment, RefSegment } from '../types/session'
 import type { BotMentionToken } from '../bots/mentions'
+import type { SendKeyMode } from '../shortcuts/shortcutModel'
 import { composerChipsSatisfied, composerKeyIntent, shouldKeepComposerRange } from './composerFocus'
 
 export interface RefChip {
@@ -58,6 +59,7 @@ interface RefChipInputProps {
   onMentionsChange?: (mentions: BotMentionToken[]) => void
   onSubmitKey?: () => void
   onEscapeKey?: () => void
+  sendKeyMode?: SendKeyMode
   showKbChips?: boolean
   /**
    * QA-1029b lane D: a paste that carries FILES (a clipboard image) hands them
@@ -295,7 +297,7 @@ function appendText(parent: Node, text: string): void {
 
 export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
   function RefChipInput(
-    { initialText = '', initialSegments, kbIds = [], kbOptions = [], placeholder, onTextChange, onComposingChange, onKbIdsChange, onAttachmentsChange, onMentionsChange, onSubmitKey, onEscapeKey, showKbChips = true, onPasteFiles },
+    { initialText = '', initialSegments, kbIds = [], kbOptions = [], placeholder, onTextChange, onComposingChange, onKbIdsChange, onAttachmentsChange, onMentionsChange, onSubmitKey, onEscapeKey, sendKeyMode, showKbChips = true, onPasteFiles },
     ref,
   ) {
     const rootRef = useRef<HTMLDivElement>(null)
@@ -330,6 +332,8 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
   const onEscapeRef = useRef(onEscapeKey)
     const onPasteFilesRef = useRef(onPasteFiles)
     const onMentionsChangeRef = useRef(onMentionsChange)
+    const sendKeyModeRef = useRef<SendKeyMode>(sendKeyMode ?? 'enter')
+    sendKeyModeRef.current = sendKeyMode ?? 'enter'
 
     useLayoutEffect(() => {
       const root = rootRef.current
@@ -994,7 +998,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         // native edit command already removes a FULL selection in ONE key event,
         // and preventDefault there was what made "select all, press Delete" delete
         // one character at a time.
-        const intent = composerKeyIntent(e)
+        const intent = composerKeyIntent(e, sendKeyModeRef.current)
         if (intent === 'submit') {
           e.preventDefault()
           onSubmitKeyRef.current?.()

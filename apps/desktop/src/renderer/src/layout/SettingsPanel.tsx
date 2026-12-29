@@ -8,6 +8,7 @@ import {
   GlobalOutlined,
   SafetyCertificateOutlined,
   SoundOutlined,
+  MacCommandOutlined,
 } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t, listLocales, subscribeLocales, localeDisplayName } from '../i18n/i18n'
@@ -15,6 +16,7 @@ import type { AppLocale } from '../i18n/i18n'
 import type { ThemeMode } from '../types/settings'
 import AboutSection from './AboutSection'
 import ApprovalSettingsSection from './ApprovalSettingsSection'
+import ShortcutsSettingsSection from './ShortcutsSettingsSection'
 import { CustomModelsSection } from './CustomModelsSection'
 import { OAuthProvidersSection } from './OAuthProvidersSection'
 import type { SettingsTabKey } from './settingsNav'
@@ -135,6 +137,7 @@ export default function SettingsPanel({
             options={[
               { label: t(locale, 'settings.tabGeneral'), value: 'general', icon: <SettingOutlined /> },
               { label: t(locale, 'settings.tabModel'), value: 'model', icon: <CloudOutlined /> },
+              { label: t(locale, 'settings.tabShortcuts'), value: 'shortcuts', icon: <MacCommandOutlined /> },
               { label: t(locale, 'settings.tabAbout'), value: 'about', icon: <InfoCircleOutlined /> },
               ...tabEntries.map((entry) => ({
                 label: <HostSlotOutlet name="settings.tab" opts={{ filterId: entry.id }} />,
@@ -279,6 +282,8 @@ export default function SettingsPanel({
             />
             <CustomModelsSection />
           </>
+        ) : tab === 'shortcuts' ? (
+          <ShortcutsSettingsSection />
         ) : (
           activePluginId ? (
             <HostSlotOutlet name="settings.tab" opts={{ filterId: activePluginId }} />

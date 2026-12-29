@@ -31,6 +31,7 @@ import { CloseOutlined, SearchOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { subscribeArtifactChanged } from '../state/artifactEvents'
 import { t } from '../i18n/i18n'
+import { SHORTCUT_FOCUS_SEARCH_EVENT } from '../shortcuts/shortcutModel'
 import {
   clampSnippet,
   groupHits,
@@ -87,6 +88,17 @@ export default function SearchPanel({
   const inputRef = useRef<InputRef | null>(null)
   const seqRef = useRef(0)
   const searching = isSearchableQuery(query)
+
+  useEffect(() => {
+    const onShortcutFocus = (): void => {
+      const inp = inputRef.current
+      if (!inp) return
+      inp.focus()
+      inp.input?.select?.()
+    }
+    window.addEventListener(SHORTCUT_FOCUS_SEARCH_EVENT, onShortcutFocus)
+    return () => window.removeEventListener(SHORTCUT_FOCUS_SEARCH_EVENT, onShortcutFocus)
+  }, [])
 
   const grouped = useMemo(() => groupHits(items), [items])
   const flat = useMemo(
@@ -185,7 +197,7 @@ export default function SearchPanel({
   const onInputKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       if (e.nativeEvent.isComposing || e.keyCode === 229) return
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault()
         onClose()
         return
@@ -203,7 +215,7 @@ export default function SearchPanel({
 
   const onRowKeyDown = useCallback(
     (e: React.KeyboardEvent, index: number) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault()
         onClose()
         return
