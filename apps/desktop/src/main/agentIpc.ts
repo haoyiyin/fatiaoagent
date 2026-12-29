@@ -1206,13 +1206,7 @@ export function registerAgentIpc(
       }
       throw err
     }
-    if (fromBusy === true) {
-      if (skipDrain.has(sessionId)) {
-        return { ok: false, message: 'cancelled' }
-      }
-    } else {
-      skipDrain.delete(sessionId)
-    }
+    skipDrain.delete(sessionId)
     // The queued path deliberately has NO run id at hand-off time: `pending`
     // resolves when the drain loop actually runs the item, so whatever run id
     // comes back rides on executeGoal's own result (see tryDrainQueue). This
@@ -1546,6 +1540,9 @@ export function registerAgentIpc(
       return { ok: false, message: FatiaoErrorMessageZh[FatiaoErrorCode.MOUNT_UNKNOWN], fatiaoCode: FatiaoErrorCode.MOUNT_UNKNOWN }
     }
     if (fromBusy === true) {
+      if (skipDrain.has(sessionId)) {
+        return { ok: false, message: 'cancelled' }
+      }
       return submitGoal(
         sessionId,
         goal ?? '',

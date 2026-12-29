@@ -460,14 +460,19 @@ function makeResident(overrides = {}) {
   )
   check("agentIpc logs route: 'resident.native'", sgBody.includes("route: 'resident.native'"))
 
-  const fromBusyGuard = `if (fromBusy === true) {
+  const runHandlerStart = agentIpc.indexOf("ipcMain.handle('agent:run'", sgEnd)
+  const runHandlerEnd = agentIpc.indexOf("ipcMain.handle('agent:steer'", runHandlerStart)
+  const runHandlerSrc =
+    runHandlerStart >= 0 && runHandlerEnd > runHandlerStart ? agentIpc.slice(runHandlerStart, runHandlerEnd) : ''
+  const fromBusyHandlerGuard = `if (fromBusy === true) {
       if (skipDrain.has(sessionId)) {
         return { ok: false, message: 'cancelled' }
       }
-    } else {
-      skipDrain.delete(sessionId)
-    }`
-  check('agentIpc submitGoal gates fromBusy against skipDrain without clearing it', sgBody.includes(fromBusyGuard))
+      return submitGoal(`
+  check(
+    'agentIpc agent:run gates fromBusy against skipDrain before calling submitGoal',
+    runHandlerSrc.includes(fromBusyHandlerGuard),
+  )
   check(
     'agentIpc submitGoal re-checks skipDrain after acquiring submitChains for fromBusy',
     sgBody.includes("if (fromBusy === true && skipDrain.has(sessionId)) return { ok: false, message: 'cancelled' }"),
