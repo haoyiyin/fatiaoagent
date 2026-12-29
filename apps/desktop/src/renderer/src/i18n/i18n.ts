@@ -462,6 +462,10 @@ export type MessageKey =
   | 'oauth.chatgpt.rechecking'
   | 'oauth.chatgpt.recheckCooldown'
   | 'oauth.chatgpt.recheckError'
+  | 'oauth.chatgpt.autoReset'
+  | 'oauth.chatgpt.autoResetDesc'
+  | 'oauth.chatgpt.autoResetRemaining'
+  | 'oauth.chatgpt.autoResetFailed'
   | 'oauth.empty'
   | 'oauth.pending.deviceCodeHint'
   | 'oauth.pending.authUrlHint'
@@ -1989,6 +1993,10 @@ const zh: Record<MessageKey, string> = {
   'oauth.chatgpt.rechecking': '检测中…',
   'oauth.chatgpt.recheckCooldown': '重新检测 ({time})',
   'oauth.chatgpt.recheckError': '重新检测失败，请稍后再试。',
+  'oauth.chatgpt.autoReset': '自动重置周额度',
+  'oauth.chatgpt.autoResetDesc': '周额度用完且有可用次数时，自动使用一次重置。',
+  'oauth.chatgpt.autoResetRemaining': '剩余重置次数：{n}',
+  'oauth.chatgpt.autoResetFailed': '设置未保存，请重试。',
   'oauth.empty': '尚未登录任何第三方订阅，点击右上角「登录」添加账号',
   'oauth.pending.deviceCodeHint': '请在打开的页面输入此授权码完成登录',
   'oauth.pending.authUrlHint': '请在浏览器中完成授权',
@@ -3528,6 +3536,10 @@ const en: Record<MessageKey, string> = {
   'oauth.chatgpt.rechecking': 'Checking…',
   'oauth.chatgpt.recheckCooldown': 'Re-check ({time})',
   'oauth.chatgpt.recheckError': 'Re-check failed. Please try again.',
+  'oauth.chatgpt.autoReset': 'Auto-reset weekly quota',
+  'oauth.chatgpt.autoResetDesc': 'Use one available reset when the weekly quota runs out.',
+  'oauth.chatgpt.autoResetRemaining': 'Resets left: {n}',
+  'oauth.chatgpt.autoResetFailed': 'Setting not saved. Try again.',
   'oauth.empty': 'No connected third-party subscriptions yet. Click "Sign in" above to add one.',
   'oauth.pending.deviceCodeHint': 'Enter this code on the verification page to finish signing in',
   'oauth.pending.authUrlHint': 'Complete authorization in your browser',

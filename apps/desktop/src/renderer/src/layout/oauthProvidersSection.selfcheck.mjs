@@ -3742,6 +3742,454 @@ console.log('\n[F17] Lane 2B runtime policy version gate banners + policyDisable
   setLocale('en')
 }
 
+console.log('\n[F18] ChatGPT weekly-quota auto-reset control')
+{
+  const tick = () => new Promise((r) => setTimeout(r, 15))
+  const sharingMod = await import('./FatiaoSharingModal.tsx')
+  const autoResetKeys = [
+    'oauth.chatgpt.autoReset',
+    'oauth.chatgpt.autoResetDesc',
+    'oauth.chatgpt.autoResetRemaining',
+    'oauth.chatgpt.autoResetFailed',
+  ]
+  check('[F18] en/zh auto-reset copy matches required wording',
+    t('en', 'oauth.chatgpt.autoReset') === 'Auto-reset weekly quota' &&
+      t('zh', 'oauth.chatgpt.autoReset') === '自动重置周额度' &&
+      t('en', 'oauth.chatgpt.autoResetDesc') === 'Use one available reset when the weekly quota runs out.' &&
+      t('zh', 'oauth.chatgpt.autoResetDesc') === '周额度用完且有可用次数时，自动使用一次重置。' &&
+      t('en', 'oauth.chatgpt.autoResetRemaining', { n: 2 }) === 'Resets left: 2' &&
+      t('zh', 'oauth.chatgpt.autoResetRemaining', { n: 2 }) === '剩余重置次数：2' &&
+      t('en', 'oauth.chatgpt.autoResetFailed') === 'Setting not saved. Try again.' &&
+      t('zh', 'oauth.chatgpt.autoResetFailed') === '设置未保存，请重试。',
+    JSON.stringify({ en: autoResetKeys.map((k) => t('en', k)), zh: autoResetKeys.map((k) => t('zh', k)) }))
+  for (const code of localeCodes) {
+    const hostLocales = JSON.parse(readFileSync(join(HERE, `../i18n/locales/${code}.json`), 'utf-8'))
+    const missing = autoResetKeys.filter((k) => typeof hostLocales?.[k] !== 'string' || !hostLocales[k].trim())
+    check(`[F18] auto-reset keys exist in built-in ${code} dictionary`,
+      missing.length === 0 && String(hostLocales['oauth.chatgpt.autoResetRemaining']).includes('{n}'),
+      JSON.stringify({ missing, remaining: hostLocales['oauth.chatgpt.autoResetRemaining'] }))
+  }
+
+  const toggleCssStart = appCssSrc.indexOf('.ft-sharing-master-toggle,')
+  const toggleCssEnd = appCssSrc.indexOf('.ft-sharing-provider-control', toggleCssStart)
+  const toggleCssBlock = toggleCssStart >= 0 && toggleCssEnd > toggleCssStart ? appCssSrc.slice(toggleCssStart, toggleCssEnd) : ''
+  check('[F18] App.css shares visible track/thumb selectors with .ft-chatgpt-auto-reset-toggle including RTL',
+    /\.ft-sharing-provider-toggle,\s*\.ft-chatgpt-auto-reset-toggle\s*\{/.test(toggleCssBlock) &&
+      /\.ft-sharing-provider-toggle\[aria-checked='true'\],\s*\.ft-chatgpt-auto-reset-toggle\[aria-checked='true'\]/.test(toggleCssBlock) &&
+      /\.ft-sharing-provider-toggle:disabled,\s*\.ft-chatgpt-auto-reset-toggle:disabled/.test(toggleCssBlock) &&
+      /\.ft-sharing-provider-toggle\[aria-checked='true'\] \.ft-sharing-toggle-thumb,\s*\.ft-chatgpt-auto-reset-toggle\[aria-checked='true'\] \.ft-sharing-toggle-thumb/.test(toggleCssBlock) &&
+      /\[dir='rtl'\] \.ft-sharing-provider-toggle\[aria-checked='true'\] \.ft-sharing-toggle-thumb,\s*\[dir='rtl'\] \.ft-chatgpt-auto-reset-toggle\[aria-checked='true'\] \.ft-sharing-toggle-thumb/.test(toggleCssBlock),
+    toggleCssBlock.slice(0, 600))
+  const autoResetCssStart = appCssSrc.indexOf('.ft-chatgpt-auto-reset {')
+  const autoResetCssEnd = appCssSrc.indexOf('.ft-giftcard-modal', autoResetCssStart)
+  const autoResetCssBlock = autoResetCssStart >= 0 && autoResetCssEnd > autoResetCssStart ? appCssSrc.slice(autoResetCssStart, autoResetCssEnd) : ''
+  check('[F18] App.css auto-reset group puts text/count beside the switch with wrapping and token-only styles',
+    /\.ft-chatgpt-auto-reset\s*\{[^}]*display:\s*(?:inline-)?flex[^}]*flex-wrap:\s*wrap/.test(autoResetCssBlock) &&
+      /\.ft-chatgpt-auto-reset-text\s*\{[^}]*flex-wrap:\s*wrap/.test(autoResetCssBlock) &&
+      !/#[0-9a-fA-F]{3,8}\b/.test(autoResetCssBlock) &&
+      !/rgba?\(/.test(autoResetCssBlock) &&
+      !/box-shadow\s*:/.test(autoResetCssBlock),
+    autoResetCssBlock.slice(0, 500))
+
+  const validControls = {
+    binding: 'bind-a',
+    autoReset: false,
+    availableCount: 0,
+    downgraded: false,
+    lastProbeAt: '2026-02-01T00:04:00.000Z',
+    probeCooldownUntil: '2026-02-01T00:05:00.000Z',
+  }
+  const normalizedControls = sharingMod.normalizeSharingSnapshot(defaultSharingSnapshot({ chatgptControls: validControls }))?.chatgptControls
+  check('[F18] normalizeSharingSnapshot preserves valid chatgptControls fields including availableCount=0',
+    normalizedControls?.binding === 'bind-a' &&
+      normalizedControls?.autoReset === false &&
+      normalizedControls?.availableCount === 0 &&
+      normalizedControls?.downgraded === false &&
+      normalizedControls?.lastProbeAt === '2026-02-01T00:04:00.000Z' &&
+      normalizedControls?.probeCooldownUntil === '2026-02-01T00:05:00.000Z',
+    JSON.stringify(normalizedControls))
+  const malformedControls = sharingMod.normalizeSharingSnapshot(defaultSharingSnapshot({
+    chatgptControls: { binding: 'bind-b', autoReset: true, availableCount: 'unknown', downgraded: 'yes', lastProbeAt: '  ', probeCooldownUntil: 42 },
+  }))?.chatgptControls
+  check('[F18] normalizeSharingSnapshot keeps valid fields and omits malformed optional chatgptControls fields',
+    malformedControls?.binding === 'bind-b' &&
+      malformedControls?.autoReset === true &&
+      malformedControls?.availableCount === undefined &&
+      malformedControls?.downgraded === undefined &&
+      malformedControls?.lastProbeAt === undefined &&
+      malformedControls?.probeCooldownUntil === undefined,
+    JSON.stringify(malformedControls))
+  const countCases = sharingMod.normalizeSharingSnapshot(defaultSharingSnapshot({
+    chatgptControls: { binding: 'bind-c', autoReset: false, availableCount: null },
+  }))?.chatgptControls
+  const countFraction = sharingMod.normalizeSharingSnapshot(defaultSharingSnapshot({
+    chatgptControls: { binding: 'bind-c', autoReset: false, availableCount: 1.5 },
+  }))?.chatgptControls
+  const countNegative = sharingMod.normalizeSharingSnapshot(defaultSharingSnapshot({
+    chatgptControls: { binding: 'bind-c', autoReset: false, availableCount: -1 },
+  }))?.chatgptControls
+  const countInteger = sharingMod.normalizeSharingSnapshot(defaultSharingSnapshot({
+    chatgptControls: { binding: 'bind-c', autoReset: false, availableCount: 3 },
+  }))?.chatgptControls
+  check('[F18] availableCount preserves only non-negative integers and never turns null into 0',
+    countCases?.availableCount === undefined &&
+      countFraction?.availableCount === undefined &&
+      countNegative?.availableCount === undefined &&
+      countInteger?.availableCount === 3,
+    JSON.stringify({ countCases, countFraction, countNegative, countInteger }))
+  check('[F18] normalizeSharingSnapshot drops chatgptControls without a binding',
+    sharingMod.normalizeSharingSnapshot(defaultSharingSnapshot({ chatgptControls: { autoReset: true } }))?.chatgptControls === undefined)
+
+  window.api.modelAuthSharingGetStatus = async (opts) => {
+    calls.push({ method: 'modelAuthSharingGetStatus', opts })
+    return { ok: true, value: sharingSnapshot }
+  }
+  window.api.modelAuthSharingRecheckChatgptDowngrade = async () => {
+    calls.push({ method: 'modelAuthSharingRecheckChatgptDowngrade' })
+    return { ok: true }
+  }
+  let autoResetHandler = async () => ({ ok: true })
+  window.api.modelAuthSharingSetChatgptAutoReset = async (params) => {
+    calls.push({ method: 'modelAuthSharingSetChatgptAutoReset', params })
+    return autoResetHandler(params)
+  }
+  const snapFor = (controls, opts = {}) => defaultSharingSnapshot({
+    fatiaoSignedIn: false,
+    desktopSharingEnabled: false,
+    enabled: false,
+    state: 'paused',
+    providers: [{
+      providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'paused', paused: true,
+      matchedModelCount: 1, matchedModels: ['gpt-5.6-luna'],
+      ...(opts.provider || {}),
+    }],
+    ...(controls ? { chatgptControls: controls } : {}),
+    ...(opts.extra || {}),
+  })
+  const mountSnap = async (snapshot, loc = 'en') => {
+    sharingSnapshot = snapshot
+    setLocale(loc)
+    Runtime.reset()
+    let tr = await mount()
+    for (const l of eventListeners.slice()) l({ type: 'fatiaoai_sharing_changed', status: sharingSnapshot })
+    await tick()
+    tr = render()
+    return tr
+  }
+  const rowTree = (tr) => {
+    const row = elements(tr).find((n) => n.props?.['data-ft-oauth-row'] === 'chatgpt-api')
+    return row ? walk(row) : []
+  }
+  const autoGroup = (tr) => byProp(rowTree(tr), 'data-ft-chatgpt-auto-reset-control', '1')[0]
+  const autoToggle = (tr) => byProp(rowTree(tr), 'data-ft-chatgpt-auto-reset-toggle', '1')[0]
+  const autoGroupText = (tr) => {
+    const group = autoGroup(tr)
+    return group ? texts(walk(group)).join(' ') : ''
+  }
+  const autoThumb = (tr) => {
+    const tgl = autoToggle(tr)
+    return tgl
+      ? walk(tgl).find((n) => n && typeof n === 'object' && String(n.props?.className ?? '').split(' ').includes('ft-sharing-toggle-thumb'))
+      : undefined
+  }
+
+  providersList = [{ providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, status: 'connected' }]
+  quotasMap = {}
+  tree = await mountSnap(snapFor({ binding: 'bind-a', autoReset: false, availableCount: 2 }))
+  let toggle = autoToggle(tree)
+  let group = autoGroup(tree)
+  let thumb = autoThumb(tree)
+  const toggleClasses = String(toggle?.props?.className ?? '').split(' ')
+  check('[F18] logged-in ChatGPT row shows enabled visible auto-reset switch before sharing/platform login',
+    !!toggle && !!group && !!thumb &&
+      sharingSnapshot?.fatiaoSignedIn === false &&
+      toggle.props?.role === 'switch' &&
+      toggle.props?.['aria-checked'] === false &&
+      toggle.props?.disabled !== true &&
+      toggle.props?.['aria-label'] === t('en', 'oauth.chatgpt.autoReset') &&
+      toggle.props?.title === t('en', 'oauth.chatgpt.autoResetDesc') &&
+      toggleClasses.includes('ft-chatgpt-auto-reset-toggle') &&
+      !toggleClasses.includes('ft-sharing-provider-toggle') &&
+      !toggleClasses.includes('ft-oauth-btn') &&
+      String(thumb.props?.['aria-hidden']) === 'true' &&
+      texts(walk(toggle)).join('').trim() === '' &&
+      autoGroupText(tree).includes(t('en', 'oauth.chatgpt.autoReset')) &&
+      autoGroupText(tree).includes(t('en', 'oauth.chatgpt.autoResetRemaining', { n: 2 })),
+    JSON.stringify({ group: group?.props, toggle: toggle?.props, thumb: thumb?.props, text: autoGroupText(tree) }))
+  check('[F18] auto-reset group is a sibling of the existing re-check button',
+    !!group && byProp(rowTree(tree), 'data-ft-chatgpt-recheck-btn', '1').length === 1)
+
+  // Unknown/null/non-integer remaining count must not be rendered as 0.
+  for (const missingCount of [undefined, null, 1.5]) {
+    tree = await mountSnap(snapFor({ binding: 'bind-a', autoReset: false, availableCount: missingCount }))
+    check(`[F18] ${String(missingCount)} availableCount omits remaining-reset copy instead of showing 0`,
+      !!autoToggle(tree) &&
+        byProp(rowTree(tree), 'data-ft-chatgpt-auto-reset-count', '1').length === 0 &&
+        !autoGroupText(tree).includes(t('en', 'oauth.chatgpt.autoResetRemaining', { n: 0 })) &&
+        !texts(walk(rowTree(tree))).join(' ').includes('Resets left: 0') &&
+        autoGroupText(tree).includes(t('en', 'oauth.chatgpt.autoReset')),
+      JSON.stringify(autoGroupText(tree)))
+  }
+
+  // Live quota snapshot resetCreditsAvailable takes precedence over the sharing snapshot.
+  quotasMap = {
+    'chatgpt-api': {
+      providerId: 'chatgpt-api', status: 'ok', source: 'active',
+      resetCreditsAvailable: 7,
+      windows: [{ id: 'weekly', name: 'Weekly', used: 100, limit: 100, spanSeconds: 604800, status: 'rejected' }],
+    },
+  }
+  tree = await mountSnap(snapFor({ binding: 'bind-a', autoReset: true, availableCount: 2 }))
+  check('[F18] fresh realtime quota resetCreditsAvailable overrides chatgptControls.availableCount',
+    autoGroupText(tree).includes(t('en', 'oauth.chatgpt.autoResetRemaining', { n: 7 })) &&
+      !autoGroupText(tree).includes(t('en', 'oauth.chatgpt.autoResetRemaining', { n: 2 })),
+    JSON.stringify(autoGroupText(tree)))
+  quotasMap = {
+    'chatgpt-api': {
+      providerId: 'chatgpt-api', status: 'ok', source: 'active',
+      resetCreditsAvailable: 0,
+      windows: [{ id: 'weekly', name: 'Weekly', used: 100, limit: 100, spanSeconds: 604800, status: 'rejected' }],
+    },
+  }
+  tree = await mountSnap(snapFor({ binding: 'bind-a', autoReset: true, availableCount: 2 }))
+  check('[F18] realtime quota resetCreditsAvailable=0 overrides with zero instead of falling back',
+    autoGroupText(tree).includes(t('en', 'oauth.chatgpt.autoResetRemaining', { n: 0 })),
+    JSON.stringify(autoGroupText(tree)))
+  for (const badSnap of [
+    { providerId: 'chatgpt-api', status: 'ok', source: 'active', stale: true, resetCreditsAvailable: 7 },
+    { providerId: 'chatgpt-api', status: 'error', source: 'active', resetCreditsAvailable: 7 },
+    { providerId: 'chatgpt-api', status: 'ok', source: 'active', resetCreditsAvailable: -1 },
+    { providerId: 'chatgpt-api', status: 'ok', source: 'active', resetCreditsAvailable: 1.5 },
+    { providerId: 'chatgpt-api', status: 'ok', source: 'active' },
+  ]) {
+    quotasMap = { 'chatgpt-api': badSnap }
+    tree = await mountSnap(snapFor({ binding: 'bind-a', autoReset: true, availableCount: 2 }))
+    check(`[F18] ${JSON.stringify({ stale: badSnap.stale, status: badSnap.status, count: badSnap.resetCreditsAvailable })} snapshot falls back to chatgptControls count`,
+      autoGroupText(tree).includes(t('en', 'oauth.chatgpt.autoResetRemaining', { n: 2 })) &&
+        !autoGroupText(tree).includes(t('en', 'oauth.chatgpt.autoResetRemaining', { n: 7 })),
+      JSON.stringify(autoGroupText(tree)))
+  }
+  quotasMap = {
+    'chatgpt-api': {
+      providerId: 'chatgpt-api', status: 'ok', source: 'active', resetCreditsAvailable: 1.5,
+    },
+  }
+  tree = await mountSnap(snapFor({ binding: 'bind-a', autoReset: true }))
+  check('[F18] invalid realtime count with unknown fallback still omits remaining-reset copy',
+    byProp(rowTree(tree), 'data-ft-chatgpt-auto-reset-count', '1').length === 0 &&
+      !autoGroupText(tree).includes('Resets left: 0'),
+    JSON.stringify(autoGroupText(tree)))
+  quotasMap = {}
+
+  // Signed-out ChatGPT: row/control is not offered; even a stale visible row hides the switch.
+  providersList = [{ providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: false, status: 'signed_out' }]
+  tree = await mountSnap(snapFor({ binding: 'bind-a', autoReset: false, availableCount: 2 }))
+  check('[F18] signed-out ChatGPT renders no auto-reset switch',
+    elements(tree).every((n) => n.props?.['data-ft-chatgpt-auto-reset-toggle'] === undefined) &&
+      byProp(tree, 'data-ft-chatgpt-auto-reset-toggle', '1').length === 0)
+  providersList = [{ providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: false, status: 'connected' }]
+  tree = await mountSnap(snapFor({ binding: 'bind-a', autoReset: false, availableCount: 2 }))
+  check('[F18] not-logged-in ChatGPT hides the auto-reset switch even when the row is visible',
+    byProp(rowTree(tree), 'data-ft-oauth-row-manage', 'chatgpt-api').length === 1 &&
+      byProp(tree, 'data-ft-chatgpt-auto-reset-control', '1').length === 0 &&
+      byProp(tree, 'data-ft-chatgpt-auto-reset-toggle', '1').length === 0,
+    JSON.stringify({ row: byProp(tree, 'data-ft-oauth-row', 'chatgpt-api').length, toggle: byProp(tree, 'data-ft-chatgpt-auto-reset-toggle', '1').length }))
+  providersList = [{ providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, status: 'connected' }]
+
+  // Missing API or binding disables the switch.
+  tree = await mountSnap(snapFor({ binding: 'bind-a', autoReset: false, availableCount: 2 }))
+  const savedSetAutoReset = window.api.modelAuthSharingSetChatgptAutoReset
+  delete window.api.modelAuthSharingSetChatgptAutoReset
+  tree = render()
+  check('[F18] missing modelAuthSharingSetChatgptAutoReset disables the switch',
+    !!autoGroup(tree) && autoToggle(tree)?.props?.disabled === true, JSON.stringify({ group: !!autoGroup(tree), toggle: autoToggle(tree)?.props }))
+  window.api.modelAuthSharingSetChatgptAutoReset = savedSetAutoReset
+  tree = await mountSnap(snapFor(null))
+  check('[F18] missing chatgptControls binding disables the switch',
+    !!autoGroup(tree) && autoToggle(tree)?.props?.disabled === true, JSON.stringify({ group: !!autoGroup(tree), toggle: autoToggle(tree)?.props }))
+
+  // Success: no optimistic change, independent busy, updates only from confirmed snapshot.
+  let pendingResolve = null
+  autoResetHandler = () => new Promise((resolve) => { pendingResolve = resolve })
+  tree = await mountSnap(snapFor({ binding: 'bind-a', autoReset: false, availableCount: 2 }))
+  calls.length = 0
+  let stopped = false
+  toggle = autoToggle(tree)
+  void toggle?.props?.onClick({ stopPropagation: () => { stopped = true }, preventDefault: () => {} })
+  tree = render()
+  const pendingToggle = autoToggle(tree)
+  const recheckDuringAutoBusy = byProp(rowTree(tree), 'data-ft-chatgpt-recheck-btn', '1')[0]
+  check('[F18] clicking switch sends snapshot binding and toggled enabled value, stops propagation',
+    stopped === true &&
+      calls.some((c) => c.method === 'modelAuthSharingSetChatgptAutoReset' && c.params?.binding === 'bind-a' && c.params?.enabled === true),
+    JSON.stringify(calls.filter((c) => c.method === 'modelAuthSharingSetChatgptAutoReset')))
+  check('[F18] pending save keeps checked state, exposes busy, and leaves re-check independently enabled',
+    pendingToggle?.props?.['aria-checked'] === false &&
+      pendingToggle?.props?.['aria-busy'] === true &&
+      pendingToggle?.props?.disabled === true &&
+      String(autoThumb(tree)?.props?.['aria-hidden']) === 'true' &&
+      recheckDuringAutoBusy?.props?.disabled !== true,
+    JSON.stringify({ toggle: pendingToggle?.props, recheck: recheckDuringAutoBusy?.props }))
+  pendingResolve?.({ ok: true, value: snapFor({ binding: 'bind-a', autoReset: true, availableCount: 1 }) })
+  await tick()
+  tree = render()
+  toggle = autoToggle(tree)
+  check('[F18] confirmed success updates switch to returned snapshot state and count',
+    toggle?.props?.['aria-checked'] === true &&
+      toggle?.props?.['aria-busy'] === undefined &&
+      toggle?.props?.disabled !== true &&
+      autoGroupText(tree).includes(t('en', 'oauth.chatgpt.autoResetRemaining', { n: 1 })),
+    JSON.stringify({ props: toggle?.props, text: autoGroupText(tree) }))
+
+  // Failure keeps the prior state and shows localized read-back hint; retry can succeed.
+  tree = await mountSnap(snapFor({ binding: 'bind-a', autoReset: false, availableCount: 1 }))
+  autoResetHandler = async () => ({
+    ok: false,
+    message: 'disk full',
+    value: snapFor({ binding: 'bind-a', autoReset: true, availableCount: 0 }),
+  })
+  calls.length = 0
+  void autoToggle(tree)?.props?.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+  await tick()
+  tree = render()
+  const failErr = byProp(tree, 'data-ft-chatgpt-auto-reset-error', '1')[0]
+  check('[F18] failed save keeps prior checked state and renders localized error alert',
+    autoToggle(tree)?.props?.['aria-checked'] === false &&
+      !!failErr &&
+      failErr.props?.role === 'alert' &&
+      texts(walk(failErr)).join('') === t('en', 'oauth.chatgpt.autoResetFailed'),
+    JSON.stringify({ toggle: autoToggle(tree)?.props, err: failErr ? texts(walk(failErr)).join('') : null }))
+  check('[F18] failed save used the toggled-off value request and did not apply failure snapshot',
+    calls.some((c) => c.method === 'modelAuthSharingSetChatgptAutoReset' && c.params?.enabled === true) &&
+      autoGroupText(tree).includes(t('en', 'oauth.chatgpt.autoResetRemaining', { n: 1 })),
+    JSON.stringify({ calls: calls.filter((c) => c.method === 'modelAuthSharingSetChatgptAutoReset'), text: autoGroupText(tree) }))
+  autoResetHandler = async () => ({ ok: true, value: snapFor({ binding: 'bind-a', autoReset: true, availableCount: 1 }) })
+  void autoToggle(tree)?.props?.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+  await tick()
+  tree = render()
+  check('[F18] successful retry clears failure alert and updates state',
+    byProp(tree, 'data-ft-chatgpt-auto-reset-error', '1').length === 0 &&
+      autoToggle(tree)?.props?.['aria-checked'] === true &&
+      autoGroupText(tree).includes(t('en', 'oauth.chatgpt.autoResetRemaining', { n: 1 })))
+
+  // Downgraded / cooldown: switch remains independently operable to turn off.
+  const futureIso = new Date(Date.now() + 90000).toISOString()
+  autoResetHandler = async () => ({
+    ok: true,
+    value: snapFor({ binding: 'bind-a', autoReset: false, availableCount: 0 }, {
+      provider: {
+        state: 'downgraded', paused: false,
+        downgrade: { downgraded: true, requestedModel: 'gpt-6.3-astra', actualModel: 'gpt-5.6-luna', reason: 'engine_id_mismatch', probeCooldownUntil: futureIso },
+      },
+    }),
+  })
+  tree = await mountSnap(snapFor({ binding: 'bind-a', autoReset: true, availableCount: 0, downgraded: true }, {
+    provider: {
+      state: 'downgraded', paused: false,
+      downgrade: { downgraded: true, requestedModel: 'gpt-6.3-astra', actualModel: 'gpt-5.6-luna', reason: 'engine_id_mismatch', probeCooldownUntil: futureIso },
+    },
+  }))
+  toggle = autoToggle(tree)
+  const recheckCooling = byProp(rowTree(tree), 'data-ft-chatgpt-recheck-btn', '1')[0]
+  calls.length = 0
+  check('[F18] downgraded/cooldown ChatGPT switch stays enabled, checked, and shows availableCount=0',
+    !!toggle && toggle.props?.disabled !== true && toggle.props?.['aria-checked'] === true &&
+      autoGroupText(tree).includes(t('en', 'oauth.chatgpt.autoResetRemaining', { n: 0 })) &&
+      recheckCooling?.props?.disabled === true,
+    JSON.stringify({ toggle: toggle?.props, recheck: recheckCooling?.props }))
+  void toggle?.props?.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+  await tick()
+  tree = render()
+  check('[F18] downgraded/cooldown ChatGPT can turn auto-reset off',
+    calls.some((c) => c.method === 'modelAuthSharingSetChatgptAutoReset' && c.params?.binding === 'bind-a' && c.params?.enabled === false) &&
+      autoToggle(tree)?.props?.['aria-checked'] === false,
+    JSON.stringify({ calls: calls.filter((c) => c.method === 'modelAuthSharingSetChatgptAutoReset'), checked: autoToggle(tree)?.props?.['aria-checked'] }))
+
+  // Account switch discards late success/failure from the previous binding.
+  const pendingByCall = []
+  autoResetHandler = () => new Promise((resolve) => { pendingByCall.push(resolve) })
+  tree = await mountSnap(snapFor({ binding: 'bind-a', autoReset: false, availableCount: 2 }))
+  void autoToggle(tree)?.props?.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+  tree = render()
+  sharingSnapshot = snapFor({ binding: 'bind-b', autoReset: false, availableCount: 5 })
+  for (const l of eventListeners.slice()) l({ type: 'fatiaoai_sharing_changed', status: sharingSnapshot })
+  await tick()
+  tree = render()
+  pendingByCall[0]?.({ ok: true, value: snapFor({ binding: 'bind-a', autoReset: true, availableCount: 1 }) })
+  await tick()
+  tree = render()
+  check('[F18] switching ChatGPT account discards a late success response from the old binding',
+    autoToggle(tree)?.props?.['aria-checked'] === false &&
+      autoToggle(tree)?.props?.['aria-busy'] === undefined &&
+      autoToggle(tree)?.props?.disabled !== true &&
+      autoGroupText(tree).includes(t('en', 'oauth.chatgpt.autoResetRemaining', { n: 5 })) &&
+      byProp(tree, 'data-ft-chatgpt-auto-reset-error', '1').length === 0,
+    JSON.stringify({ props: autoToggle(tree)?.props, text: autoGroupText(tree) }))
+  void autoToggle(tree)?.props?.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+  tree = render()
+  sharingSnapshot = snapFor({ binding: 'bind-c', autoReset: false, availableCount: 4 })
+  for (const l of eventListeners.slice()) l({ type: 'fatiaoai_sharing_changed', status: sharingSnapshot })
+  await tick()
+  tree = render()
+  pendingByCall[1]?.({ ok: false, message: 'old binding failed' })
+  await tick()
+  tree = render()
+  check('[F18] switching ChatGPT account discards a late failure from the old binding',
+    byProp(tree, 'data-ft-chatgpt-auto-reset-error', '1').length === 0 &&
+      autoToggle(tree)?.props?.['aria-busy'] === undefined &&
+      autoToggle(tree)?.props?.disabled !== true &&
+      autoGroupText(tree).includes(t('en', 'oauth.chatgpt.autoResetRemaining', { n: 4 })),
+    JSON.stringify({ props: autoToggle(tree)?.props, err: byProp(tree, 'data-ft-chatgpt-auto-reset-error', '1').length }))
+  // Returning to the original binding must not revive an older in-flight request.
+  tree = await mountSnap(snapFor({ binding: 'bind-a', autoReset: false, availableCount: 7 }))
+  void autoToggle(tree)?.props?.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+  tree = render()
+  sharingSnapshot = snapFor({ binding: 'bind-b', autoReset: false, availableCount: 8 })
+  for (const l of eventListeners.slice()) l({ type: 'fatiaoai_sharing_changed', status: sharingSnapshot })
+  await tick()
+  tree = render()
+  sharingSnapshot = snapFor({ binding: 'bind-a', autoReset: false, availableCount: 9 })
+  for (const l of eventListeners.slice()) l({ type: 'fatiaoai_sharing_changed', status: sharingSnapshot })
+  await tick()
+  tree = render()
+  pendingByCall[2]?.({ ok: true, value: snapFor({ binding: 'bind-a', autoReset: true, availableCount: 1 }) })
+  await tick()
+  tree = render()
+  check('[F18] switching away and back still discards an older in-flight request',
+    autoToggle(tree)?.props?.['aria-checked'] === false &&
+      autoGroupText(tree).includes(t('en', 'oauth.chatgpt.autoResetRemaining', { n: 9 })) &&
+      byProp(tree, 'data-ft-chatgpt-auto-reset-error', '1').length === 0,
+    JSON.stringify({ props: autoToggle(tree)?.props, text: autoGroupText(tree) }))
+
+  // zh localization of switch + failure copy.
+  autoResetHandler = async () => ({ ok: false, message: 'failed' })
+  providersList = [{ providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, status: 'connected' }]
+  tree = await mountSnap(snapFor({ binding: 'bind-zh', autoReset: false, availableCount: 3 }), 'zh')
+  toggle = autoToggle(tree)
+  void toggle?.props?.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+  await tick()
+  tree = render()
+  const zhToggle = autoToggle(tree)
+  const zhGroupText = autoGroupText(tree)
+  const zhErr = byProp(tree, 'data-ft-chatgpt-auto-reset-error', '1')[0]
+  check('[F18] zh auto-reset switch, count, tooltip, and failure hint are localized',
+    !!zhToggle &&
+      zhToggle.props?.['aria-label'] === '自动重置周额度' &&
+      zhToggle.props?.title === '周额度用完且有可用次数时，自动使用一次重置。' &&
+      zhGroupText.includes('自动重置周额度') &&
+      zhGroupText.includes('剩余重置次数：3') &&
+      !!zhErr && texts(walk(zhErr)).join('') === '设置未保存，请重试。',
+    JSON.stringify({ props: zhToggle?.props, text: zhGroupText, err: zhErr ? texts(walk(zhErr)).join('') : null }))
+
+  delete window.api.modelAuthSharingSetChatgptAutoReset
+  delete window.api.modelAuthSharingRecheckChatgptDowngrade
+  delete window.api.modelAuthSharingGetStatus
+  providersList = []
+  quotasMap = {}
+  sharingSnapshot = null
+  setLocale('en')
+}
+
 console.log('\n=== SUMMARY ===')
 console.log(`${passed} passed, ${failed} failed`)
 console.log(`Total: ${passed + failed} checks (original + additional assertions + stale error guard + lane 1D)`)
