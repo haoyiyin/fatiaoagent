@@ -302,12 +302,13 @@ export default { ipcMain, shell, safeStorage, app, getOpenedUrls, resetOpenedUrl
     assert(preloadContent.includes('modelAuthOAuthLogin'), 'preload should export modelAuthOAuthLogin');
     assert(preloadContent.includes("'modelAuth:oauthLogin'"), 'preload should handle modelAuth:oauthLogin');
     assert(preloadContent.includes('...(options ?? {})'), 'preload should spread options');
-    assert(preloadContent.includes('modelAuthFatiaoAiSendBindEmailCode'), 'preload should export modelAuthFatiaoAiSendBindEmailCode');
-    assert(preloadContent.includes("'modelAuth:fatiaoaiSendBindEmailCode'"), 'preload should handle modelAuth:fatiaoaiSendBindEmailCode');
+    assert(!preloadContent.includes('modelAuthFatiaoAiSendBindEmailCode'), 'preload must not export retired modelAuthFatiaoAiSendBindEmailCode');
+    assert(!preloadContent.includes("'modelAuth:fatiaoaiSendBindEmailCode'"), 'preload must not invoke retired modelAuth:fatiaoaiSendBindEmailCode');
     assert(preloadContent.includes('modelAuthFatiaoAiLinkSteam'), 'preload should export modelAuthFatiaoAiLinkSteam');
     assert(preloadContent.includes("'modelAuth:fatiaoaiLinkSteam'"), 'preload should handle modelAuth:fatiaoaiLinkSteam');
     assert(preloadContent.includes("modelAuthFatiaoAiLinkSteam: (): Promise<unknown> =>"), 'preload linkSteam should be a zero-arg invoker');
-    assert(preloadContent.includes('code?: string'), 'preload OAuth login options should accept code');
+    assert(preloadContent.includes('lang?: string'), 'preload OAuth login options should accept lang');
+    assert(!preloadContent.includes('password?: string'), 'preload OAuth login options must not accept password');
 
     pass();
   }

@@ -103,9 +103,9 @@ export type MessageKey =
   | 'oauth.fatiao.sectionSubtitle'
   | 'oauth.fatiao.signInButton'
   | 'oauth.fatiao.steamDirectButton'
-  | 'oauth.fatiao.orEmailDivider'
-  | 'oauth.fatiao.bindEmailSubmit'
-  | 'oauth.fatiao.registerLink'
+  | 'oauth.fatiao.orBrowserDivider'
+  | 'oauth.fatiao.googleButton'
+  | 'oauth.fatiao.githubButton'
   | 'oauth.fatiao.redeemGiftCardButton'
   | 'oauth.addLogin'
   | 'oauth.mode.used'
@@ -166,25 +166,9 @@ export type MessageKey =
   | 'oauth.authKind.pkce'
   | 'oauth.authKind.deviceCode'
   | 'oauth.authKind.cliBridge'
-  | 'oauth.authKind.emailPassword'
-  // FatiaoAI first-party account: an email + password form instead of a redirect,
-  // plus a USD wallet readout (and the Steam-owner $5 credit stages).
-  | 'oauth.fatiao.email'
-  | 'oauth.fatiao.confirmEmail'
-  | 'oauth.fatiao.password'
-  | 'oauth.fatiao.confirmPassword'
-  | 'oauth.fatiao.emailCode'
-  | 'oauth.fatiao.sendCode'
-  | 'oauth.fatiao.resendCodeIn'
-  | 'oauth.fatiao.codeSent'
-  | 'oauth.fatiao.codeSentExisting'
-  | 'oauth.fatiao.bindNewEmailHint'
-  | 'oauth.fatiao.linkExistingCodeHint'
-  | 'oauth.fatiao.bindEmailButton'
-  | 'oauth.fatiao.linkExistingSubmit'
-  | 'oauth.fatiao.bindHint'
+  // FatiaoAI first-party account: Google / GitHub / Steam OAuth sign-in, plus a
+  // USD wallet readout (and the Steam-owner $5 credit stages).
   | 'oauth.fatiao.loginHint'
-  | 'oauth.fatiao.loginSubmit'
   | 'oauth.fatiao.balance'
   | 'oauth.fatiao.balanceLoading'
   | 'oauth.fatiao.balance.held'
@@ -196,28 +180,19 @@ export type MessageKey =
   | 'oauth.fatiao.bonus.unlocked'
   | 'oauth.fatiao.bonus.frozen'
   | 'oauth.fatiao.bonus.ineligible'
-  | 'oauth.fatiao.error.emailInvalid'
-  | 'oauth.fatiao.error.emailMismatch'
-  | 'oauth.fatiao.error.passwordTooShort'
-  | 'oauth.fatiao.error.passwordMismatch'
-  | 'oauth.fatiao.error.codeRequired'
-  | 'oauth.fatiao.error.passwordRequired'
-  | 'oauth.fatiao.error.sendCodeFirst'
-  | 'oauth.fatiao.error.E_EMAIL_TAKEN'
-  | 'oauth.fatiao.error.E_EMAIL_ALREADY_BOUND'
   | 'oauth.fatiao.error.E_STEAM_OWNERSHIP_REQUIRED'
   | 'oauth.fatiao.error.E_STEAM_TICKET_UNAVAILABLE'
-  | 'oauth.fatiao.error.E_INVALID_CREDENTIALS'
   | 'oauth.fatiao.error.E_REGISTRATION_CLOSED'
   | 'oauth.fatiao.error.E_TOO_MANY_ATTEMPTS'
-  | 'oauth.fatiao.error.E_INVALID_CODE'
-  | 'oauth.fatiao.error.E_CODE_EXPIRED'
-  | 'oauth.fatiao.error.E_MAIL_DELIVERY_FAILED'
-  | 'oauth.fatiao.error.E_MAIL_NOT_CONFIGURED'
   | 'oauth.fatiao.error.E_STEAM_ALREADY_LINKED'
   | 'oauth.fatiao.error.E_IDENTITY_TAKEN'
   | 'oauth.fatiao.error.E_NO_STEAM'
   | 'oauth.fatiao.error.E_STATE_INVALID'
+  | 'oauth.fatiao.error.E_AUTH_METHOD_DISABLED'
+  | 'oauth.fatiao.error.E_EMAIL_NOT_VERIFIED'
+  | 'oauth.fatiao.error.E_OAUTH_DENIED'
+  | 'oauth.fatiao.error.E_OAUTH_DISABLED'
+  | 'oauth.fatiao.error.E_EXCHANGE_CODE_INVALID'
   | 'oauth.fatiao.topup.button'
   | 'oauth.fatiao.topup.title'
   | 'oauth.fatiao.topup.balance'
@@ -1702,8 +1677,9 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.sectionSubtitle': 'Fatiao AI 账号与余额',
   'oauth.fatiao.signInButton': '登录 Fatiao AI',
   'oauth.fatiao.steamDirectButton': '用 Steam 登录',
-  'oauth.fatiao.orEmailDivider': '或使用邮箱登录',
-  'oauth.fatiao.bindEmailSubmit': '绑定邮箱并领取 $5',
+  'oauth.fatiao.orBrowserDivider': '或通过浏览器登录',
+  'oauth.fatiao.googleButton': '使用 Google 登录',
+  'oauth.fatiao.githubButton': '使用 GitHub 登录',
   'oauth.fatiao.redeemGiftCardButton': '兑换礼品卡',
   'oauth.addLogin': '登录',
   'oauth.mode.used': '已用 %',
@@ -1764,24 +1740,7 @@ const zh: Record<MessageKey, string> = {
   'oauth.authKind.pkce': '浏览器 OAuth (PKCE)',
   'oauth.authKind.deviceCode': '设备码授权',
   'oauth.authKind.cliBridge': '本地 CLI 授权',
-  'oauth.authKind.emailPassword': '邮箱密码登录',
-  'oauth.fatiao.email': '邮箱',
-  'oauth.fatiao.confirmEmail': '确认邮箱',
-  'oauth.fatiao.password': '密码',
-  'oauth.fatiao.confirmPassword': '确认密码',
-  'oauth.fatiao.emailCode': '邮箱验证码',
-  'oauth.fatiao.sendCode': '发送验证码',
-  'oauth.fatiao.resendCodeIn': '{seconds}s 后重发',
-  'oauth.fatiao.codeSent': '验证码已发送到该邮箱，10 分钟内有效。',
-  'oauth.fatiao.codeSentExisting': '检测到该邮箱已注册 Fatiao AI，验证码已发送，输入验证码即可绑定（无需输入密码）',
-  'oauth.fatiao.bindNewEmailHint': '该邮箱尚未注册，请输入验证码并设置登录密码。',
-  'oauth.fatiao.linkExistingCodeHint': '检测到该邮箱已注册 Fatiao AI，输入邮箱验证码即可将当前 Steam 账号关联过去，无需输入密码（纯 Steam 空壳账号会自动安全合并）。',
-  'oauth.fatiao.bindEmailButton': '绑定邮箱',
-  'oauth.fatiao.registerLink': '前往 Fatiao AI 网站注册',
-  'oauth.fatiao.linkExistingSubmit': '验证并绑定',
-  'oauth.fatiao.bindHint': '输入邮箱并获取验证码：新邮箱将设置密码并注册，已注册 Fatiao AI 的邮箱可直接用验证码绑定；永久 Steam 拥有者还可在 Fatiao Agent 中领取 $5 余额。',
-  'oauth.fatiao.loginHint': '使用 Fatiao AI 邮箱和密码登录。',
-  'oauth.fatiao.loginSubmit': '登录',
+  'oauth.fatiao.loginHint': '使用 Google、GitHub 或 Steam 登录 Fatiao AI；首次登录将自动创建账号并同步已验证邮箱。',
   'oauth.fatiao.balance': '余额',
   'oauth.fatiao.balanceLoading': '正在读取余额…',
   'oauth.fatiao.balance.held': '冻结中 {amount}',
@@ -1793,28 +1752,19 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.bonus.unlocked': '余额已全部解锁',
   'oauth.fatiao.bonus.frozen': '已冻结 {amount}（Steam 退款）',
   'oauth.fatiao.bonus.ineligible': '当前账号没有可领余额',
-  'oauth.fatiao.error.emailInvalid': '请输入有效的邮箱地址',
-  'oauth.fatiao.error.emailMismatch': '两次输入的邮箱不一致',
-  'oauth.fatiao.error.passwordTooShort': '密码至少需要 8 位',
-  'oauth.fatiao.error.passwordMismatch': '两次输入的密码不一致',
-  'oauth.fatiao.error.codeRequired': '请先输入收到的邮箱验证码。',
-  'oauth.fatiao.error.passwordRequired': '请输入密码',
-  'oauth.fatiao.error.sendCodeFirst': '请先点击发送验证码',
-  'oauth.fatiao.error.E_EMAIL_TAKEN': '该邮箱已被注册',
-  'oauth.fatiao.error.E_EMAIL_ALREADY_BOUND': '该邮箱已绑定其他 Steam 账号',
   'oauth.fatiao.error.E_STEAM_OWNERSHIP_REQUIRED': '需要 Steam 所有权才能绑定',
   'oauth.fatiao.error.E_STEAM_TICKET_UNAVAILABLE': '暂时读不到 Steam 凭证，请稍后再试',
-  'oauth.fatiao.error.E_INVALID_CREDENTIALS': '邮箱或密码不正确',
   'oauth.fatiao.error.E_REGISTRATION_CLOSED': '当前未开放注册',
   'oauth.fatiao.error.E_TOO_MANY_ATTEMPTS': '尝试次数过多，请稍后再试',
-  'oauth.fatiao.error.E_INVALID_CODE': '验证码不正确或已失效，请检查后重试。',
-  'oauth.fatiao.error.E_CODE_EXPIRED': '验证码已过期，请重新发送。',
-  'oauth.fatiao.error.E_MAIL_DELIVERY_FAILED': '验证码邮件发送失败，请稍后重试。',
-  'oauth.fatiao.error.E_MAIL_NOT_CONFIGURED': '服务端暂未配置发信服务，请稍后再试。',
   'oauth.fatiao.error.E_STEAM_ALREADY_LINKED': '该账号已绑定其他 Steam 账号',
   'oauth.fatiao.error.E_IDENTITY_TAKEN': '该 Steam 账号已绑定到另一个已有数据的 Fatiao AI 账号',
   'oauth.fatiao.error.E_NO_STEAM': '未检测到已绑定的 Steam 账号',
   'oauth.fatiao.error.E_STATE_INVALID': '登录会话已失效，请重试',
+  'oauth.fatiao.error.E_AUTH_METHOD_DISABLED': '该登录方式已停用，请使用 Google、GitHub 或 Steam 登录',
+  'oauth.fatiao.error.E_EMAIL_NOT_VERIFIED': '第三方账号缺少已验证邮箱，请先验证邮箱后重试',
+  'oauth.fatiao.error.E_OAUTH_DENIED': '已取消授权登录',
+  'oauth.fatiao.error.E_OAUTH_DISABLED': '服务端暂未开启该登录方式',
+  'oauth.fatiao.error.E_EXCHANGE_CODE_INVALID': '登录票据无效或已过期，请重新登录',
   'oauth.fatiao.topup.button': '充值',
   'oauth.fatiao.topup.title': '充值 Fatiao AI 调用余额',
   'oauth.fatiao.topup.balance': '当前调用余额',
@@ -1928,7 +1878,7 @@ const zh: Record<MessageKey, string> = {
   'oauth.sharing.addressBindSuccess': '收款地址绑定成功。',
   'oauth.sharing.addressUpdateSuccess': '收款地址已更新。',
   'oauth.sharing.boundEmailNote': '验证码将发送至已绑定邮箱：{email}',
-  'oauth.sharing.emailBindHint': '账号尚未绑定邮箱，请输入邮箱接收验证码，验证通过后将同时绑定邮箱账号与提现地址。',
+  'oauth.sharing.emailBindHint': '当前账号尚未绑定联系邮箱，请输入邮箱接收安全验证码（或在网页控制台关联 Google / GitHub 自动同步邮箱），验证后保存提现地址。',
   'oauth.sharing.emailLabel': '邮箱',
   'oauth.sharing.emailPlaceholder': 'you@example.com',
   'oauth.sharing.emailInvalid': '请输入有效的邮箱地址。',
@@ -1938,8 +1888,8 @@ const zh: Record<MessageKey, string> = {
   'oauth.sharing.sendingCode': '发送中…',
   'oauth.sharing.resendCodeIn': '重新发送（{seconds}s）',
   'oauth.sharing.codeSentNotice': '验证码已发送至 {email}',
-  'oauth.sharing.addressAndEmailBindSubmit': '验证并绑定邮箱与地址',
-  'oauth.sharing.addressAndEmailBindSuccess': '已成功绑定邮箱与 BSC 收款地址，后续提现无需重复输入。',
+  'oauth.sharing.addressAndEmailBindSubmit': '验证并保存提现地址',
+  'oauth.sharing.addressAndEmailBindSuccess': '联系邮箱与 BSC 收款地址已保存，后续提现无需重复输入。',
   'oauth.sharing.amountLabel': '金额 (USD)',
   'oauth.sharing.amountPlaceholder': '0.00',
   'oauth.sharing.maxAmount': '最大值',
@@ -2084,7 +2034,7 @@ const zh: Record<MessageKey, string> = {
   'oauth.quota.tooltipPool': '额度池：{pool}',
   'oauth.quota.tooltipModels': '适用模型：{models}',
   'steamBonus.banner.title': '免费领取 $5 余额',
-  'steamBonus.banner.subtitle': '检测到你的 Steam 所有权，绑定邮箱即可领取。',
+  'steamBonus.banner.subtitle': '检测到你的 Steam 所有权，使用 Steam 登录 Fatiao AI 即可自动领取。',
   'steamBonus.banner.claim': '立即领取',
   'steamBonus.banner.dismiss': '暂不领取',
   'nav.sessions': '历史会话',
@@ -3309,8 +3259,9 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.sectionSubtitle': 'Fatiao AI account and balance',
   'oauth.fatiao.signInButton': 'Sign in to Fatiao AI',
   'oauth.fatiao.steamDirectButton': 'Sign in with Steam',
-  'oauth.fatiao.orEmailDivider': 'or sign in with email',
-  'oauth.fatiao.bindEmailSubmit': 'Bind email & claim $5',
+  'oauth.fatiao.orBrowserDivider': 'or sign in via browser',
+  'oauth.fatiao.googleButton': 'Continue with Google',
+  'oauth.fatiao.githubButton': 'Continue with GitHub',
   'oauth.fatiao.redeemGiftCardButton': 'Redeem gift card',
   'oauth.addLogin': 'Sign in',
   'oauth.mode.used': 'Used %',
@@ -3371,24 +3322,7 @@ const en: Record<MessageKey, string> = {
   'oauth.authKind.pkce': 'Browser OAuth (PKCE)',
   'oauth.authKind.deviceCode': 'Device code',
   'oauth.authKind.cliBridge': 'Local CLI',
-  'oauth.authKind.emailPassword': 'Email & password',
-  'oauth.fatiao.email': 'Email',
-  'oauth.fatiao.confirmEmail': 'Confirm email',
-  'oauth.fatiao.password': 'Password',
-  'oauth.fatiao.confirmPassword': 'Confirm password',
-  'oauth.fatiao.emailCode': 'Email verification code',
-  'oauth.fatiao.sendCode': 'Send code',
-  'oauth.fatiao.resendCodeIn': 'Resend in {seconds}s',
-  'oauth.fatiao.codeSent': 'Verification code sent to your email (valid for 10 minutes).',
-  'oauth.fatiao.codeSentExisting': 'This email is already registered on Fatiao AI. Verification code sent — enter it to link without a password.',
-  'oauth.fatiao.bindNewEmailHint': 'This email is not registered yet. Enter the verification code and set a password.',
-  'oauth.fatiao.linkExistingCodeHint': 'This email is already registered on Fatiao AI. Enter the verification code to link this Steam account without a password (empty Steam-only accounts merge automatically).',
-  'oauth.fatiao.bindEmailButton': 'Bind email',
-  'oauth.fatiao.registerLink': 'Register on Fatiao AI',
-  'oauth.fatiao.linkExistingSubmit': 'Verify & link',
-  'oauth.fatiao.bindHint': 'Enter your email and request a verification code: new emails set a password, existing Fatiao AI emails link directly with the code, and permanent Fatiao Agent Steam owners can also claim the $5 balance.',
-  'oauth.fatiao.loginHint': 'Sign in with your Fatiao AI email and password.',
-  'oauth.fatiao.loginSubmit': 'Sign in',
+  'oauth.fatiao.loginHint': 'Sign in to Fatiao AI with Google, GitHub, or Steam. First-time sign-in creates your account automatically and syncs your verified email.',
   'oauth.fatiao.balance': 'Balance',
   'oauth.fatiao.balanceLoading': 'Reading balance…',
   'oauth.fatiao.balance.held': 'Reserved {amount}',
@@ -3400,28 +3334,19 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.bonus.unlocked': 'Balance fully unlocked',
   'oauth.fatiao.bonus.frozen': '{amount} frozen (Steam refund)',
   'oauth.fatiao.bonus.ineligible': 'No claimable balance on this account',
-  'oauth.fatiao.error.emailInvalid': 'Enter a valid email address',
-  'oauth.fatiao.error.emailMismatch': 'The two email addresses do not match',
-  'oauth.fatiao.error.passwordTooShort': 'Password must be at least 8 characters',
-  'oauth.fatiao.error.passwordMismatch': 'The two passwords do not match',
-  'oauth.fatiao.error.codeRequired': 'Please enter the verification code sent to your email.',
-  'oauth.fatiao.error.passwordRequired': 'Enter your password',
-  'oauth.fatiao.error.sendCodeFirst': 'Please send a verification code first',
-  'oauth.fatiao.error.E_EMAIL_TAKEN': 'That email is already registered',
-  'oauth.fatiao.error.E_EMAIL_ALREADY_BOUND': 'That email is already bound to another Steam account',
   'oauth.fatiao.error.E_STEAM_OWNERSHIP_REQUIRED': 'Steam ownership is required to bind',
   'oauth.fatiao.error.E_STEAM_TICKET_UNAVAILABLE': 'Could not read your Steam ticket. Try again later.',
-  'oauth.fatiao.error.E_INVALID_CREDENTIALS': 'Wrong email or password',
   'oauth.fatiao.error.E_REGISTRATION_CLOSED': 'Registration is closed right now',
   'oauth.fatiao.error.E_TOO_MANY_ATTEMPTS': 'Too many attempts. Try again later.',
-  'oauth.fatiao.error.E_INVALID_CODE': 'That verification code is invalid. Check it and try again.',
-  'oauth.fatiao.error.E_CODE_EXPIRED': 'That verification code has expired. Please request a new one.',
-  'oauth.fatiao.error.E_MAIL_DELIVERY_FAILED': 'Failed to send the verification email. Please try again shortly.',
-  'oauth.fatiao.error.E_MAIL_NOT_CONFIGURED': 'Email delivery is not configured on the server right now.',
   'oauth.fatiao.error.E_STEAM_ALREADY_LINKED': 'This account is already linked to another Steam account',
   'oauth.fatiao.error.E_IDENTITY_TAKEN': 'This Steam account is already linked to another Fatiao AI account with existing data',
   'oauth.fatiao.error.E_NO_STEAM': 'No linked Steam account found',
   'oauth.fatiao.error.E_STATE_INVALID': 'Sign-in session expired, please try again',
+  'oauth.fatiao.error.E_AUTH_METHOD_DISABLED': 'This sign-in method is disabled. Sign in with Google, GitHub, or Steam.',
+  'oauth.fatiao.error.E_EMAIL_NOT_VERIFIED': 'Your provider account does not have a verified email address. Verify your email and try again.',
+  'oauth.fatiao.error.E_OAUTH_DENIED': 'Sign-in authorization was cancelled',
+  'oauth.fatiao.error.E_OAUTH_DISABLED': 'This sign-in provider is not enabled on the server',
+  'oauth.fatiao.error.E_EXCHANGE_CODE_INVALID': 'Sign-in code is invalid or expired. Please try again.',
   'oauth.fatiao.topup.button': 'Top Up',
   'oauth.fatiao.topup.title': 'Top up Fatiao AI balance',
   'oauth.fatiao.topup.balance': 'Current calling balance',
@@ -3535,7 +3460,7 @@ const en: Record<MessageKey, string> = {
   'oauth.sharing.addressBindSuccess': 'Payout address bound.',
   'oauth.sharing.addressUpdateSuccess': 'Payout address updated.',
   'oauth.sharing.boundEmailNote': 'Verification code will be sent to your bound email: {email}',
-  'oauth.sharing.emailBindHint': 'No email is bound to this account yet. Verify an email code to bind both your email account and payout address at once.',
+  'oauth.sharing.emailBindHint': 'No contact email is set on this account yet. Enter an email for the security code (or link Google / GitHub in the web console to sync your email), then save your payout address.',
   'oauth.sharing.emailLabel': 'Email',
   'oauth.sharing.emailPlaceholder': 'you@example.com',
   'oauth.sharing.emailInvalid': 'Enter a valid email address.',
@@ -3545,8 +3470,8 @@ const en: Record<MessageKey, string> = {
   'oauth.sharing.sendingCode': 'Sending…',
   'oauth.sharing.resendCodeIn': 'Resend in {seconds}s',
   'oauth.sharing.codeSentNotice': 'Verification code sent to {email}',
-  'oauth.sharing.addressAndEmailBindSubmit': 'Verify & bind email + address',
-  'oauth.sharing.addressAndEmailBindSuccess': 'Email and BSC payout address bound. Future withdrawals will use this address automatically.',
+  'oauth.sharing.addressAndEmailBindSubmit': 'Verify & save payout address',
+  'oauth.sharing.addressAndEmailBindSuccess': 'Contact email and BSC payout address saved. Future withdrawals will use this address automatically.',
   'oauth.sharing.amountLabel': 'Amount (USD)',
   'oauth.sharing.amountPlaceholder': '0.00',
   'oauth.sharing.maxAmount': 'Max',
@@ -3691,7 +3616,7 @@ const en: Record<MessageKey, string> = {
   'oauth.quota.tooltipPool': 'Pool: {pool}',
   'oauth.quota.tooltipModels': 'Models: {models}',
   'steamBonus.banner.title': 'Claim $5 free balance',
-  'steamBonus.banner.subtitle': 'We found your Steam ownership. Bind an email to claim it.',
+  'steamBonus.banner.subtitle': 'We found your Steam ownership. Sign in to Fatiao AI with Steam to claim it automatically.',
   'steamBonus.banner.claim': 'Claim now',
   'steamBonus.banner.dismiss': 'Not now',
   'nav.sessions': 'History sessions',

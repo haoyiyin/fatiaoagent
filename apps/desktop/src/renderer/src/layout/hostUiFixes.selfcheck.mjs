@@ -86,11 +86,10 @@ function c1Failures(src = oauthSection) {
   if (!/data-ft-fatiao-reauth="1"[\s\S]{0,180}onClick=\{\(\) => openFatiaoLogin\(\)\}/.test(src)) {
     failures.push('visible re-login action for expired/action_required is missing or unwired')
   }
-  // The login card must render when the account needs re-login AND while a connected
-  // account is binding Steam (`fatiaoMode === 'steam_bind'`). Dropping the Steam-bind leg
-  // hides the bind form for signed-in accounts, which was the regression this pins.
-  if (!/\{fatiaoLoginOpen && \(!fatiaoActiveConnected \|\| fatiaoMode === 'steam_bind'\) && \(/.test(src)) {
-    failures.push('Fatiao login card no longer renders for an expired/action_required account (or a signed-in Steam bind)')
+  // The login card must render whenever the account is not actively connected, so
+  // expired/action_required accounts can reopen it through re-login.
+  if (!/\{fatiaoLoginOpen && !fatiaoActiveConnected && \(/.test(src)) {
+    failures.push('Fatiao login card no longer renders for an expired/action_required account')
   }
   // Expired/action_required accounts must count as NOT connected, otherwise the
   // `!fatiaoActiveConnected` leg above can never open the login card for them.
@@ -110,11 +109,11 @@ function c1Failures(src = oauthSection) {
 expectGreen('C1 FatiaoAI re-login action + login card/top-up intent fallback', c1Failures)
 expectRed('C1 removed re-login action', mutate(oauthSection, 'data-ft-fatiao-reauth="1"', 'data-ft-fatiao-reauth="0"'), c1Failures)
 expectRed(
-  'C1 login card drops the Steam-bind branch (hides bind form while signed in)',
+  'C1 login card drops the !fatiaoActiveConnected gate',
   mutate(
     oauthSection,
-    "{fatiaoLoginOpen && (!fatiaoActiveConnected || fatiaoMode === 'steam_bind') && (",
     '{fatiaoLoginOpen && !fatiaoActiveConnected && (',
+    '{fatiaoLoginOpen && (',
   ),
   c1Failures,
 )
@@ -122,8 +121,8 @@ expectRed(
   'C1 login card no longer gates on fatiaoLoginOpen',
   mutate(
     oauthSection,
-    "{fatiaoLoginOpen && (!fatiaoActiveConnected || fatiaoMode === 'steam_bind') && (",
-    "{(!fatiaoActiveConnected || fatiaoMode === 'steam_bind') && (",
+    '{fatiaoLoginOpen && !fatiaoActiveConnected && (',
+    '{!fatiaoActiveConnected && (',
   ),
   c1Failures,
 )
@@ -240,7 +239,7 @@ function c12Failures(src = oauthSection) {
   if (!/const \[loginError, setLoginError\] = useState<string \| null>\(null\)/.test(src)) {
     failures.push('third-party loginError state missing')
   }
-  const fatiaoAt = src.indexOf('const handleFatiaoLogin = async')
+  const fatiaoAt = src.indexOf('const handleFatiaoBrowserLogin = async')
   const fatiaoSlice = src.slice(fatiaoAt, src.indexOf('const handleStartLogin = async', fatiaoAt))
   if (/setLoginInFlight|setLoginError/.test(fatiaoSlice)) {
     failures.push('FatiaoAI login writes the third-party in-flight/error state')

@@ -4,12 +4,13 @@ import { FATIAOAI_OAUTH_PROVIDER_ID, type FatiaoBonusStatus } from './quotaRingM
 export const STEAM_BONUS_BANNER_DISMISSED_KEY = 'fatiao.steamBonusBanner.dismissed'
 
 /**
- * Pure visibility decision (Plan A).
+ * Pure visibility decision.
  *
- * Only a confirmed Steam owner who is ALREADY signed into FatiaoAI with a
- * claimable $5 bonus and no bound email sees the prompt. Signed-out users never
- * see account-binding UI; `null` means "not probed yet" and must stay hidden so
- * the banner never flashes before the async probes resolve.
+ * A confirmed Steam owner who is currently signed out of FatiaoAI sees the
+ * gentle prompt to sign in with Steam and automatically receive the $5 credit.
+ * Already-signed-in owners never see it (the backend grants Stage 1
+ * automatically); `null` means "not probed yet" and must stay hidden so the
+ * banner never flashes before the async probes resolve.
  */
 export function shouldShowSteamBonusBanner(input: {
   steamEntitled: boolean | null
@@ -19,9 +20,7 @@ export function shouldShowSteamBonusBanner(input: {
   fatiaoAiHasEmail?: boolean | null
 }): boolean {
   if (input.steamEntitled !== true || input.dismissed) return false
-  if (input.fatiaoAiSignedIn !== true) return false
-  if (input.fatiaoAiBonusStatus !== 'claimable') return false
-  return input.fatiaoAiHasEmail !== true
+  return input.fatiaoAiSignedIn === false
 }
 
 interface ProviderLike {

@@ -55,7 +55,6 @@ import {
 import {
   fetchFatiaoAiPublicCatalog,
   linkFatiaoAiSteamAccount,
-  sendFatiaoAiSteamBindEmailCode,
   toFatiaoAiOAuthModels,
   type FatiaoAiLinkSteamResult,
   type FatiaoAiPublicCatalogSnapshot,
@@ -129,21 +128,16 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
   // ── modelAuth:oauthLogin ──
   ipcMain.handle('modelAuth:oauthLogin', async (e, params: unknown): Promise<Result<{ providerId: string }>> => {
     if (!checkSender(e)) return failure('Untrusted sender')
-    const sensitive: string[] = []
     try {
       const parsed = z.object({
         providerId: z.string().min(1),
         region: z.string().min(1).max(64).optional(),
         enterpriseDomain: z.string().max(255).optional(),
         method: z.string().min(1).max(64).optional(),
-        email: z.string().trim().min(1).max(320).optional(),
-        password: z.string().min(1).max(256).optional(),
-        code: z.string().trim().min(1).max(32).optional(),
+        lang: z.string().trim().min(1).max(16).optional(),
       }).safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
-      const { providerId, region, enterpriseDomain, method, email, password, code } = parsed.data
-      if (typeof password === 'string' && password.length > 0) sensitive.push(password)
-      if (typeof code === 'string' && code.length > 0) sensitive.push(code)
+      const { providerId, region, enterpriseDomain, method, lang } = parsed.data
 
       const existing = loginControllers.get(providerId)
       if (existing) {
@@ -180,9 +174,7 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
           method,
           region,
           enterpriseDomain,
-          email,
-          password,
-          ...(code !== undefined ? { code } : {}),
+          ...(lang ? { lang } : {}),
           prompt: interaction.prompt as any,
           notify: (event) => {
             interaction.notify(event)
@@ -214,11 +206,7 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
         throw err
       }
     } catch (err) {
-      let message = err instanceof Error ? err.message : String(err)
-      for (const secret of sensitive) {
-        if (secret.length > 0) message = message.split(secret).join('***')
-      }
-      return failure(sanitizeOAuthError(message))
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
     }
   })
 
@@ -372,28 +360,8 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
     }
   })
 
-  // ── modelAuth:fatiaoaiSendBindEmailCode ──
-  ipcMain.handle('modelAuth:fatiaoaiSendBindEmailCode', async (e, params: unknown): Promise<Result<{ sent: true; cooldownSeconds: number; accountExists: boolean }>> => {
-    if (!checkSender(e)) return failure('Untrusted sender')
-    try {
-      const parsed = z.object({ email: z.string().trim().min(1).max(320) }).safeParse(params)
-      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
-      const store = getOAuthCredentialStore()
-      const result = await sendFatiaoAiSteamBindEmailCode(parsed.data.email, {
-        ...(store ? { credentialStore: store } : {}),
-      })
-      return success({
-        sent: true as const,
-        cooldownSeconds: result.cooldownSeconds,
-        accountExists: result.accountExists,
-      })
-    } catch (err) {
-      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
-    }
-  })
-
   // ── modelAuth:fatiaoaiLinkSteam ──
-  // Bind the local Steam account to the signed-in FatiaoAI email account.
+  // Bind (attach) the local Steam account to the signed-in FatiaoAI account.
   ipcMain.handle('modelAuth:fatiaoaiLinkSteam', async (e): Promise<Result<FatiaoAiLinkSteamResult>> => {
     if (!checkSender(e)) return failure('Untrusted sender')
     try {
