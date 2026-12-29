@@ -262,6 +262,201 @@ function strictOrderOk(src) {
   ok('both live + replay backfill paths close the prior turn stream when clearPending')
 }
 
+// ── 1b. resolveUserMessageAction backfills the right bubble under trailing
+// `steeringPending` rows (Wave 2g) ──────────────────────────────────────────
+//
+// A rapid idle turn U1 (optimistic, no turnId yet) followed by a mid-run direct
+// steer U2 (`steeringPending: true`) leaves `last === U2` when Turn #1's
+// `user_message` arrives. The resolver must scan back past trailing pending rows
+// and backfill U1 (not append a duplicate), and when U1/U2 share identical text
+// Turn #1 must still backfill U1 rather than stealing U2's pending reservation.
+{
+  const um = between(bridge, 'function resolveUserMessageAction(', 'function deltaApplied')
+  const steerAt = um.indexOf('const isSteeringTurn = Boolean(')
+  const scanAt = um.indexOf('let lastNonPending: Message | undefined')
+  const pendingAt = um.indexOf('const pending = findPendingUpgrade(userMessages, event, reserved)')
+  assert.ok(steerAt >= 0, 'resolveUserMessageAction computes isSteeringTurn near the top')
+  assert.ok(scanAt > steerAt, 'lastNonPending scan sits after isSteeringTurn')
+  assert.ok(pendingAt > scanAt, 'lastNonPending guard sits before findPendingUpgrade')
+  assert.ok(um.includes('if (last?.steeringPending && userMessages) {'), 'lastNonPending scan is gated on a trailing pending row')
+  assert.ok(um.includes('!isSteeringTurn &&'), 'same-text guard is scoped to non-steering turns')
+  assert.ok(um.includes('!lastNonPending.turnId &&'), 'same-text guard targets the un-backfilled optimistic bubble')
+  assert.ok(
+    (um.match(/if \(lastNonPending && lastNonPending\.role === 'user' && lastNonPending\.content === event\.text\) \{/g) ?? []).length >= 2,
+    'both turnId (backfill) and legacy (ignore) branches fall back to lastNonPending',
+  )
+  assert.equal(
+    um.includes('last.turnId === undefined'),
+    false,
+    'must not reintroduce the forbidden last.turnId === undefined anchor',
+  )
+  ok('resolveUserMessageAction source pins isSteeringTurn + lastNonPending scan + same-text guard')
+
+  // Behavioral replica of the shipped resolver (same order: pending upgrade,
+  // same-text non-steering guard, turnId branch, legacy branch).
+  const pendingUpgradePatch = (m, event) => {
+    if (!m || m.role !== 'user') return undefined
+    if (m.content !== event.text) return undefined
+    const patch = {}
+    if (event.turnId !== undefined) patch.turnId = event.turnId
+    if (event.runId !== undefined) patch.runId = event.runId
+    return patch
+  }
+  const findPendingUpgrade = (userMessages, event, reserved) => {
+    if (event.text === undefined) return undefined
+    const record = reserved?.find((r) => r.text === event.text)
+    if (!record) return undefined
+    const m = (userMessages ?? []).find((x) => x.id === record.messageId)
+    if (record.eventConsumed && (!m || m.steeringPending === true)) {
+      const target = m ?? {
+        id: record.messageId,
+        role: 'user',
+        content: record.text,
+        createdAt: 0,
+        steeringPending: true,
+      }
+      return pendingUpgradePatch(target, event) ? { message: target, visible: !!m } : undefined
+    }
+    const target = m ?? {
+      id: record.messageId,
+      role: 'user',
+      content: record.text,
+      createdAt: 0,
+      steeringPending: true,
+    }
+    return pendingUpgradePatch(target, event) ? { message: target, visible: !!m } : undefined
+  }
+  const resolve = (event, last, userMessages, reserved) => {
+    const isSteeringTurn = Boolean(
+      (typeof event.turnSeq === 'number' && event.turnSeq > 1) ||
+        (event.turnId && /#([2-9]|[1-9]\d+)$/.test(event.turnId)) ||
+        (event.runId && userMessages?.some((m) => m.runId === event.runId)),
+    )
+    let lastNonPending
+    if (last?.steeringPending && userMessages) {
+      for (let i = userMessages.length - 1; i >= 0; i--) {
+        if (!userMessages[i].steeringPending) {
+          lastNonPending = userMessages[i]
+          break
+        }
+      }
+    }
+    if (
+      !isSteeringTurn &&
+      lastNonPending &&
+      lastNonPending.role === 'user' &&
+      !lastNonPending.turnId &&
+      lastNonPending.content === event.text
+    ) {
+      if (event.turnId) {
+        return {
+          action: 'backfill',
+          messageId: lastNonPending.id,
+          turnId: event.turnId,
+          runId: event.runId,
+        }
+      }
+      return { action: 'ignore' }
+    }
+    const pending = findPendingUpgrade(userMessages, event, reserved)
+    if (pending) {
+      const patch = pendingUpgradePatch(pending.message, event)
+      if (patch) {
+        return {
+          action: 'backfill',
+          messageId: pending.message.id,
+          turnId: patch.turnId,
+          runId: patch.runId,
+          clearPending: true,
+          ...(pending.visible ? {} : { consumedBeforeRender: true }),
+        }
+      }
+    }
+    if (event.turnId) {
+      if (
+        (userMessages && userMessages.some((m) => m.role === 'user' && m.turnId === event.turnId)) ||
+        (last && last.role === 'user' && last.turnId === event.turnId)
+      ) {
+        return { action: 'ignore' }
+      }
+      if (last && last.role === 'user' && last.content === event.text) {
+        return { action: 'backfill', messageId: last.id, turnId: event.turnId, runId: event.runId }
+      }
+      if (lastNonPending && lastNonPending.role === 'user' && lastNonPending.content === event.text) {
+        return { action: 'backfill', messageId: lastNonPending.id, turnId: event.turnId, runId: event.runId }
+      }
+      if (reserved?.some((r) => r.text === event.text)) return { action: 'ignore' }
+      return { action: 'append', message: { id: 'new', role: 'user', content: event.text, runId: event.runId, turnId: event.turnId, ...(isSteeringTurn ? { steering: true } : {}) } }
+    }
+    if (last && last.role === 'user' && last.content === event.text) return { action: 'ignore' }
+    if (lastNonPending && lastNonPending.role === 'user' && lastNonPending.content === event.text) {
+      return { action: 'ignore' }
+    }
+    if (reserved?.some((r) => r.text === event.text)) return { action: 'ignore' }
+    return { action: 'append', message: { id: 'new', role: 'user', content: event.text, runId: event.runId, ...(isSteeringTurn ? { steering: true } : {}) } }
+  }
+
+  const A0 = { id: 'A0', role: 'assistant', content: 'answer' }
+  const pendingU = (id, content) => ({ id, role: 'user', content, steering: true, steeringPending: true })
+
+  // (1) trailing pending steer (different text) must not cause a duplicate U1 append.
+  {
+    const U1 = { id: 'U1', role: 'user', content: 'first' }
+    const U2 = pendingU('U2', 'steer')
+    const d = resolve(
+      { kind: 'user_message', text: 'first', turnId: 's:r1#1', turnSeq: 1 },
+      U2,
+      [A0, U1, U2],
+      [{ messageId: 'U2', text: 'steer', queueId: 'direct:u2', state: 'acked' }],
+    )
+    assert.equal(d.action, 'backfill', 'Turn #1 backfills instead of appending a duplicate U1')
+    assert.equal(d.messageId, 'U1', 'backfill targets the optimistic U1 bubble, not pending U2')
+    assert.equal(d.clearPending, undefined, 'U2 pending reservation is left intact')
+  }
+
+  // (2) same-text rapid steer: Turn #1 backfills U1 (no clearPending); Turn #2 upgrades U2.
+  {
+    const U1 = { id: 'U1', role: 'user', content: 'hi' }
+    const U2 = pendingU('U2', 'hi')
+    const reserved = [{ messageId: 'U2', text: 'hi', queueId: 'direct:u2', state: 'pending' }]
+    const turn1 = resolve(
+      { kind: 'user_message', text: 'hi', turnId: 's:r1#1', turnSeq: 1 },
+      U2,
+      [A0, U1, U2],
+      reserved,
+    )
+    assert.equal(turn1.action, 'backfill', 'Turn #1 same-text backfills rather than stealing U2')
+    assert.equal(turn1.messageId, 'U1', 'Turn #1 backfill targets U1, leaving U2 pending')
+    assert.equal(turn1.clearPending, undefined, 'Turn #1 must not clear U2 clearance/pending reservation')
+
+    const U1Done = { ...U1, turnId: 's:r1#1' }
+    const turn2 = resolve(
+      { kind: 'user_message', text: 'hi', turnId: 's:r1#2', turnSeq: 2 },
+      U2,
+      [A0, U1Done, U2],
+      reserved,
+    )
+    assert.equal(turn2.action, 'backfill', 'Turn #2 upgrades the pending steering bubble')
+    assert.equal(turn2.messageId, 'U2', 'Turn #2 backfill targets U2')
+    assert.equal(turn2.clearPending, true, 'Turn #2 clears the pending marker on U2')
+  }
+
+  // (3) idle promote (no un-backfilled user bubble before U2) still upgrades U2.
+  {
+    const U2 = pendingU('U2', 'hi')
+    const d = resolve(
+      { kind: 'user_message', text: 'hi', turnId: 's:r1#1', turnSeq: 1 },
+      U2,
+      [A0, U2],
+      [{ messageId: 'U2', text: 'hi', queueId: 'direct:u2', state: 'pending' }],
+    )
+    assert.equal(d.action, 'backfill', 'idle promote still upgrades the pending bubble')
+    assert.equal(d.messageId, 'U2', 'idle promote targets U2')
+    assert.equal(d.clearPending, true, 'idle promote clears the pending marker')
+  }
+  ok('resolveUserMessageAction replica: trailing pending backfill + same-text + idle promote')
+}
+
 // ── 2. releaseAbortedPendingPromote: allowEmptySnapshot releases unconsumed ──
 
 /** Extract the JS body of the shipped `releaseAbortedPendingPromote` and
@@ -851,5 +1046,46 @@ console.log(`\nchat/directSteerUi.selfcheck: ${checks} checks passed`)
     }
     return patch
   }
+  // Negative control: without the lastNonPending scan, Turn #1 appends a
+  // duplicate U1 when a trailing pending steer sits last, and same-text Turn #1
+  // steals U2's pending reservation (clearPending true) instead of backfilling U1.
+  const oldResolve = (event, last, userMessages, reserved) => {
+    const record = reserved?.find((r) => r.text === event.text)
+    if (record) {
+      const m = (userMessages ?? []).find((x) => x.id === record.messageId)
+      if (m && m.content === event.text) {
+        return { action: 'backfill', messageId: m.id, turnId: event.turnId, clearPending: true }
+      }
+    }
+    if (event.turnId) {
+      if (last && last.role === 'user' && last.content === event.text) {
+        return { action: 'backfill', messageId: last.id, turnId: event.turnId }
+      }
+      return { action: 'append', messageId: 'duplicate' }
+    }
+    return { action: 'ignore' }
+  }
+  {
+    const A0 = { id: 'A0', role: 'assistant', content: 'answer' }
+    const U1 = { id: 'U1', role: 'user', content: 'first' }
+    const U2 = { id: 'U2', role: 'user', content: 'steer', steering: true, steeringPending: true }
+    const old1 = oldResolve(
+      { kind: 'user_message', text: 'first', turnId: 's:r1#1', turnSeq: 1 },
+      U2,
+      [A0, U1, U2],
+      [{ messageId: 'U2', text: 'steer', queueId: 'direct:u2', state: 'acked' }],
+    )
+    assert.equal(old1.action, 'append', 'negative control: old resolver appends a duplicate U1')
+    const hiU2 = { id: 'U2', role: 'user', content: 'hi', steering: true, steeringPending: true }
+    const old2 = oldResolve(
+      { kind: 'user_message', text: 'hi', turnId: 's:r1#1', turnSeq: 1 },
+      hiU2,
+      [A0, { id: 'U1', role: 'user', content: 'hi' }, hiU2],
+      [{ messageId: 'U2', text: 'hi', queueId: 'direct:u2', state: 'pending' }],
+    )
+    assert.equal(old2.messageId, 'U2', 'negative control: old resolver steals U2 on same-text Turn #1')
+    assert.equal(old2.clearPending, true, 'negative control: old resolver clears U2 pending on Turn #1')
+  }
+
   console.log('negative controls: old placement + release + exact-only hide + ghost mirror all rejected')
 }

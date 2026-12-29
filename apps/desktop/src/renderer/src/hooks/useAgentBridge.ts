@@ -673,6 +673,46 @@ function resolveUserMessageAction(
   // Pure with respect to the reservation: the slot is released by the CALLER (live
   // or replay) once `clearPending` is applied, so the same promote can never be
   // upgraded twice — release is ownership-guarded and shared by both paths.
+  // A genuine steering interjection lands on turn #2+ or a run that already has
+  // a user message. An initial turn (channel inbound, programmatic agentRun, or
+  // turn #1) must NOT carry `steering` — otherwise its bubble is mis-styled as a
+  // mid-run interjection and anchors at the wrong horizontal edge.
+  const isSteeringTurn = Boolean(
+    (typeof event.turnSeq === 'number' && event.turnSeq > 1) ||
+      (event.turnId && /#([2-9]|[1-9]\d+)$/.test(event.turnId)) ||
+      (event.runId && userMessages?.some((m) => m.runId === event.runId)),
+  )
+  // When a rapid mid-run direct steer appended trailing `steeringPending`
+  // bubbles BEFORE Turn #1's `user_message` arrived, `last` points to the
+  // pending steer rather than Turn #1's optimistic user bubble. Find the
+  // trailing non-pending message so Turn #1 backfills its own bubble instead
+  // of appending a duplicate.
+  let lastNonPending: Message | undefined
+  if (last?.steeringPending && userMessages) {
+    for (let i = userMessages.length - 1; i >= 0; i--) {
+      if (!userMessages[i].steeringPending) {
+        lastNonPending = userMessages[i]
+        break
+      }
+    }
+  }
+  if (
+    !isSteeringTurn &&
+    lastNonPending &&
+    lastNonPending.role === 'user' &&
+    !lastNonPending.turnId &&
+    lastNonPending.content === event.text
+  ) {
+    if (event.turnId) {
+      return {
+        action: 'backfill',
+        messageId: lastNonPending.id,
+        turnId: event.turnId,
+        runId: event.runId,
+      }
+    }
+    return { action: 'ignore' }
+  }
   const pending = findPendingUpgrade(userMessages, event, reserved)
   if (pending) {
     const patch = pendingUpgradePatch(pending.message, event)
@@ -691,15 +731,6 @@ function resolveUserMessageAction(
       }
     }
   }
-  // A genuine steering interjection lands on turn #2+ or a run that already has
-  // a user message. An initial turn (channel inbound, programmatic agentRun, or
-  // turn #1) must NOT carry `steering` — otherwise its bubble is mis-styled as a
-  // mid-run interjection and anchors at the wrong horizontal edge.
-  const isSteeringTurn = Boolean(
-    (typeof event.turnSeq === 'number' && event.turnSeq > 1) ||
-      (event.turnId && /#([2-9]|[1-9]\d+)$/.test(event.turnId)) ||
-      (event.runId && userMessages?.some((m) => m.runId === event.runId)),
-  )
   if (event.turnId) {
     // Scan ALL user rows, not just the reverse-most — a duplicate user_message
     // arriving AFTER assistant/tool rows (live+replay race) must still be ignored.
@@ -712,6 +743,9 @@ function resolveUserMessageAction(
     }
     if (last && last.role === 'user' && last.content === event.text) {
       return { action: 'backfill', messageId: last.id, turnId: event.turnId, runId: event.runId }
+    }
+    if (lastNonPending && lastNonPending.role === 'user' && lastNonPending.content === event.text) {
+      return { action: 'backfill', messageId: lastNonPending.id, turnId: event.turnId, runId: event.runId }
     }
     // A reserved promote owns this exact text even if the row has not yet
     // become visible. Never append a second bubble — wait for the reservation.
@@ -730,6 +764,9 @@ function resolveUserMessageAction(
     }
   }
   if (last && last.role === 'user' && last.content === event.text) return { action: 'ignore' }
+  if (lastNonPending && lastNonPending.role === 'user' && lastNonPending.content === event.text) {
+    return { action: 'ignore' }
+  }
   if (reserved?.some((r) => r.text === event.text)) return { action: 'ignore' }
   return {
     action: 'append',
