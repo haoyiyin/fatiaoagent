@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Segmented } from 'antd'
+import { Button, Segmented } from 'antd'
+import { GithubOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import SkillsPanel from '../skills/SkillsPanel'
 import PluginsPanel from '../plugins/PluginsPanel'
 import WorkshopList from '../skills/WorkshopList'
 import WorkshopUploadButton from '../skills/WorkshopUploadButton'
+import { notifyPluginUiReload } from '../slots/pluginUiLoader'
+import CommunityMarketList, { type MarketItemChanged } from './CommunityMarketList'
+import type { MarketKind } from './marketTypes'
 
 export type MarketTab = 'skills' | 'plugins' | 'bots'
+export type MarketSource = 'community' | 'workshop'
 
 interface BotItem {
   id: string
@@ -26,20 +31,36 @@ interface PublishableItem {
 
 const api = (): Window['api'] => (window as unknown as Window).api
 
+/** Tab → the kind the Community Market shelf asks main for. */
+function kindForTab(tab: MarketTab): MarketKind {
+  if (tab === 'skills') return 'skill'
+  if (tab === 'plugins') return 'plugin'
+  return 'bot'
+}
+
 /**
- * #U3 — the Market page owns ONE upload slot.
+ * The Market page: ONE header row, TWO shelves.
  *
- * The Steam Workshop shelf is reachable from three tabs (Skills / Plugins / Bots),
- * so the publish button must sit in ONE place: the far right of the single top
- * `.ft-skills-header.ft-market-tabs` row, right across from the `Skills | Plugins |
- * Bots` switch. The Bots tab always did that; the Skills and Plugins tabs used to
- * mount `<SkillsPanel catalog view="workshop">` / `<PluginsPanel catalog
- * view="workshop">`, whose own `.ft-skills-header` collapsed to a second bar with
- * the upload button as its only flex child — far LEFT of a second row.
+ * why: the Steam Workshop shelf is Steam-only — with Steam unavailable the page
+ * used to be a dead end (the only thing it could show was an error). The page
+ * therefore owns a SOURCE switch:
+ *   - `community` (the default, always reachable) reads GitHub + the scheduled
+ *     official index through `<CommunityMarketList>` and installs third-party
+ *     packages behind the safety confirmation dialog;
+ *   - `workshop` is the previous Steam shelf, offered ONLY when
+ *     `workshopStatus()` reports Steam as available, with the publish button it
+ *     has always had.
+ * Both shelves share the SAME single `.ft-skills-header.ft-market-tabs` row:
+ * the left cluster is the source switch plus the `Skills | Plugins | Bots`
+ * switch, the right slot is either the GitHub install button (community) or the
+ * per-tab upload button (workshop). #U3's rule that the upload button must never
+ * fall into a second bar still holds — it is simply the workshop-only occupant of
+ * that one right slot now.
  *
- * Those two panels now take `hideWorkshopHeader` + `externalWorkshopRefreshKey` +
- * `externalAgreement` so this page can hoist the button and the agreement banner
- * into its own header, and the shelf still refreshes/notifies through the panel.
+ * The local `skillsList({ catalog: true })` / `pluginsList({})` reads that feed
+ * the upload picker are skipped unless the workshop shelf is on screen: the
+ * community shelf needs neither of them, so browsing it does not spawn two
+ * useless IPC calls per tab switch.
  */
 export default function MarketPage({
   bots,
@@ -53,7 +74,12 @@ export default function MarketPage({
   const { settings } = useSettings()
   const { locale } = settings
   const [tab, setTab] = useState<MarketTab>('skills')
+  // The Community Market is the default source: it works with or without Steam.
+  const [source, setSource] = useState<MarketSource>('community')
+  const [steamAvailable, setSteamAvailable] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
+  const [communityRefreshKey, setCommunityRefreshKey] = useState(0)
+  const [directModalOpen, setDirectModalOpen] = useState(false)
   const [agreementNeeded, setAgreementNeeded] = useState(false)
   const [agreementUrl, setAgreementUrl] = useState('')
   // Publishable rows for the upload picker: the SAME local rows the panel below
@@ -63,7 +89,35 @@ export default function MarketPage({
   const [skillItems, setSkillItems] = useState<PublishableItem[]>([])
   const [pluginItems, setPluginItems] = useState<PublishableItem[]>([])
 
+  // Probe Steam once. Best effort: any failure (no Steam, helper missing, IPC
+  // absent) leaves the Workshop source hidden instead of showing a shelf that
+  // cannot install anything.
   useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = (await api().workshopStatus?.()) as
+          | { ok?: boolean; value?: { available?: boolean } }
+          | undefined
+        const ok = Boolean(res?.ok && res.value?.available === true)
+        if (!cancelled) setSteamAvailable(ok)
+      } catch {
+        if (!cancelled) setSteamAvailable(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // Steam can disappear under us (logged out, helper died). Never strand the page
+  // on a shelf that is no longer reachable.
+  useEffect(() => {
+    if (!steamAvailable && source === 'workshop') setSource('community')
+  }, [steamAvailable, source])
+
+  useEffect(() => {
+    if (source !== 'workshop') return
     if (tab === 'bots') return
     let cancelled = false
     void (async () => {
@@ -110,7 +164,7 @@ export default function MarketPage({
     return () => {
       cancelled = true
     }
-  }, [tab, refreshKey])
+  }, [source, tab, refreshKey])
 
   const handleUploaded = useCallback(() => {
     setRefreshKey((k) => k + 1)
@@ -122,26 +176,67 @@ export default function MarketPage({
     setAgreementNeeded(true)
   }, [])
 
+  /**
+   * A Community Market install/uninstall just changed local state. A pack can
+   * change the host UI (new plugin seats) or create a bot the shell has to open,
+   * so each kind gets the refresh it actually needs.
+   */
+  const handleCommunityChanged = useCallback(
+    (changed: MarketItemChanged) => {
+      setCommunityRefreshKey((k) => k + 1)
+      if (changed.kind === 'plugin' || changed.pluginsChanged) notifyPluginUiReload()
+      if (changed.kind === 'bot' && changed.botId && onInstall) {
+        onInstall(changed.botId)
+        return
+      }
+      onRefresh?.()
+    },
+    [onInstall, onRefresh],
+  )
+
   return (
     <div className="ft-auto-panel ft-market">
       <div className="ft-skills-header ft-market-tabs">
-        <Segmented
-          size="small"
-          value={tab}
-          onChange={(v) => {
-            setTab(v as MarketTab)
-            // #U3 — an agreement banner armed on one tab belongs to that tab only:
-            // it must never leak onto the tab the user switched to.
-            setAgreementNeeded(false)
-            setAgreementUrl('')
-          }}
-          options={[
-            { label: t(locale, 'marketplace.tab.skills'), value: 'skills' },
-            { label: t(locale, 'marketplace.tab.plugins'), value: 'plugins' },
-            { label: t(locale, 'marketplace.tab.bots'), value: 'bots' },
-          ]}
-        />
-        {tab === 'skills' ? (
+        <div className="ft-market-tabs-left">
+          {steamAvailable ? (
+            <Segmented
+              data-ft-market-source="1"
+              size="small"
+              value={source}
+              onChange={(v) => setSource(v as MarketSource)}
+              options={[
+                { label: t(locale, 'market.source.community'), value: 'community' },
+                { label: t(locale, 'market.source.workshop'), value: 'workshop' },
+              ]}
+            />
+          ) : null}
+          <Segmented
+            size="small"
+            value={tab}
+            onChange={(v) => {
+              setTab(v as MarketTab)
+              // #U3 — an agreement banner armed on one tab belongs to that tab only:
+              // it must never leak onto the tab the user switched to.
+              setAgreementNeeded(false)
+              setAgreementUrl('')
+            }}
+            options={[
+              { label: t(locale, 'marketplace.tab.skills'), value: 'skills' },
+              { label: t(locale, 'marketplace.tab.plugins'), value: 'plugins' },
+              { label: t(locale, 'marketplace.tab.bots'), value: 'bots' },
+            ]}
+          />
+        </div>
+        {source === 'community' ? (
+          <Button
+            size="small"
+            icon={<GithubOutlined />}
+            data-ft-market-direct-btn="1"
+            onClick={() => setDirectModalOpen(true)}
+          >
+            {t(locale, 'market.direct.openBtn')}
+          </Button>
+        ) : tab === 'skills' ? (
           <WorkshopUploadButton
             kind="skill"
             items={skillItems}
@@ -165,7 +260,15 @@ export default function MarketPage({
         )}
       </div>
       <div className="ft-market-body">
-        {tab === 'skills' ? (
+        {source === 'community' ? (
+          <CommunityMarketList
+            kind={kindForTab(tab)}
+            refreshKey={communityRefreshKey}
+            directModalOpen={directModalOpen}
+            onCloseDirectModal={() => setDirectModalOpen(false)}
+            onInstalled={handleCommunityChanged}
+          />
+        ) : tab === 'skills' ? (
           <SkillsPanel
             catalog
             view="workshop"

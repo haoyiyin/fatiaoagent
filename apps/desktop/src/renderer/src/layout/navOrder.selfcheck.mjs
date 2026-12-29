@@ -132,13 +132,32 @@ check('#271 the Connectors page is 管理 ▸ 市场，each with 技能 ▸ 插�
   assert.match(pageText, /view="skills"/, 'SkillsPanel must have view=skills')
   assert.match(pageText, /view="installed"/, 'PluginsPanel must have view=installed')
 })
-check('#289 MarketPage has 3-tab Steam Workshop (Skills / Plugins / Bots)', () => {
-  // One Segmented for the 3 tabs.
+check('#289 MarketPage has a Steam-gated source switch over 3 Workshop tabs', () => {
+  // Two switches share the one header row: the SOURCE (社区 / 创意工坊) and the
+  // three tabs (Skills / Plugins / Bots). The source switch only exists when Steam
+  // is actually available, and the page defaults to the Community Market.
   const segments = marketPageText.match(/<Segmented\b/g) ?? []
-  assert.equal(segments.length, 1, `MarketPage expected 1 Segmented, found ${segments.length}`)
+  assert.equal(
+    segments.length,
+    2,
+    `MarketPage expected 2 Segmented (source + tabs), found ${segments.length}`,
+  )
   for (const tab of ['marketplace.tab.skills', 'marketplace.tab.plugins', 'marketplace.tab.bots']) {
     assert.ok(marketPageText.includes(tab), `MarketPage lost ${tab}`)
   }
+  for (const sourceKey of ['market.source.community', 'market.source.workshop']) {
+    assert.ok(marketPageText.includes(sourceKey), `MarketPage lost ${sourceKey}`)
+  }
+  assert.match(
+    marketPageText,
+    /\{steamAvailable \? \(/,
+    'the Workshop source switch must be gated on workshopStatus().available',
+  )
+  assert.match(
+    marketPageText,
+    /useState<MarketSource>\('community'\)/,
+    "MarketPage must DEFAULT to the community source (Steam may be absent)",
+  )
 })
 check('sidebar nav block has no destination rows left; 主对话 → 机器人设置 live in the brand row', () => {
   assert.ok(!/className=\{\`ft-nav-item/.test(sidebarText), 'a destination row came back into the sidebar nav block')
