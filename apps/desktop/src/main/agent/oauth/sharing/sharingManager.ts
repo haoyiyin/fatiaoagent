@@ -17,6 +17,10 @@ import { getSharingSettings, sanitizeSharingExcludedModels, setSharingSettings, 
 import { sanitizeOAuthError } from '../providers/shared'
 import { OAuthCredentialExpiredError, type OAuthModelDef, type QuotaSnapshot, type QuotaWindow } from '../types'
 import {
+  createProviderConcurrencyCoordinator,
+  type ProviderConcurrencyCoordinator,
+} from '../providerConcurrency'
+import {
   DEFAULT_DESKTOP_RUNTIME_POLICY,
   evaluateDesktopVersionGate,
   getActiveDesktopRuntimePolicy,
@@ -149,6 +153,7 @@ export type SharingManagerDeps = {
   noResetQuotaRetryMs?: number
   /** Local in-process in-flight requests per provider, used for local-first concurrency accounting (issue #60). */
   getLocalInFlightCount?: (providerId: string) => number
+  concurrencyCoordinator?: ProviderConcurrencyCoordinator
   nowFn?: () => number
   probeCooldownMs?: number
   autoProbeIntervalMs?: number
@@ -640,6 +645,8 @@ export class SharingManager {
   private connecting: Promise<void> | null = null
   private inFlight = new Map<string, AbortController>()
   private inFlightByProvider = new Map<string, number>()
+  private concurrencyCoordinator: ProviderConcurrencyCoordinator
+  private hasExternalConcurrencyCoordinator = false
   private cached: CachedStatus | null = null
   private lastSyncedModelsSig: string | null = null
   private mappings: SharableModelMapping[] = []
@@ -675,6 +682,8 @@ export class SharingManager {
 
   constructor(deps: SharingManagerDeps) {
     this.deps = deps
+    this.hasExternalConcurrencyCoordinator = deps.concurrencyCoordinator !== undefined
+    this.concurrencyCoordinator = deps.concurrencyCoordinator ?? createProviderConcurrencyCoordinator()
   }
 
   private getSettings(): SharingSettings {
@@ -2029,6 +2038,88 @@ export class SharingManager {
     return { busy: true, message: busyMessage ?? 'provider busy', reason: busyReason ?? 'provider_busy', adapterId: busyAdapterId }
   }
 
+  private async acquireMappingForRequest(
+    vendor: RelayVendor,
+    modelId: string,
+    settings: SharingSettings,
+    now: number,
+  ): Promise<{
+    mapping?: SharableModelMapping
+    busy: boolean
+    message?: string
+    reason?: string
+    adapterId?: string
+    release?: () => void
+  }> {
+    const paused = settings.pausedProviders ?? {}
+    const policy = this.getRuntimePolicy()
+    const chatgptDowngraded = this.isChatgptDowngradeBlocking(settings, policy)
+    const candidates = this.mappings.filter((m) =>
+      modelsCanonicallyEqual(m.catalogModelId, modelId) &&
+      !this.isProviderPolicyDisabled(m.adapterId, policy) &&
+      !this.isModelPolicyDisabled(m.catalogModelId, policy) &&
+      !this.isModelExcluded(settings, m.adapterId, m.catalogModelId) &&
+      paused[m.adapterId] !== true &&
+      !(m.adapterId === 'chatgpt-api' && chatgptDowngraded),
+    )
+    if (!candidates.length) return { busy: false }
+    const transportTier = (m: SharableModelMapping): number =>
+      policy.sharing.adapterPriority[m.adapterId] ?? 0
+    const rank = (m: SharableModelMapping): number => {
+      if (vendor === 'openai') return m.nativeApi === 'openai-completions' ? 0 : m.nativeApi === 'openai-responses' ? 1 : 2
+      return m.nativeApi === 'anthropic-messages' ? 0 : m.nativeApi === 'openai-completions' ? 1 : 2
+    }
+    const sorted = [...candidates].sort((a, b) => (transportTier(a) - transportTier(b)) || (rank(a) - rank(b)))
+    let busyMessage: string | undefined
+    let busyReason: string | undefined
+    let busyAdapterId: string | undefined
+    for (const candidate of sorted) {
+      const adapterId = candidate.adapterId
+      const inStandby = this.isProviderInQuotaStandby(adapterId, settings)
+      const quotaSnap = this.deps.getQuotaSnapshot?.(adapterId)
+      if (quotaSnap) this.evaluateQuotaBackoff(adapterId, quotaSnap)
+      if (inStandby || this.isMappingInQuotaCooldown(candidate, now)) {
+        if (!busyMessage) {
+          busyMessage = 'provider temporarily cooling down'
+          const cooldown = this.activeCooldown(adapterId, now)
+          const standbyEntry = this.getProviderAutoPauseMap(settings)[adapterId]
+          busyReason =
+            inStandby && standbyEntry?.reason === 'quota_unavailable'
+              ? 'quota_unavailable'
+              : cooldown && cooldown.reason === 'rate_limited'
+                ? 'provider_cooldown'
+                : 'quota_exhausted'
+          busyAdapterId = adapterId
+        }
+        continue
+      }
+      const limits = this.limitsFromSettings(settings, adapterId)
+      const recent = (this.rpmTimestampsByProvider.get(adapterId) ?? []).filter((t) => t > now - 60_000)
+      this.rpmTimestampsByProvider.set(adapterId, recent)
+      if (recent.length >= limits.maxRpm) {
+        busyMessage = 'provider rpm limit reached'
+        busyReason = 'provider_rpm'
+        busyAdapterId = adapterId
+        continue
+      }
+      const externalLocalInFlight = this.hasExternalConcurrencyCoordinator
+        ? 0
+        : Math.max(0, this.deps.getLocalInFlightCount?.(adapterId) ?? 0)
+      const acquired = await this.concurrencyCoordinator.tryAcquireSharing(adapterId, {
+        limit: limits.maxConcurrency,
+        ...(externalLocalInFlight > 0 ? { externalLocalInFlight } : {}),
+      })
+      if (!acquired.ok) {
+        busyMessage = 'provider concurrency limit reached'
+        busyReason = acquired.reason
+        busyAdapterId = adapterId
+        continue
+      }
+      return { mapping: candidate, busy: false, release: acquired.release }
+    }
+    return { busy: true, message: busyMessage ?? 'provider busy', reason: busyReason ?? 'provider_busy', adapterId: busyAdapterId }
+  }
+
   private parseRetryAfterSeconds(raw: string | null, now: number): number | undefined {
     if (!raw) return undefined
     const s = raw.trim()
@@ -2727,7 +2818,7 @@ export class SharingManager {
       return
     }
     const now = this.now()
-    const picked = this.pickMapping(vendor, modelId, settings, now)
+    const picked = await this.acquireMappingForRequest(vendor, modelId, settings, now)
     if (picked.busy) {
       fail('busy', picked.message, {
         ...(picked.adapterId ? { adapter_id: picked.adapterId } : {}),
@@ -2738,6 +2829,15 @@ export class SharingManager {
     }
     if (!picked.mapping) {
       fail('provider_unavailable', 'no matching provider mapping', { error_class: 'no_mapping', retryable: true })
+      return
+    }
+    const releaseSlot = picked.release
+    if (this.draining || !this.getSettings().enabled) {
+      releaseSlot?.()
+      fail('provider_unavailable', this.draining ? 'node draining' : 'sharing disabled', {
+        error_class: this.draining ? 'draining' : 'disabled',
+        retryable: true,
+      })
       return
     }
     const mapping = picked.mapping
@@ -2818,6 +2918,7 @@ export class SharingManager {
       this.inFlight.delete(requestId)
       const n = (this.inFlightByProvider.get(mapping.adapterId) ?? 1) - 1
       if (n <= 0) this.inFlightByProvider.delete(mapping.adapterId); else this.inFlightByProvider.set(mapping.adapterId, n)
+      releaseSlot?.()
     }
   }
 

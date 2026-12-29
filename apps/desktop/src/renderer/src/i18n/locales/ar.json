@@ -381,7 +381,7 @@
   "settings.sandboxDesc": "شغّل Fatiao في بيئة معزولة لتجنب المساس بنظام التشغيل والملفات المهمة.",
   "settings.sandboxUnavailable": "غير مدعوم على هذا النظام",
   "settings.model": "النموذج",
-  "settings.model.title": "النماذج",
+  "settings.model.title": "النماذج المخصصة",
   "settings.model.subtitle": "أدِر نماذج الذكاء الاصطناعي المخصصة بمفاتيح API الخاصة بك.",
   "settings.model.addTitle": "إضافة نموذج",
   "settings.model.editTitle": "تعديل النموذج",
