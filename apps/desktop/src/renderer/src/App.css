@@ -7857,15 +7857,11 @@ html[data-platform="darwin"] .ft-bot-rail {
 /* ── FatiaoAI first-party account ─────────────────────────────────────────────
    FatiaoAI is a USD wallet plus a Steam-owner credit, not a percentage quota: the
    connected row shows the balance/bonus readout instead of quota rings, and the
-   login card swaps the region fields for an email + password form. Flat surfaces
-   only — no shadow, no literal colour, token radii (the OAuth CSS gate pins both). */
-.ft-oauth-fatiao-form {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  flex: 1 1 100%;
-  min-width: 0;
-}
+   login card offers Google / GitHub / Steam sign-in. Flat surfaces only — no
+   shadow, no literal colour, token radii (the OAuth CSS gate pins both). */
+/* FatiaoAI sign-in card: Google / GitHub / Steam buttons + browser OAuth
+   pending/prompt rows. Flat surfaces only — no shadow, no literal colour,
+   token radii (the OAuth CSS gate pins both). */
 .ft-oauth-login-card.ft-fatiao-login-card {
   padding: 20px 22px;
   display: flex;
@@ -7900,24 +7896,22 @@ html[data-platform="darwin"] .ft-bot-rail {
   height: 1px;
   background: var(--ft-border-strong-color);
 }
-.ft-fatiao-login-card .ft-oauth-fatiao-fields {
-  gap: 12px 16px;
+.ft-fatiao-oauth-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
-.ft-fatiao-login-card .ft-oauth-form-field {
-  gap: 6px;
-}
-.ft-fatiao-login-card .ft-oauth-form-field label {
-  color: var(--ft-text-meta);
-}
-.ft-fatiao-login-card .ft-oauth-fatiao-input {
+.ft-fatiao-oauth-btn {
+  flex: 1 1 160px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   height: 36px;
   padding: 0 12px;
   font-size: 13px;
-  background: var(--ft-bg-canvas);
-  border: var(--ft-border-strong);
-}
-.ft-fatiao-login-card .ft-oauth-fatiao-input::placeholder {
-  color: var(--ft-text-muted);
+  font-weight: 500;
+  border-radius: var(--ft-radius-sm);
 }
 .ft-fatiao-login-card .ft-oauth-login-error {
   margin-top: 0;
@@ -7955,70 +7949,6 @@ html[data-platform="darwin"] .ft-bot-rail {
   border: var(--ft-border-strong);
   background: var(--ft-bg-hover);
   color: var(--ft-text);
-}
-.ft-fatiao-login-footer .ft-oauth-form-actions .ft-oauth-fatiao-submit-secondary {
-  min-width: 84px;
-  padding: 0 16px;
-  font-weight: 500;
-  background: var(--ft-bg-hover);
-  border: var(--ft-border-strong);
-  color: var(--ft-text-title);
-}
-.ft-fatiao-login-footer .ft-oauth-form-actions .ft-oauth-fatiao-submit-secondary:hover:not(:disabled) {
-  background: var(--ft-accent);
-  border: var(--ft-border-strong);
-  color: var(--ft-accent-text);
-}
-.ft-fatiao-login-footer .ft-oauth-form-actions .ft-oauth-btn-primary {
-  min-width: 84px;
-  padding: 0 16px;
-  font-weight: 500;
-}
-/* Balanced 2x2 for the four bind inputs (email / confirm email / password /
-   confirm password) and a clean 1x2 row in sign-in mode. A wrapping flex row
-   produced 3 columns on row 1 plus one stretched full-width cell on row 2. */
-.ft-oauth-fatiao-fields {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-.ft-oauth-fatiao-input {
-  height: 32px;
-  width: 100%;
-  box-sizing: border-box;
-  padding: 0 10px;
-  border-radius: var(--ft-radius-sm);
-  border: var(--ft-border);
-  background: var(--ft-bg-surface);
-  color: var(--ft-text);
-  font-size: 12px;
-}
-.ft-oauth-fatiao-input:focus {
-  border-color: var(--ft-focus);
-  outline: none;
-}
-.ft-oauth-fatiao-code-field {
-  grid-column: 1 / -1;
-}
-.ft-oauth-fatiao-code-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.ft-oauth-fatiao-code-row .ft-oauth-fatiao-input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.ft-oauth-fatiao-code-row .ft-oauth-btn {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-.ft-oauth-fatiao-code-notice {
-  padding: 6px 10px;
-  border-radius: var(--ft-radius-sm);
-  background: var(--ft-ok-bg);
-  color: var(--ft-ok);
-  font-size: 11px;
 }
 .ft-oauth-fatiao-hint {
   font-size: 11px;
