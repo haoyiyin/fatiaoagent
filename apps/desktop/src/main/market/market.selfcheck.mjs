@@ -786,6 +786,95 @@ try {
       directRepo.parseGitHubRepoInput('https://evil.example/a/b') === null,
   )
 
+  const pktLine = (payload) =>
+    (4 + Buffer.byteLength(payload, 'utf8')).toString(16).padStart(4, '0') + payload
+  const advertHeadSha = '1111111111111111111111111111111111111111'
+  const advertFeatureSha = '2222222222222222222222222222222222222222'
+  const advertTagSha = '3333333333333333333333333333333333333333'
+  const advertPeeledSha = '4444444444444444444444444444444444444444'
+  const advertBody = [
+    pktLine('# service=git-upload-pack\n'),
+    '0000',
+    pktLine(
+      `${advertHeadSha} HEAD\0multi_ack_detailed side-band-64k symref=HEAD:refs/heads/main agent=git/2.43.0\n`,
+    ),
+    pktLine(`${advertHeadSha} refs/heads/main\n`),
+    pktLine(`${advertFeatureSha} refs/heads/feature/x\n`),
+    pktLine(`${advertTagSha} refs/tags/v1.2.0\n`),
+    pktLine(`${advertPeeledSha} refs/tags/v1.2.0^{}\n`),
+    '0000',
+  ].join('')
+  const parsedAdvert = directRepo.parseGitUploadPackRefs(advertBody)
+  check(
+    'parseGitUploadPackRefs parses HEAD symref branches and peeled tag',
+    parsedAdvert.headSha === advertHeadSha &&
+      parsedAdvert.defaultBranch === 'main' &&
+      parsedAdvert.refs.get('refs/heads/main') === advertHeadSha &&
+      parsedAdvert.refs.get('refs/heads/feature/x') === advertFeatureSha &&
+      parsedAdvert.refs.get('refs/tags/v1.2.0') === advertTagSha &&
+      parsedAdvert.refs.get('refs/tags/v1.2.0^{}') === advertPeeledSha &&
+      !parsedAdvert.refs.has('# service=git-upload-pack'),
+    JSON.stringify({ ...parsedAdvert, refs: [...parsedAdvert.refs.entries()] }),
+  )
+
+  const smartCommitSha = '9f8e7d6c5b4a39281706f5e4d3c2b1a098765432'
+  const rateLimitedAdvert = [
+    pktLine('# service=git-upload-pack\n'),
+    '0000',
+    pktLine(`${smartCommitSha} HEAD\0multi_ack symref=HEAD:refs/heads/main\n`),
+    pktLine(`${smartCommitSha} refs/heads/main\n`),
+    '0000',
+  ].join('')
+  route('/api/repos/owner/ratelimited', { message: 'API rate limit exceeded' }, 403, 'application/json')
+  route(
+    '/git/owner/ratelimited.git/info/refs',
+    rateLimitedAdvert,
+    200,
+    'application/x-git-upload-pack-advertisement',
+  )
+  route('/api/repos/owner/ratelimited/releases/latest', {
+    tag_name: 'v9.9.9',
+    draft: false,
+    prerelease: false,
+    assets: [
+      {
+        name: 'single-skill.tar.gz',
+        size: singleReleaseTar.length,
+        digest: `sha256:${sha256Hex(singleReleaseTar)}`,
+        browser_download_url: `${base}/artifacts/single-skill.tar.gz`,
+      },
+    ],
+  })
+  route(
+    `/raw/owner/ratelimited/${smartCommitSha}/SKILL.md`,
+    skillMd('rate-limited-skill', 'Rate limit fallback skill'),
+    200,
+    'text/plain',
+  )
+  const rateLimitedInspect = await directRepo.inspectGitHubRepo(dataRoot, 'owner/ratelimited', {
+    apiBaseUrl: `${base}/api`,
+    rawBaseUrl: `${base}/raw`,
+    codeloadBaseUrl: `${base}/codeload`,
+    gitBaseUrl: `${base}/git`,
+  })
+  const rateLimitedItem = rateLimitedInspect.items[0]
+  check(
+    'rate-limited API 403 falls back to git smart-HTTP ref advertisement + codeload artifact',
+    rateLimitedInspect.commitSha === smartCommitSha &&
+      rateLimitedInspect.items.length === 1 &&
+      rateLimitedItem.kind === 'skill' &&
+      rateLimitedItem.slug === 'rate-limited-skill' &&
+      rateLimitedItem.author === 'owner' &&
+      rateLimitedItem.url === 'https://github.com/owner/ratelimited' &&
+      rateLimitedItem.stars === undefined &&
+      rateLimitedItem.artifacts.any?.url ===
+        `${base}/codeload/owner/ratelimited/tar.gz/${smartCommitSha}` &&
+      rateLimitedItem.artifacts.any?.format === 'tar.gz' &&
+      rateLimitedItem.artifacts.any?.stripTopDir === true &&
+      rateLimitedItem.platformSupported === true,
+    JSON.stringify(rateLimitedInspect),
+  )
+
   // mock single-package repo + release asset
   route('/api/repos/owner/single', {
     full_name: 'owner/single',

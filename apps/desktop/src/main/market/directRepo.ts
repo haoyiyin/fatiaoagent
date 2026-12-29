@@ -129,6 +129,97 @@ async function fetchTextWithTimeout(
   }
 }
 
+function isFallbackHttpStatus(status: number): boolean {
+  return status === 0 || status === 403 || status === 429 || (status >= 500 && status <= 599)
+}
+
+function isRateLimitStatus(status: number): boolean {
+  return status === 403 || status === 429
+}
+
+export function parseGitUploadPackRefs(body: string): {
+  headSha?: string
+  defaultBranch?: string
+  refs: Map<string, string>
+} {
+  const refs = new Map<string, string>()
+  let headSha: string | undefined
+  let defaultBranch: string | undefined
+  const buf = Buffer.from(body, 'utf8')
+  let pos = 0
+  while (pos + 4 <= buf.length) {
+    const lenHex = buf.subarray(pos, pos + 4).toString('ascii')
+    if (!/^[0-9a-fA-F]{4}$/.test(lenHex)) break
+    const len = parseInt(lenHex, 16)
+    if (len === 0) {
+      pos += 4
+      continue
+    }
+    if (len < 4 || pos + len > buf.length) break
+    const payload = buf.subarray(pos + 4, pos + len).toString('utf8')
+    pos += len
+    const nulIdx = payload.indexOf('\0')
+    const refPartRaw = nulIdx >= 0 ? payload.slice(0, nulIdx) : payload
+    const caps = nulIdx >= 0 ? payload.slice(nulIdx + 1) : ''
+    if (caps && defaultBranch === undefined) {
+      const symref = /(?:^|\s)symref=HEAD:refs\/heads\/([^\s]+)/.exec(caps)
+      if (symref) defaultBranch = symref[1]
+    }
+    const refPart = refPartRaw.replace(/\r?\n$/, '')
+    if (!refPart || refPart.startsWith('#')) continue
+    const m = /^([0-9a-fA-F]{40}) ([^\s]+)$/.exec(refPart)
+    if (!m) continue
+    const sha = m[1].toLowerCase()
+    const name = m[2]
+    refs.set(name, sha)
+    if (name === 'HEAD') headSha = sha
+  }
+  return {
+    ...(headSha ? { headSha } : {}),
+    ...(defaultBranch ? { defaultBranch } : {}),
+    refs,
+  }
+}
+
+async function resolveRepoViaGitSmartHttp(
+  gitBase: string,
+  fullName: string,
+  explicitRef: string | undefined,
+  fetchImpl: typeof fetch,
+): Promise<
+  | { ok: true; commitSha: string; defaultBranch: string; ref: string }
+  | { ok: false; notFound?: boolean; status: number }
+> {
+  const url = `${gitBase}/${fullName}.git/info/refs?service=git-upload-pack`
+  const res = await fetchTextWithTimeout(url, fetchImpl, {
+    'User-Agent': 'fatiaoagent-market',
+  })
+  if (res.status === 404) return { ok: false, notFound: true, status: 404 }
+  if (!res.ok) return { ok: false, status: res.status }
+
+  const parsed = parseGitUploadPackRefs(res.text)
+  const defaultBranch = parsed.defaultBranch || 'main'
+  const ref = explicitRef || defaultBranch
+  let commitSha: string | undefined
+
+  if (explicitRef) {
+    if (/^[0-9a-f]{40}$/i.test(explicitRef)) {
+      commitSha = explicitRef.toLowerCase()
+    } else {
+      commitSha =
+        parsed.refs.get(`refs/heads/${explicitRef}`) ??
+        parsed.refs.get(`refs/tags/${explicitRef}^{}`) ??
+        parsed.refs.get(`refs/tags/${explicitRef}`) ??
+        parsed.refs.get(explicitRef)
+    }
+  } else {
+    commitSha = parsed.headSha ?? parsed.refs.get(`refs/heads/${defaultBranch}`)
+  }
+
+  if (!commitSha) return { ok: false, status: res.status }
+  return { ok: true, commitSha, defaultBranch, ref }
+}
+
 function parseSkillFrontmatter(text: string): {
   name: string
   description: string
@@ -279,6 +370,7 @@ export async function inspectGitHubRepo(
     apiBaseUrl?: string
     rawBaseUrl?: string
     codeloadBaseUrl?: string
+    gitBaseUrl?: string
   } = {},
 ): Promise<MarketInspectRepoResponse> {
   const parsed = parseGitHubRepoInput(input)
@@ -289,6 +381,7 @@ export async function inspectGitHubRepo(
   const apiBase = (opts.apiBaseUrl ?? 'https://api.github.com').replace(/\/+$/, '')
   const rawBase = (opts.rawBaseUrl ?? 'https://raw.githubusercontent.com').replace(/\/+$/, '')
   const codeloadBase = (opts.codeloadBaseUrl ?? 'https://codeload.github.com').replace(/\/+$/, '')
+  const gitBase = (opts.gitBaseUrl ?? 'https://github.com').replace(/\/+$/, '')
 
   const blocked = await fetchBlockedDoc(dataRoot, { fetchImpl })
   if (isMarketBlocked(fullName, '', blocked)) {
@@ -301,53 +394,98 @@ export async function inspectGitHubRepo(
   }
   if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`
 
+  let repoInfo: Record<string, unknown> = {}
+  let defaultBranch = 'main'
+  let ref = explicitRef || defaultBranch
+  let commitSha = ''
+  let apiRateLimited = false
+
   const repoRes = await fetchTextWithTimeout(`${apiBase}/repos/${owner}/${repo}`, fetchImpl, headers)
-  if (!repoRes.ok) {
+  if (repoRes.ok) {
+    try {
+      const parsedInfo = JSON.parse(repoRes.text) as unknown
+      if (!parsedInfo || typeof parsedInfo !== 'object' || Array.isArray(parsedInfo)) {
+        throw new Error('bad repo json')
+      }
+      repoInfo = parsedInfo as Record<string, unknown>
+    } catch {
+      throw repoError('E_MARKET_FETCH_FAILED', `invalid repository metadata for ${fullName}`)
+    }
+    defaultBranch =
+      typeof repoInfo.default_branch === 'string' && repoInfo.default_branch
+        ? repoInfo.default_branch
+        : 'main'
+    ref = explicitRef || defaultBranch
+    const commitRes = await fetchTextWithTimeout(
+      `${apiBase}/repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}`,
+      fetchImpl,
+      headers,
+    )
+    if (commitRes.ok) {
+      let commitData: Record<string, unknown>
+      try {
+        const parsedCommit = JSON.parse(commitRes.text) as unknown
+        if (!parsedCommit || typeof parsedCommit !== 'object' || Array.isArray(parsedCommit)) {
+          throw new Error('bad commit json')
+        }
+        commitData = parsedCommit as Record<string, unknown>
+      } catch {
+        throw repoError('E_MARKET_FETCH_FAILED', `invalid commit metadata for ${fullName}@${ref}`)
+      }
+      commitSha =
+        typeof commitData.sha === 'string'
+          ? commitData.sha
+          : typeof (commitData.commit as { sha?: unknown } | undefined)?.sha === 'string'
+            ? String((commitData.commit as { sha: string }).sha)
+            : ''
+      if (!commitSha) throw repoError('E_MARKET_FETCH_FAILED', `commit sha missing for ${fullName}@${ref}`)
+    } else if (isFallbackHttpStatus(commitRes.status)) {
+      if (isRateLimitStatus(commitRes.status)) apiRateLimited = true
+      const viaGit = await resolveRepoViaGitSmartHttp(
+        gitBase,
+        fullName,
+        explicitRef,
+        fetchImpl,
+      )
+      if (!viaGit.ok) {
+        throw repoError(
+          'E_MARKET_FETCH_FAILED',
+          `failed to resolve ref ${ref} (HTTP ${commitRes.status})`,
+        )
+      }
+      commitSha = viaGit.commitSha
+      defaultBranch = viaGit.defaultBranch || defaultBranch
+      ref = explicitRef || defaultBranch
+    } else {
+      throw repoError(
+        'E_MARKET_FETCH_FAILED',
+        `failed to resolve ref ${ref} (HTTP ${commitRes.status})`,
+      )
+    }
+  } else if (isFallbackHttpStatus(repoRes.status)) {
+    if (isRateLimitStatus(repoRes.status)) apiRateLimited = true
+    const viaGit = await resolveRepoViaGitSmartHttp(gitBase, fullName, explicitRef, fetchImpl)
+    if (!viaGit.ok) {
+      if (viaGit.notFound) {
+        throw repoError(
+          'E_MARKET_NO_PACKAGE',
+          `failed to fetch repository ${fullName} (HTTP 404)`,
+        )
+      }
+      throw repoError(
+        'E_MARKET_FETCH_FAILED',
+        `failed to fetch repository ${fullName} (HTTP ${repoRes.status})`,
+      )
+    }
+    commitSha = viaGit.commitSha
+    defaultBranch = viaGit.defaultBranch || 'main'
+    ref = explicitRef || defaultBranch
+  } else {
     throw repoError(
       repoRes.status === 404 ? 'E_MARKET_NO_PACKAGE' : 'E_MARKET_FETCH_FAILED',
       `failed to fetch repository ${fullName} (HTTP ${repoRes.status})`,
     )
   }
-  let repoInfo: Record<string, unknown>
-  try {
-    const parsedInfo = JSON.parse(repoRes.text) as unknown
-    if (!parsedInfo || typeof parsedInfo !== 'object' || Array.isArray(parsedInfo)) {
-      throw new Error('bad repo json')
-    }
-    repoInfo = parsedInfo as Record<string, unknown>
-  } catch {
-    throw repoError('E_MARKET_FETCH_FAILED', `invalid repository metadata for ${fullName}`)
-  }
-  const defaultBranch =
-    typeof repoInfo.default_branch === 'string' && repoInfo.default_branch
-      ? repoInfo.default_branch
-      : 'main'
-  const ref = explicitRef || defaultBranch
-  const commitRes = await fetchTextWithTimeout(
-    `${apiBase}/repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}`,
-    fetchImpl,
-    headers,
-  )
-  if (!commitRes.ok) {
-    throw repoError('E_MARKET_FETCH_FAILED', `failed to resolve ref ${ref} (HTTP ${commitRes.status})`)
-  }
-  let commitData: Record<string, unknown>
-  try {
-    const parsedCommit = JSON.parse(commitRes.text) as unknown
-    if (!parsedCommit || typeof parsedCommit !== 'object' || Array.isArray(parsedCommit)) {
-      throw new Error('bad commit json')
-    }
-    commitData = parsedCommit as Record<string, unknown>
-  } catch {
-    throw repoError('E_MARKET_FETCH_FAILED', `invalid commit metadata for ${fullName}@${ref}`)
-  }
-  const commitSha =
-    typeof commitData.sha === 'string'
-      ? commitData.sha
-      : typeof (commitData.commit as { sha?: unknown } | undefined)?.sha === 'string'
-        ? String((commitData.commit as { sha: string }).sha)
-        : ''
-  if (!commitSha) throw repoError('E_MARKET_FETCH_FAILED', `commit sha missing for ${fullName}@${ref}`)
 
   const rawUrl = (relPath: string): string =>
     `${rawBase}/${fullName}/${commitSha}/${relPath
@@ -562,7 +700,7 @@ export async function inspectGitHubRepo(
   const stars =
     typeof repoInfo.stargazers_count === 'number' && Number.isInteger(repoInfo.stargazers_count)
       ? repoInfo.stargazers_count
-      : 0
+      : undefined
   const pushedAt = typeof repoInfo.pushed_at === 'string' ? repoInfo.pushed_at : undefined
   const htmlUrl =
     typeof repoInfo.html_url === 'string' && repoInfo.html_url
@@ -577,6 +715,7 @@ export async function inspectGitHubRepo(
   const loadRelease = async (): Promise<Record<string, unknown> | null> => {
     if (releaseFetched) return releaseData
     releaseFetched = true
+    if (apiRateLimited) return null
     const res = await fetchTextWithTimeout(
       `${apiBase}/repos/${owner}/${repo}/releases/latest`,
       fetchImpl,
@@ -715,7 +854,7 @@ export async function inspectGitHubRepo(
       repo: fullName,
       url: htmlUrl,
       ...(icon ? { icon } : {}),
-      stars,
+      ...(stars !== undefined ? { stars } : {}),
       ...(pushedAt ? { pushedAt } : {}),
       ...(releaseTag ? { releaseTag } : {}),
       commitSha,
