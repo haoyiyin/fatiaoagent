@@ -109,6 +109,15 @@ export type ChatgptDowngradeStatus = {
   lastAutoProbeAt?: string
 }
 
+export type ChatgptControls = {
+  binding: string
+  autoReset: boolean
+  availableCount?: number
+  downgraded?: boolean
+  lastProbeAt?: string
+  probeCooldownUntil?: string
+}
+
 export type ChatgptObservation = {
   kind: 'downgraded' | 'healthy'
   requestedModel: string
@@ -280,6 +289,7 @@ export type DesktopReportedProvider = {
   maxConcurrency: number
   maxRpm: number
   quota?: DesktopReportedQuota
+  chatgptControls?: ChatgptControls
 }
 
 export type DesktopReportedInventory = {
@@ -318,6 +328,7 @@ export type FatiaoSharingStatusSnapshot = {
   emailBound?: boolean
   giftCards?: FatiaoSharingGiftCardItem[]
   chatgptDowngrade?: ChatgptDowngradeStatus
+  chatgptControls?: ChatgptControls
   versionGate?: FatiaoDesktopVersionGateStatus
   policyVersion?: number
   error?: string

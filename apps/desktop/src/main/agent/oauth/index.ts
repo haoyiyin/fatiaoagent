@@ -31,6 +31,7 @@ import { setOAuthCredentialStore, getOAuthCredentialStore as getRefOAuthCredenti
 import { clearRefreshSingleFlight, singleFlightRefresh } from './providers/shared'
 import { getCodexProtocolVersion, setCodexProtocolVersion, setChatgptDowngradeObserver } from './providers/chatgptSiwc'
 import { CHATGPT_PROBE_FLAGSHIP_MODELS, runChatgptDowngradeProbe } from './providers/chatgptDowngrade'
+import { readChatgptPreferences, setChatgptPreference } from './providers/chatgptControls'
 import { getOmpPassClientVersion, setOmpPassClientVersion } from './providers/ompPass'
 import { getGrokClientVersion, setGrokClientVersion } from './providers/grok'
 import { getDeepSeekClientVersion, setDeepSeekClientVersion } from './providers/deepseek'
@@ -363,6 +364,14 @@ function createSharingManagerForHost(): SharingManager {
       try { await refreshOAuthQuota({ providerId, force: true, background: true }) } catch {}
       return _quotaService?.snapshots.get(providerId)
     },
+    readChatgptPreferences: async () => {
+      if (!_credStore) return undefined
+      return await readChatgptPreferences(_credStore)
+    },
+    setChatgptAutoReset: async (binding, enabled) => {
+      if (!_credStore) throw new Error('ChatGPT preference update failed')
+      return await setChatgptPreference(_credStore, binding, 'autoReset', enabled)
+    },
     runChatgptProbe: async (opts) => {
       const adapter = getOAuthAdapter('chatgpt-api')
       const cred = _credStore ? await _credStore.read('chatgpt-api') : undefined
@@ -477,6 +486,10 @@ export async function sharingSetProviderExcludedModels(params: { providerId: str
 export async function sharingRecheckChatgptDowngrade() {
   if (!_sharingManager) _sharingManager = createSharingManagerForHost()
   return _sharingManager.recheckChatgptDowngrade()
+}
+export async function sharingSetChatgptAutoReset(params: { binding: string; enabled: boolean }): Promise<FatiaoSharingStatusSnapshot> {
+  if (!_sharingManager) _sharingManager = createSharingManagerForHost()
+  return _sharingManager.setChatgptAutoReset(params.binding, params.enabled)
 }
 
 /** How long a discovered model list stays usable before `/models` is asked again. */
@@ -640,6 +653,29 @@ export async function initOAuthHost(): Promise<void> {
       },
       onSnapshotUpdated: (snap) => {
         _sendEvent?.({ type: 'oauth_quota_updated', providerId: snap.providerId, snapshot: snap })
+        if (
+          snap.providerId === 'chatgpt-api' &&
+          snap.source === 'passive' &&
+          snap.stale !== true &&
+          (Array.isArray(snap.windows) ? snap.windows : []).some((w) =>
+            !w.aside && (
+              (w.spanSeconds === 604800 && ((Number.isFinite(Number(w.used)) && Number(w.used) >= 100) || w.status === 'rejected')) ||
+              (w.id === 'rate_limit' && w.status === 'rejected')
+            ),
+          )
+        ) {
+          const credStore = _credStore
+          if (credStore) {
+            void readChatgptPreferences(credStore)
+              .then((prefs) => {
+                if (prefs?.autoReset === true) {
+                  return _quotaService?.refreshProvider('chatgpt-api', { force: false, background: true })
+                }
+                return undefined
+              })
+              .catch(() => {})
+          }
+        }
         if (_sharingManager && isEligibleProviderId(snap.providerId)) {
           _sharingManager.evaluateQuotaBackoff(snap.providerId, snap)
           void _sharingManager.handleQuotaSnapshotUpdated(snap).catch(() => {})
@@ -778,6 +814,7 @@ export async function loginOAuthProvider(providerId: string, loginCtx: OAuthLogi
     void _sharingManager.resyncProviders().catch(() => {})
   }
   if (providerId === 'chatgpt-api' && _sharingManager) {
+    await _sharingManager.clearChatgptDetectionResult().catch(() => {})
     _sharingManager.startChatgptAutoProbeScheduler()
   }
   void _quotaService?.refreshProvider(providerId, { force: true }).catch(() => {})
@@ -803,6 +840,9 @@ export async function logoutOAuthProvider(providerId: string, opts?: { beforeNot
   }
   invalidateOAuthModelsCache(providerId)
   _quotaService?.clearProvider(providerId)
+  if (providerId === 'chatgpt-api' && _sharingManager) {
+    await _sharingManager.clearChatgptDetectionResult().catch(() => {})
+  }
   if (providerId === 'fatiaoai-oauth') {
     if (_sharingManager) await _sharingManager.deleteNodeSecretForLogout().catch(() => {})
   } else if (_sharingManager) {

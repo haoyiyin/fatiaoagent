@@ -51,6 +51,7 @@ import {
   MIN_PROVIDER_MAX_RPM,
   providerLimitBounds,
   SHARING_NODE_CREDENTIAL_KEY,
+  type ChatgptControls,
   type ChatgptDowngradeStatus,
   type ChatgptObservation,
   type ChatgptProbeResult,
@@ -132,6 +133,8 @@ export type SharingManagerDeps = {
   backoffMs?: number[]
   requestTimeoutMs?: number
   runChatgptProbe?: (opts?: { requestedModel?: string }) => Promise<ChatgptProbeResult>
+  readChatgptPreferences?: () => Promise<{ binding: string; autoReset: boolean } | undefined>
+  setChatgptAutoReset?: (binding: string, enabled: boolean) => Promise<unknown>
   onProtocolConfig?: (cfg: ProtocolConfigUpdate) => void
   /** Live runtime-policy push from the platform (raw payload, validated by the host manager). */
   onRuntimePolicy?: (raw: unknown) => void
@@ -659,12 +662,16 @@ export class SharingManager {
   private serverVersionBlocked = false
   private runtimePolicy: DesktopRuntimePolicy | null = null
   private serverQuotaSyncSupported = false
+  private serverChatgptControlsSupported = false
+  private wsGeneration = 0
+  private lastChatgptBinding: string | undefined
   private quotaSyncTimer: ReturnType<typeof setInterval> | null = null
   private quotaPushTimer: ReturnType<typeof setTimeout> | null = null
   private quotaSyncInFlight = false
   private lastRemoteQuotaRefreshAt: number | null = null
   private lastInventoryPushAt = 0
   private lastPushedQuotaSigs = new Map<string, string>()
+  private lastPushedChatgptControlsSig = ''
 
   constructor(deps: SharingManagerDeps) {
     this.deps = deps
@@ -1512,6 +1519,7 @@ export class SharingManager {
         if (!Ctor) return
         this.rotatedOnceThisConnect = false
         const ws = new Ctor(url, { headers: { Authorization: `Bearer ${node.secret}` } })
+        this.wsGeneration += 1
         this.ws = ws
         const secret = node.secret
         const nodePublicId = this.canonicalNodePublicId(node.nodePublicId)
@@ -1534,7 +1542,7 @@ export class SharingManager {
             protocol_version: '1',
             node_public_id: nodePublicId,
             vendors: this.vendorsPayload(),
-            capabilities: ['quota_sync'],
+            capabilities: ['quota_sync', 'chatgpt_controls'],
             ...(clientVersion ? { client_version: clientVersion } : {}),
             ...(clientPlatform ? { client_platform: clientPlatform } : {}),
           })
@@ -1624,7 +1632,10 @@ export class SharingManager {
     this.stopQuotaSyncLoop()
     this.stopQuotaPushTimer()
     this.serverQuotaSyncSupported = false
+    this.serverChatgptControlsSupported = false
+    this.wsGeneration += 1
     this.lastPushedQuotaSigs.clear()
+    this.lastPushedChatgptControlsSig = ''
     this.lastInventoryPushAt = 0
     this.lastRemoteQuotaRefreshAt = null
   }
@@ -1742,6 +1753,8 @@ export class SharingManager {
       this.heartbeatTimer.unref?.()
       const quotaSyncSupported = (msg.quota_sync_supported ?? data.quota_sync_supported) === true
       this.serverQuotaSyncSupported = quotaSyncSupported
+      const chatgptControlsSupported = (msg.chatgpt_controls_supported ?? data.chatgpt_controls_supported) === true
+      this.serverChatgptControlsSupported = chatgptControlsSupported
       if (this.serverQuotaSyncSupported) {
         this.startQuotaSyncLoop()
         void this.runBackgroundQuotaSync({ initial: true }).catch(() => {})
@@ -1782,6 +1795,10 @@ export class SharingManager {
       const requestId = str(msg.request_id ?? data.request_id)
       const providerId = str(msg.provider_id ?? data.provider_id)
       void this.handlePlatformRefreshQuota(requestId, providerId).catch(() => {})
+      return
+    }
+    if (type === 'platform.chatgpt_control') {
+      void this.handlePlatformChatgptControl(msg)
       return
     }
     if (type === 'platform.inventory_ack') {
@@ -1839,7 +1856,7 @@ export class SharingManager {
   }
 
   private pushInventoryFrame(inventory: DesktopReportedInventory, requestId?: string): boolean {
-    if (!this.wsOpened || !this.serverQuotaSyncSupported) return false
+    if (!this.wsOpened || (!this.serverQuotaSyncSupported && !this.serverChatgptControlsSupported)) return false
     const sent = this.sendJson({
       type: 'provider.inventory',
       ...(requestId ? { request_id: requestId } : {}),
@@ -1850,6 +1867,8 @@ export class SharingManager {
     for (const provider of inventory.providers) {
       this.lastPushedQuotaSigs.set(provider.providerId, reportedQuotaSignature(provider.quota))
     }
+    const chatgptProvider = inventory.providers.find((p) => p.providerId === 'chatgpt-api')
+    this.lastPushedChatgptControlsSig = this.chatgptControlsSignature(chatgptProvider?.chatgptControls)
     return true
   }
 
@@ -1900,8 +1919,11 @@ export class SharingManager {
       const settings = this.getSettings()
       const inventory = await this.buildReportedInventory(settings, settings.enabled === true)
       const nowAfter = this.now()
-      const sigChanged = inventory.providers.some(
-        (p) => this.lastPushedQuotaSigs.get(p.providerId) !== reportedQuotaSignature(p.quota),
+      const sigChanged = inventory.providers.some((p) =>
+        this.lastPushedQuotaSigs.get(p.providerId) !== reportedQuotaSignature(p.quota) ||
+        (p.providerId === 'chatgpt-api' &&
+          this.serverChatgptControlsSupported &&
+          this.chatgptControlsSignature(p.chatgptControls) !== this.lastPushedChatgptControlsSig),
       )
       const initialUnpushed = opts?.initial === true && inventory.providers.some(
         (p) => p.quota !== undefined && !this.lastPushedQuotaSigs.has(p.providerId),
@@ -1918,7 +1940,9 @@ export class SharingManager {
   private maybeScheduleQuotaInventoryPush(snap: QuotaSnapshot): void {
     if (!this.wsOpened || !this.serverQuotaSyncSupported || this.disposed || this.suspended) return
     const sig = reportedQuotaSignature(buildReportedQuota(snap))
-    if (this.lastPushedQuotaSigs.get(snap.providerId) === sig) return
+    const quotaChanged = this.lastPushedQuotaSigs.get(snap.providerId) !== sig
+    const controlsChanged = this.chatgptActiveQuotaCountChanged(snap)
+    if (!quotaChanged && !controlsChanged) return
     if (this.quotaPushTimer) return
     const now = this.now()
     const delay = Math.max(
@@ -2884,6 +2908,305 @@ export class SharingManager {
     }
   }
 
+  private isChatgptUuid(value: unknown): value is string {
+    return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+  }
+
+  private async clearChatgptDetection(): Promise<void> {
+    this.lastChatgptBinding = undefined
+    const current = this.getSettings()
+    const wasDowngraded = current.chatgptDowngrade?.downgraded === true
+    if (current.chatgptDowngrade !== undefined) {
+      try { this.setSettings({ chatgptDowngrade: undefined }) } catch {}
+    }
+    if (wasDowngraded) {
+      try { this.deps.onChatgptDowngradeChanged?.(false) } catch {}
+    }
+  }
+
+  async clearChatgptDetectionResult(): Promise<void> {
+    await this.clearChatgptDetection()
+  }
+
+  private async syncChatgptIdentity(signedIn: boolean): Promise<{
+    prefs?: { binding: string; autoReset: boolean }
+    identityCleared: boolean
+  }> {
+    if (!signedIn) {
+      const had = this.lastChatgptBinding !== undefined
+      if (had) await this.clearChatgptDetection()
+      return { identityCleared: had }
+    }
+    const read = this.deps.readChatgptPreferences
+    if (!read) return { identityCleared: false }
+    let prefs: { binding: string; autoReset: boolean } | undefined
+    try {
+      const raw = await read()
+      if (raw && typeof raw.binding === 'string' && raw.binding && typeof raw.autoReset === 'boolean') {
+        prefs = { binding: raw.binding, autoReset: raw.autoReset }
+      }
+    } catch {
+      return { identityCleared: false }
+    }
+    if (!prefs) {
+      const had = this.lastChatgptBinding !== undefined
+      if (had) await this.clearChatgptDetection()
+      return { identityCleared: had }
+    }
+    let identityCleared = false
+    if (this.lastChatgptBinding !== undefined && this.lastChatgptBinding !== prefs.binding) {
+      await this.clearChatgptDetection()
+      identityCleared = true
+    }
+    this.lastChatgptBinding = prefs.binding
+    return { prefs, identityCleared }
+  }
+
+  private chatgptQuotaIsFresh(snap: QuotaSnapshot | undefined): boolean {
+    if (!snap || snap.stale === true || snap.status !== 'ok') return false
+    const readAt = typeof snap.readAt === 'string' ? Date.parse(snap.readAt) : NaN
+    if (!Number.isFinite(readAt)) return false
+    const freshMs = Math.max(1000, Math.floor(this.quotaSyncIntervalMs() / 2))
+    return this.now() - readAt < freshMs
+  }
+
+  private buildChatgptControls(
+    prefs: { binding: string; autoReset: boolean },
+    downgrade: ChatgptDowngradeStatus | undefined,
+    quotaSnap: QuotaSnapshot | undefined,
+  ): ChatgptControls {
+    const controls: ChatgptControls = { binding: prefs.binding, autoReset: prefs.autoReset }
+    const count = quotaSnap?.resetCreditsAvailable
+    if (this.chatgptQuotaIsFresh(quotaSnap) && typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
+      controls.availableCount = count
+    }
+    if (downgrade && typeof downgrade.downgraded === 'boolean') {
+      controls.downgraded = downgrade.downgraded
+    }
+    const lastProbeAt = typeof downgrade?.lastProbeAt === 'string' ? downgrade.lastProbeAt.trim() : ''
+    if (lastProbeAt && Number.isFinite(Date.parse(lastProbeAt))) controls.lastProbeAt = lastProbeAt
+    const probeCooldownUntil = typeof downgrade?.probeCooldownUntil === 'string' ? downgrade.probeCooldownUntil.trim() : ''
+    if (probeCooldownUntil && Number.isFinite(Date.parse(probeCooldownUntil))) controls.probeCooldownUntil = probeCooldownUntil
+    return controls
+  }
+
+  private chatgptControlsSignature(controls: ChatgptControls | undefined): string {
+    if (!controls) return ''
+    return JSON.stringify({
+      binding: controls.binding,
+      autoReset: controls.autoReset,
+      availableCount: controls.availableCount ?? null,
+      downgraded: controls.downgraded ?? null,
+      lastProbeAt: controls.lastProbeAt ?? null,
+      probeCooldownUntil: controls.probeCooldownUntil ?? null,
+    })
+  }
+
+  private chatgptActiveQuotaCountChanged(snap: QuotaSnapshot): boolean {
+    if (
+      snap.providerId !== 'chatgpt-api' ||
+      !this.serverChatgptControlsSupported ||
+      snap.source !== 'active' ||
+      !this.chatgptQuotaIsFresh(snap)
+    ) return false
+    const raw = snap.resetCreditsAvailable
+    const next = typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 ? raw : undefined
+    if (!this.lastPushedChatgptControlsSig) return next !== undefined
+    try {
+      const prev = JSON.parse(this.lastPushedChatgptControlsSig) as { availableCount?: unknown }
+      const prevCount = typeof prev.availableCount === 'number' ? prev.availableCount : undefined
+      return next !== prevCount
+    } catch {
+      return true
+    }
+  }
+
+  async setChatgptAutoReset(binding: string, enabled: boolean): Promise<FatiaoSharingStatusSnapshot> {
+    if (typeof binding !== 'string' || !binding || typeof enabled !== 'boolean') {
+      throw new Error('Invalid ChatGPT control')
+    }
+    const setter = this.deps.setChatgptAutoReset
+    if (!setter) throw new Error('ChatGPT preference update failed')
+    const listed = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+    if (!listed.some((p) => p.providerId === 'chatgpt-api' && p.signedIn === true)) {
+      throw new Error('ChatGPT preference update failed')
+    }
+    if (this.deps.readChatgptPreferences) {
+      let prefs: { binding: string; autoReset: boolean } | undefined
+      try { prefs = await this.deps.readChatgptPreferences() } catch { throw new Error('ChatGPT preference update failed') }
+      if (!prefs || prefs.binding !== binding) throw new Error('ChatGPT preference update failed')
+      this.lastChatgptBinding = prefs.binding
+    }
+    await setter(binding, enabled)
+    if (this.deps.readChatgptPreferences) {
+      let prefs: { binding: string; autoReset: boolean } | undefined
+      try { prefs = await this.deps.readChatgptPreferences() } catch { prefs = undefined }
+      if (prefs) {
+        if (prefs.binding !== binding || prefs.autoReset !== enabled) throw new Error('ChatGPT preference update failed')
+        this.lastChatgptBinding = prefs.binding
+      }
+    }
+    const status = await this.getStatus()
+    this.emit(status)
+    if (this.wsOpened && this.serverChatgptControlsSupported) {
+      const settings = this.getSettings()
+      const inventory = await this.buildReportedInventory(settings, settings.enabled === true)
+      this.pushInventoryFrame(inventory)
+    }
+    return status
+  }
+
+  private async handlePlatformChatgptControl(msg: Record<string, unknown>): Promise<void> {
+    if (!this.serverChatgptControlsSupported) return
+    const ws = this.ws
+    const generation = this.wsGeneration
+    if (!this.wsOpened || !ws) return
+    const reply = (
+      requestId: string,
+      outcome: 'ok' | 'cooldown' | 'unavailable' | 'failed',
+      inventory?: DesktopReportedInventory,
+    ): void => {
+      if (this.ws !== ws || !this.wsOpened || this.wsGeneration !== generation || !this.serverChatgptControlsSupported) return
+      try {
+        this.sendJson({
+          type: 'provider.chatgpt_result',
+          request_id: requestId,
+          outcome,
+          ...(outcome === 'ok' && inventory ? { inventory } : {}),
+        })
+      } catch {}
+    }
+    if (!this.isChatgptUuid(msg.request_id)) return
+    const requestId = msg.request_id
+    const allowedKeys = new Set(['type', 'request_id', 'binding', 'action', 'enabled'])
+    if (Object.keys(msg).some((k) => !allowedKeys.has(k))) {
+      reply(requestId, 'unavailable')
+      return
+    }
+    const binding = msg.binding
+    const action = msg.action
+    const hasEnabled = Object.prototype.hasOwnProperty.call(msg, 'enabled')
+    const enabled = msg.enabled
+    if (!this.isChatgptUuid(binding) || (action !== 'recheck' && action !== 'set_auto_reset')) {
+      reply(requestId, 'unavailable')
+      return
+    }
+    if (action === 'set_auto_reset') {
+      if (typeof enabled !== 'boolean') {
+        reply(requestId, 'unavailable')
+        return
+      }
+    } else if (hasEnabled) {
+      reply(requestId, 'unavailable')
+      return
+    }
+    if (this.disposed || this.suspended || this.draining || this.getSettings().enabled !== true) {
+      reply(requestId, 'unavailable')
+      return
+    }
+    const policy = this.getRuntimePolicy()
+    if (action === 'recheck' && !this.chatgptDowngradeEnabled(policy)) {
+      reply(requestId, 'unavailable')
+      return
+    }
+    if (this.isProviderPolicyDisabled('chatgpt-api', policy)) {
+      reply(requestId, 'unavailable')
+      return
+    }
+    const read = this.deps.readChatgptPreferences
+    if (!read) {
+      reply(requestId, 'unavailable')
+      return
+    }
+    const listed = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+    if (this.ws !== ws || !this.wsOpened || this.wsGeneration !== generation || !this.serverChatgptControlsSupported) return
+    if (!listed.some((p) => p.providerId === 'chatgpt-api' && p.signedIn === true)) {
+      reply(requestId, 'unavailable')
+      return
+    }
+    let prefs: { binding: string; autoReset: boolean } | undefined
+    try { prefs = await read() } catch { prefs = undefined }
+    if (this.ws !== ws || !this.wsOpened || this.wsGeneration !== generation || !this.serverChatgptControlsSupported) return
+    if (!prefs || prefs.binding !== binding) {
+      if (prefs && this.lastChatgptBinding !== undefined && prefs.binding !== this.lastChatgptBinding) {
+        await this.clearChatgptDetection()
+      }
+      reply(requestId, 'unavailable')
+      return
+    }
+    this.lastChatgptBinding = prefs.binding
+    const stillCurrent = async (): Promise<boolean> => {
+      if (this.ws !== ws || !this.wsOpened || this.wsGeneration !== generation || !this.serverChatgptControlsSupported) return false
+      if (this.disposed || this.suspended || this.draining || this.getSettings().enabled !== true) return false
+      let currentProviders: SharingProviderSource[]
+      try { currentProviders = await this.deps.listProviders() } catch { return false }
+      if (!currentProviders.some((p) => p.providerId === 'chatgpt-api' && p.signedIn === true)) return false
+      let latest: { binding: string; autoReset: boolean } | undefined
+      try { latest = await read() } catch { return false }
+      if (this.ws !== ws || !this.wsOpened || this.wsGeneration !== generation || !this.serverChatgptControlsSupported) return false
+      if (!latest || latest.binding !== binding) {
+        if (latest && this.lastChatgptBinding !== latest.binding) await this.clearChatgptDetection()
+        return false
+      }
+      this.lastChatgptBinding = latest.binding
+      return true
+    }
+    if (action === 'set_auto_reset') {
+      try {
+        const setter = this.deps.setChatgptAutoReset
+        if (!setter) throw new Error()
+        await setter(binding, enabled as boolean)
+      } catch {
+        if (!(await stillCurrent())) {
+          reply(requestId, 'unavailable')
+          return
+        }
+        reply(requestId, 'failed')
+        return
+      }
+      if (!(await stillCurrent())) {
+        reply(requestId, 'unavailable')
+        return
+      }
+      const status = await this.getStatus()
+      const settings = this.getSettings()
+      const inventory = await this.buildReportedInventory(settings, settings.enabled === true)
+      if (!(await stillCurrent())) {
+        reply(requestId, 'unavailable')
+        return
+      }
+      this.emit(status)
+      reply(requestId, 'ok', inventory)
+      return
+    }
+    try {
+      await this.recheckChatgptDowngrade({ stillCurrent })
+    } catch (err) {
+      if (!(await stillCurrent())) {
+        reply(requestId, 'unavailable')
+        return
+      }
+      const message = err instanceof Error ? err.message : ''
+      if (/cooldown/i.test(message)) {
+        reply(requestId, 'cooldown')
+        return
+      }
+      reply(requestId, 'failed')
+      return
+    }
+    if (!(await stillCurrent())) {
+      reply(requestId, 'unavailable')
+      return
+    }
+    const settings = this.getSettings()
+    const inventory = await this.buildReportedInventory(settings, settings.enabled === true)
+    if (!(await stillCurrent())) {
+      reply(requestId, 'unavailable')
+      return
+    }
+    reply(requestId, 'ok', inventory)
+  }
+
   async getStatus(opts?: { refresh?: boolean }): Promise<FatiaoSharingStatusSnapshot> {
     let fatiaoSignedIn = false
     let signedOut = false
@@ -2914,15 +3237,16 @@ export class SharingManager {
       const hydrateSettings = this.getSettings()
       await this.reconcileSyncIfNeeded(hydrateSettings, { requirePriorSync: true, connectIfOffline: false })
     }
+    const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+    const eligible = providers.filter((p) => isEligibleProviderId(p.providerId))
+    // Ensure all eligible providers appear even if the source omits signed-out rows.
+    const byId = new Map(eligible.map((p) => [p.providerId, p]))
+    const chatgptIdentity = await this.syncChatgptIdentity(byId.get('chatgpt-api')?.signedIn === true)
     const settings = this.getSettings()
     const policy = this.getRuntimePolicy()
     const versionGate = this.getVersionGate(policy)
     const enabled = settings.enabled === true
     const pausedMap = settings.pausedProviders ?? {}
-    const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
-    const eligible = providers.filter((p) => isEligibleProviderId(p.providerId))
-    // Ensure all eligible providers appear even if the source omits signed-out rows.
-    const byId = new Map(eligible.map((p) => [p.providerId, p]))
     const now = this.now()
     const downgradeEnabled = this.chatgptDowngradeEnabled(policy)
     const downgradeStatus = downgradeEnabled ? settings.chatgptDowngrade : undefined
@@ -3000,6 +3324,13 @@ export class SharingManager {
         ...(policyDisabled ? { policyDisabled: true } : {}),
       }
     })
+    const chatgptControls = chatgptIdentity.prefs
+      ? this.buildChatgptControls(
+          chatgptIdentity.prefs,
+          downgradeStatus,
+          this.deps.getQuotaSnapshot?.('chatgpt-api'),
+        )
+      : undefined
     const snapshot: FatiaoSharingStatusSnapshot = {
       fatiaoSignedIn,
       desktopSharingEnabled: this.cached?.desktopSharingEnabled ?? enabled,
@@ -3015,6 +3346,7 @@ export class SharingManager {
       boundEmail: this.cached?.boundEmail ?? null,
       emailBound: this.cached?.emailBound === true || Boolean(this.cached?.boundEmail),
       ...(downgradeStatus ? { chatgptDowngrade: { ...downgradeStatus } } : {}),
+      ...(chatgptControls ? { chatgptControls } : {}),
       versionGate,
       policyVersion: policy.policyVersion,
       ...(this.lastError ? { error: this.lastError } : {}),
@@ -3038,6 +3370,8 @@ export class SharingManager {
     const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
     const eligible = providers.filter((p) => isEligibleProviderId(p.providerId))
     const byId = new Map(eligible.map((p) => [p.providerId, p]))
+    const chatgptIdentity = await this.syncChatgptIdentity(byId.get('chatgpt-api')?.signedIn === true)
+    if (chatgptIdentity.identityCleared) settings = this.getSettings()
     const now = this.now()
     const policy = this.getRuntimePolicy()
     const downgradeEnabled = this.chatgptDowngradeEnabled(policy)
@@ -3051,16 +3385,18 @@ export class SharingManager {
       const quotaSnap = this.deps.getQuotaSnapshot?.(providerId)
       if (quotaSnap) this.evaluateQuotaBackoff(providerId, quotaSnap)
       const modelById = new Map<string, DesktopReportedModel>()
-      for (const m of this.mappings) {
-        if (m.adapterId !== providerId || modelById.has(m.catalogModelId)) continue
-        if (this.isModelPolicyDisabled(m.catalogModelId, policy)) continue
-        const displayName = this.displayNameForCatalogModel(m.catalogModelId)
-        modelById.set(m.catalogModelId, {
-          id: m.catalogModelId,
-          ...(displayName ? { displayName } : {}),
-          enabled: !this.isModelExcluded(settings, providerId, m.catalogModelId),
-          ...(this.isMappingInQuotaCooldown(m, now) ? { coolingDown: true } : {}),
-        })
+      if (signedIn) {
+        for (const m of this.mappings) {
+          if (m.adapterId !== providerId || modelById.has(m.catalogModelId)) continue
+          if (this.isModelPolicyDisabled(m.catalogModelId, policy)) continue
+          const displayName = this.displayNameForCatalogModel(m.catalogModelId)
+          modelById.set(m.catalogModelId, {
+            id: m.catalogModelId,
+            ...(displayName ? { displayName } : {}),
+            enabled: !this.isModelExcluded(settings, providerId, m.catalogModelId),
+            ...(this.isMappingInQuotaCooldown(m, now) ? { coolingDown: true } : {}),
+          })
+        }
       }
       const models = [...modelById.values()].sort((a, b) => a.id.localeCompare(b.id))
       const limits = this.limitsFromSettings(settings, providerId)
@@ -3085,6 +3421,17 @@ export class SharingManager {
       }
       const maskedAccount = maskAccountLabel(src?.accountLabel)
       const quota = signedIn ? buildReportedQuota(quotaSnap) : undefined
+      const chatgptControls =
+        providerId === 'chatgpt-api' &&
+        signedIn &&
+        this.serverChatgptControlsSupported &&
+        chatgptIdentity.prefs
+          ? this.buildChatgptControls(
+              chatgptIdentity.prefs,
+              downgradeEnabled ? downgradeStatus : undefined,
+              quotaSnap,
+            )
+          : undefined
       return {
         providerId,
         displayName: src?.displayName ?? providerId,
@@ -3098,6 +3445,7 @@ export class SharingManager {
         maxConcurrency: limits.maxConcurrency,
         maxRpm: limits.maxRpm,
         ...(quota ? { quota } : {}),
+        ...(chatgptControls ? { chatgptControls } : {}),
       }
     })
     const version = typeof settings.configVersion === 'number' && Number.isFinite(settings.configVersion) && settings.configVersion >= 0
@@ -3594,7 +3942,7 @@ export class SharingManager {
     return { ran: true, result }
   }
 
-  async recheckChatgptDowngrade(): Promise<{
+  async recheckChatgptDowngrade(opts?: { stillCurrent?: () => Promise<boolean> | boolean }): Promise<{
     status: FatiaoSharingStatusSnapshot
     downgraded: boolean
     requestedModel?: string
@@ -3616,6 +3964,11 @@ export class SharingManager {
       throw new Error(`ChatGPT downgrade re-check on cooldown; retry in ${seconds}s (${minutes}m)`)
     }
     const result = await this.executeChatgptProbe()
+    if (opts?.stillCurrent && !(await opts.stillCurrent())) {
+      const err = new Error('ChatGPT control unavailable') as Error & { code?: string }
+      err.code = 'CHATGPT_CONTROL_UNAVAILABLE'
+      throw err
+    }
 
     const lastProbeAt = new Date(now).toISOString()
     const probeCooldownUntil = new Date(now + cooldownMs).toISOString()
@@ -3637,6 +3990,11 @@ export class SharingManager {
     })
     const status = await this.getStatus()
     this.emit(status)
+    if (!opts?.stillCurrent && this.wsOpened && this.serverChatgptControlsSupported) {
+      const settings = this.getSettings()
+      const inventory = await this.buildReportedInventory(settings, settings.enabled === true)
+      this.pushInventoryFrame(inventory)
+    }
     return {
       status,
       downgraded: result.downgraded,

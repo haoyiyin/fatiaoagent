@@ -8813,7 +8813,8 @@ html[data-platform="darwin"] .ft-bot-rail {
   border-color: var(--ft-border-color);
 }
 .ft-sharing-master-toggle,
-.ft-sharing-provider-toggle {
+.ft-sharing-provider-toggle,
+.ft-chatgpt-auto-reset-toggle {
   position: relative;
   width: 36px;
   height: 20px;
@@ -8826,12 +8827,14 @@ html[data-platform="darwin"] .ft-bot-rail {
   transition: background var(--ft-ease);
 }
 .ft-sharing-master-toggle[aria-checked='true'],
-.ft-sharing-provider-toggle[aria-checked='true'] {
+.ft-sharing-provider-toggle[aria-checked='true'],
+.ft-chatgpt-auto-reset-toggle[aria-checked='true'] {
   background: var(--ft-accent-muted);
   border-color: var(--ft-border-strong-color);
 }
 .ft-sharing-master-toggle:disabled,
-.ft-sharing-provider-toggle:disabled {
+.ft-sharing-provider-toggle:disabled,
+.ft-chatgpt-auto-reset-toggle:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -8847,12 +8850,14 @@ html[data-platform="darwin"] .ft-bot-rail {
   transition: transform var(--ft-ease), background var(--ft-ease);
 }
 .ft-sharing-master-toggle[aria-checked='true'] .ft-sharing-toggle-thumb,
-.ft-sharing-provider-toggle[aria-checked='true'] .ft-sharing-toggle-thumb {
+.ft-sharing-provider-toggle[aria-checked='true'] .ft-sharing-toggle-thumb,
+.ft-chatgpt-auto-reset-toggle[aria-checked='true'] .ft-sharing-toggle-thumb {
   transform: translateY(-50%) translateX(16px);
   background: var(--ft-ok);
 }
 [dir='rtl'] .ft-sharing-master-toggle[aria-checked='true'] .ft-sharing-toggle-thumb,
-[dir='rtl'] .ft-sharing-provider-toggle[aria-checked='true'] .ft-sharing-toggle-thumb {
+[dir='rtl'] .ft-sharing-provider-toggle[aria-checked='true'] .ft-sharing-toggle-thumb,
+[dir='rtl'] .ft-chatgpt-auto-reset-toggle[aria-checked='true'] .ft-sharing-toggle-thumb {
   transform: translateY(-50%) translateX(-16px);
 }
 .ft-sharing-provider-control {
@@ -9127,6 +9132,25 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-chatgpt-recheck-btn--prominent {
   font-weight: 600;
+}
+.ft-chatgpt-auto-reset {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.ft-chatgpt-auto-reset-text {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.ft-chatgpt-auto-reset-count {
+  color: var(--ft-text-secondary);
 }
 .ft-giftcard-modal .ant-modal-content {
   background: var(--ft-bg-elevated);

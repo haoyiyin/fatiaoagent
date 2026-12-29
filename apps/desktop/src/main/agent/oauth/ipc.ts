@@ -38,6 +38,7 @@ import {
   sharingSetProviderLimits,
   sharingSetProviderExcludedModels,
   sharingRecheckChatgptDowngrade,
+  sharingSetChatgptAutoReset,
   sharingListGiftCards,
   sharingCreateGiftCard,
   sharingDeleteGiftCard,
@@ -551,6 +552,17 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
     if (!checkSender(e)) return failure('Untrusted sender')
     try {
       return success(await sharingRecheckChatgptDowngrade())
+    } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
+  })
+  ipcMain.handle('modelAuth:sharingSetChatgptAutoReset', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({
+        binding: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i),
+        enabled: z.boolean(),
+      }).strict().safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      return success(await sharingSetChatgptAutoReset(parsed.data))
     } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
   })
   ipcMain.handle('modelAuth:sharingListGiftCards', async (e): Promise<Result<unknown>> => {

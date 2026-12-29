@@ -335,7 +335,7 @@ export function OAuthProvidersSection(
   /** Unified FatiaoAI balance popover (Top Up / Pricing / Usage Details / Docs). */
   const [fatiaoMenuOpen, setFatiaoMenuOpen] = useState(false)
   /** FatiaoAI model-sharing snapshot + earnings modal (Lane B2 renderer). */
-  const [sharingStatus, setSharingStatus] = useState<FatiaoSharingStatusSnapshot | null>(null)
+  const [sharingStatus, setSharingStatusState] = useState<FatiaoSharingStatusSnapshot | null>(null)
   /** Runtime-policy version gate usable even when signed out / sharing off. */
   const [runtimePolicyGate, setRuntimePolicyGate] = useState<FatiaoDesktopVersionGateStatus | null>(null)
   const [sharingOpen, setSharingOpen] = useState(false)
@@ -345,6 +345,10 @@ export function OAuthProvidersSection(
   const [busyProviderIds, setBusyProviderIds] = useState<Record<string, boolean>>({})
   const [chatgptRecheckBusy, setChatgptRecheckBusy] = useState(false)
   const [chatgptRecheckError, setChatgptRecheckError] = useState<string | null>(null)
+  const [chatgptAutoResetPending, setChatgptAutoResetPending] = useState<{ binding: string; seq: number } | null>(null)
+  const [chatgptAutoResetError, setChatgptAutoResetError] = useState<{ binding: string; message: string } | null>(null)
+  const chatgptBindingRef = useRef<string | null>(null)
+  const chatgptAutoResetSeqRef = useRef(0)
   const [limitsOpenProviderId, setLimitsOpenProviderId] = useState<string | null>(null)
   const [limitsDraft, setLimitsDraft] = useState<{ maxConcurrency: number | ''; maxRpm: number | '' }>({
     maxConcurrency: SHARING_DEFAULT_CONCURRENCY,
@@ -355,6 +359,24 @@ export function OAuthProvidersSection(
   const [modelsOpenProviderId, setModelsOpenProviderId] = useState<string | null>(null)
   const [modelsSavingProviderId, setModelsSavingProviderId] = useState<string | null>(null)
   const [modelsError, setModelsError] = useState<string | null>(null)
+  const chatgptControls = sharingStatus?.chatgptControls
+  const chatgptBinding = chatgptControls?.binding ?? null
+  const chatgptAutoResetBusy =
+    chatgptAutoResetPending !== null &&
+    chatgptAutoResetPending.binding === chatgptBinding &&
+    chatgptAutoResetPending.seq === chatgptAutoResetSeqRef.current
+  const chatgptAutoResetErrorForBinding =
+    chatgptAutoResetError && chatgptAutoResetError.binding === chatgptBinding
+      ? chatgptAutoResetError.message
+      : null
+  const setSharingStatus = useCallback((snapshot: FatiaoSharingStatusSnapshot) => {
+    const nextBinding = snapshot.chatgptControls?.binding ?? null
+    if (chatgptBindingRef.current !== nextBinding) {
+      chatgptBindingRef.current = nextBinding
+      chatgptAutoResetSeqRef.current += 1
+    }
+    setSharingStatusState(snapshot)
+  }, [])
   const loadSharingStatus = useCallback(async (refresh = false) => {
     if (typeof window.api.modelAuthSharingGetStatus !== 'function') return null
     try {
@@ -1017,6 +1039,44 @@ export function OAuthProvidersSection(
       setChatgptRecheckBusy(false)
     }
   }, [chatgptRecheckBusy, loadSharingStatus, locale])
+
+  const handleChatgptAutoResetToggle = useCallback(async () => {
+    const controls = sharingStatus?.chatgptControls
+    const binding = controls?.binding
+    if (!binding) return
+    if (typeof window.api.modelAuthSharingSetChatgptAutoReset !== 'function') return
+    if (chatgptAutoResetBusy) return
+    const requestSeq = ++chatgptAutoResetSeqRef.current
+    const enabled = controls.autoReset !== true
+    setChatgptAutoResetPending({ binding, seq: requestSeq })
+    setChatgptAutoResetError(null)
+    try {
+      const raw = await window.api.modelAuthSharingSetChatgptAutoReset({ binding, enabled })
+      if (chatgptAutoResetSeqRef.current !== requestSeq || chatgptBindingRef.current !== binding) return
+      const outer = raw as { ok?: boolean; message?: string; error?: string } | null
+      if (outer?.ok === false) {
+        setChatgptAutoResetError({ binding, message: t(locale, 'oauth.chatgpt.autoResetFailed') })
+        return
+      }
+      const snapshot = normalizeSharingSnapshot(raw)
+      if (snapshot) {
+        setSharingStatus(snapshot)
+      } else if (outer?.ok === true) {
+        await loadSharingStatus(true)
+      } else {
+        setChatgptAutoResetError({ binding, message: t(locale, 'oauth.chatgpt.autoResetFailed') })
+        return
+      }
+      if (chatgptAutoResetSeqRef.current !== requestSeq || chatgptBindingRef.current !== binding) return
+      setChatgptAutoResetError(null)
+    } catch {
+      if (chatgptAutoResetSeqRef.current === requestSeq && chatgptBindingRef.current === binding) {
+        setChatgptAutoResetError({ binding, message: t(locale, 'oauth.chatgpt.autoResetFailed') })
+      }
+    } finally {
+      setChatgptAutoResetPending((prev) => (prev && prev.seq === requestSeq ? null : prev))
+    }
+  }, [chatgptAutoResetBusy, loadSharingStatus, locale, sharingStatus])
 
   const openLimitsPopover = useCallback((providerId: string) => {
     const item = findSharingProvider(sharingStatus, providerId)
@@ -2156,6 +2216,24 @@ export function OAuthProvidersSection(
               chatgptRecheckBusy ||
               probeCooldownRemainingMs > 0 ||
               typeof window.api.modelAuthSharingRecheckChatgptDowngrade !== 'function'
+            const chatgptLoggedIn = statusInfo.signedIn === true
+            const chatgptAutoResetOn = chatgptControls?.autoReset === true
+            const chatgptAutoResetCount =
+              snapshot?.status === 'ok' &&
+              snapshot.stale !== true &&
+              typeof snapshot.resetCreditsAvailable === 'number' &&
+              Number.isSafeInteger(snapshot.resetCreditsAvailable) &&
+              snapshot.resetCreditsAvailable >= 0
+                ? snapshot.resetCreditsAvailable
+                : typeof chatgptControls?.availableCount === 'number' &&
+                  Number.isSafeInteger(chatgptControls.availableCount) &&
+                  chatgptControls.availableCount >= 0
+                  ? chatgptControls.availableCount
+                  : undefined
+            const chatgptAutoResetDisabled =
+              chatgptAutoResetBusy ||
+              !chatgptBinding ||
+              typeof window.api.modelAuthSharingSetChatgptAutoReset !== 'function'
 
             return (
               <div key={row.id} className="ft-oauth-row" data-ft-oauth-row={row.id!}>
@@ -2269,6 +2347,11 @@ export function OAuthProvidersSection(
                 {isChatgptRow && chatgptRecheckError && (
                   <div className="ft-chatgpt-recheck-error" data-ft-chatgpt-recheck-error="1" role="alert">
                     {chatgptRecheckError}
+                  </div>
+                )}
+                {isChatgptRow && chatgptAutoResetErrorForBinding && (
+                  <div className="ft-chatgpt-recheck-error" data-ft-chatgpt-auto-reset-error="1" role="alert">
+                    {chatgptAutoResetErrorForBinding}
                   </div>
                 )}
                 <div className="ft-oauth-row-right">
@@ -2612,6 +2695,36 @@ export function OAuthProvidersSection(
                           ? t(locale, 'oauth.chatgpt.recheckCooldown', { time: formatRecheckCooldown(probeCooldownRemainingMs) })
                           : t(locale, 'oauth.chatgpt.recheck')}
                     </button>
+                  )}
+                  {isChatgptRow && chatgptLoggedIn && (
+                    <div className="ft-chatgpt-auto-reset" data-ft-chatgpt-auto-reset-control="1">
+                      <button
+                        type="button"
+                        role="switch"
+                        className="ft-chatgpt-auto-reset-toggle"
+                        data-ft-chatgpt-auto-reset-toggle="1"
+                        aria-checked={chatgptAutoResetOn}
+                        aria-label={t(locale, 'oauth.chatgpt.autoReset')}
+                        aria-busy={chatgptAutoResetBusy ? true : undefined}
+                        title={t(locale, 'oauth.chatgpt.autoResetDesc')}
+                        disabled={chatgptAutoResetDisabled}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          if (chatgptAutoResetDisabled) return
+                          void handleChatgptAutoResetToggle()
+                        }}
+                      >
+                        <span className="ft-sharing-toggle-thumb" aria-hidden="true" />
+                      </button>
+                      <span className="ft-chatgpt-auto-reset-text" data-ft-chatgpt-auto-reset-label="1">
+                        {t(locale, 'oauth.chatgpt.autoReset')}
+                        {chatgptAutoResetCount !== undefined && (
+                          <span className="ft-chatgpt-auto-reset-count" data-ft-chatgpt-auto-reset-count="1">
+                            {' '}{t(locale, 'oauth.chatgpt.autoResetRemaining', { n: chatgptAutoResetCount })}
+                          </span>
+                        )}
+                      </span>
+                    </div>
                   )}
                   <button
                     type="button"

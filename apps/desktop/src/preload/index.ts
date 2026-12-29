@@ -278,6 +278,8 @@ const api = {
     ipcRenderer.invoke('modelAuth:sharingSetProviderExcludedModels', params),
   modelAuthSharingRecheckChatgptDowngrade: (): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:sharingRecheckChatgptDowngrade'),
+  modelAuthSharingSetChatgptAutoReset: (params: { binding: string; enabled: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:sharingSetChatgptAutoReset', params),
   modelAuthSharingListGiftCards: (): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:sharingListGiftCards'),
   modelAuthSharingCreateGiftCard: (params: { amountUsd: string; note?: string; idempotencyKey?: string }): Promise<unknown> =>
