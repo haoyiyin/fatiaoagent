@@ -11125,8 +11125,11 @@ html[data-platform="darwin"] .ft-bot-rail {
   outline-offset: -2px;
 }
 .ft-shortcuts-error {
-  padding-block: 8px;
-  padding-inline: 10px;
+  display: block;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding-block: 6px;
+  padding-inline: 8px;
   border: var(--ft-border);
   border-color: var(--ft-danger);
   border-radius: var(--ft-radius-sm);
@@ -11134,6 +11137,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   color: var(--ft-danger-text);
   font-size: 12px;
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 .ft-shortcuts-groups {
   display: flex;
@@ -11183,11 +11187,19 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-shortcut-row[data-ft-shortcut-customized="1"] {
   background: var(--ft-accent-soft);
 }
-.ft-shortcut-label {
+.ft-shortcut-label-col {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.ft-shortcut-label {
   min-width: 0;
   font-size: 13px;
   color: var(--ft-text);
+  overflow-wrap: anywhere;
 }
 .ft-shortcut-controls {
   display: flex;
