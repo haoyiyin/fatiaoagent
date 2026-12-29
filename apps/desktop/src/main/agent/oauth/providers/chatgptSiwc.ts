@@ -59,7 +59,7 @@ function chatgptThinkingLevelMap(raw: unknown): Record<string, string> | undefin
   return Object.keys(map).length > 0 ? map : undefined
 }
 
-let _codexProtocolVersion = '0.170.0'
+let _codexProtocolVersion = '0.180.0'
 export function setCodexProtocolVersion(version: string): void {
   if (typeof version === 'string' && version.trim()) _codexProtocolVersion = version.trim()
 }

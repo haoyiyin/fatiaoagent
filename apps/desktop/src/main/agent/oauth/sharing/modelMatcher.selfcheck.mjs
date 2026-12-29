@@ -1,5 +1,5 @@
 /**
- * Selfcheck for canonical sharing model matching + runtime model aliases.
+ * Selfcheck for canonical sharing model matching + explicit model aliases.
  *
  * Why this gate exists: matching decides which local OAuth model can serve a
  * sharable catalog model. A regression can cross-map tiers/versions or drop
@@ -15,11 +15,6 @@ import {
   matchSharableModels,
   modelsCanonicallyEqual,
 } from './modelMatcher.ts'
-import {
-  DEFAULT_DESKTOP_RUNTIME_POLICY,
-  resetActiveDesktopRuntimePolicy,
-  setActiveDesktopRuntimePolicy,
-} from '../runtimePolicy.ts'
 
 let n = 0
 const eq = (a, b, m) => { assert.strictEqual(a, b, m); n++ }
@@ -85,19 +80,11 @@ eq(all.length, 2)
 ok(all.some((m) => m.adapterId === 'deepseek-oauth' && m.catalogModelId === 'deepseek-v4'))
 ok(all.some((m) => m.adapterId === 'google-antigravity-acp' && m.catalogModelId === 'gemini-4-neon'))
 
-// Active runtime-policy alias fallback when no explicit aliases are passed.
-try {
-  const base = JSON.parse(JSON.stringify(DEFAULT_DESKTOP_RUNTIME_POLICY))
-  base.modelRules.modelAliases = { 'deepseek-oauth': { 'policy-alias': 'deepseek-v4' } }
-  setActiveDesktopRuntimePolicy(base)
-  const implicit = matchAllSharableModels(
-    [{ id: 'deepseek-oauth', defaultApi: 'openai-completions', models: [{ id: 'policy-alias', api: 'openai-completions' }] }],
-    catalog,
-  )
-  eq(implicit.length, 1)
-  eq(implicit[0].catalogModelId, 'deepseek-v4')
-} finally {
-  resetActiveDesktopRuntimePolicy()
-}
+// Implicit aliases are gone: without an explicit map an alias id never matches.
+const noAliases = matchAllSharableModels(
+  [{ id: 'deepseek-oauth', defaultApi: 'openai-completions', models: [{ id: 'policy-alias', api: 'openai-completions' }] }],
+  catalog,
+)
+eq(noAliases.length, 0, 'no runtime-policy alias fallback: unmatched upstream id stays unmatched')
 
 console.log(`modelMatcher.selfcheck: ${n} assertions passed`)

@@ -918,9 +918,9 @@ await test('grok selfcheck: setGrokClientVersion trims, rejects invalid, updates
   }
   assert.strictEqual(getGrokClientVersion(), GROK_CLI_VERSION, 'version restored in finally')
   assert.deepStrictEqual(grokCliHeaders(), {
-    'User-Agent': 'grok-cli/1.0.44',
+    'User-Agent': 'grok-cli/1.0.122',
     'X-XAI-Token-Auth': 'xai-grok-cli',
-    'x-grok-client-version': '1.0.44',
+    'x-grok-client-version': '1.0.122',
     'x-grok-client-identifier': 'grok-shell',
     'x-grok-client-surface': 'cli',
   }, 'headers restored to GROK_CLI_VERSION')
@@ -933,11 +933,11 @@ await test('grok selfcheck: setGrokClientVersion trims, rejects invalid, updates
 // URL and every header on BOTH calls, offline.
 await test('grok selfcheck: default apiBaseUrl is the CLI proxy and listModels sends CLI headers', async () => {
   assert.strictEqual(GROK_CLI_PROXY_BASE_URL, 'https://cli-chat-proxy.grok.com/v1')
-  assert.strictEqual(GROK_CLI_VERSION, '1.0.44')
+  assert.strictEqual(GROK_CLI_VERSION, '1.0.122')
   assert.deepStrictEqual(grokCliHeaders(), {
-    'User-Agent': 'grok-cli/1.0.44',
+    'User-Agent': 'grok-cli/1.0.122',
     'X-XAI-Token-Auth': 'xai-grok-cli',
-    'x-grok-client-version': '1.0.44',
+    'x-grok-client-version': '1.0.122',
     'x-grok-client-identifier': 'grok-shell',
     'x-grok-client-surface': 'cli',
   })
@@ -1084,7 +1084,7 @@ await test('grok selfcheck: forwardRequest targets the CLI proxy with CLI header
     for (const stripped of ['cookie', 'host', 'connection', 'transfer-encoding', 'x-api-key']) {
       assert.ok(!(stripped in h), `forwardRequest must strip inbound ${stripped}`)
     }
-    assert.strictEqual(h['user-agent'], 'grok-cli/1.0.44', 'Grok CLI identity overrides an inbound UA')
+    assert.strictEqual(h['user-agent'], 'grok-cli/1.0.122', 'Grok CLI identity overrides an inbound UA')
   } finally {
     globalThis.fetch = realFetch
   }

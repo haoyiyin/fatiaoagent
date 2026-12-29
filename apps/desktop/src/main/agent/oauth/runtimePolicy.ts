@@ -14,27 +14,6 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { dirname, join } from 'node:path'
 import { resolveFatiaoAiOrigin } from './providers/fatiaoai'
 
-export type ModelCompatOverride = {
-  supportsDeveloperRole?: boolean
-  supportsStore?: boolean
-  supportsUsageInStreaming?: boolean
-  supportsReasoningEffort?: boolean
-  supportsStrictMode?: boolean
-  maxTokensField?: 'max_tokens' | 'max_completion_tokens'
-  forceAdaptiveThinking?: boolean
-  supportsTemperature?: boolean
-}
-
-export type FallbackModelPolicyDef = {
-  id: string
-  name: string
-  api: 'openai-completions' | 'openai-responses' | 'anthropic-messages' | 'openai-codex-responses'
-  reasoning?: boolean
-  contextWindow?: number
-  maxTokens?: number
-  compat?: ModelCompatOverride
-}
-
 export type ProviderLimitPolicyRule = {
   defaultConcurrency: number
   maxConcurrency: number
@@ -48,7 +27,6 @@ export type DesktopRuntimePolicy = {
   updatedAt?: string
   clientVersions: {
     codex: string
-    claude: string
     omp: string
     grok: string
     deepseek: string
@@ -59,11 +37,6 @@ export type DesktopRuntimePolicy = {
     githubCopilotPlugin: string
     githubCopilotApiVersion: string
     antigravityMinAgy: string
-  }
-  modelRules: {
-    compatOverrides: Record<string, Record<string, ModelCompatOverride>>
-    modelAliases: Record<string, Record<string, string>>
-    fallbackModels: Record<string, FallbackModelPolicyDef[]>
   }
   sharing: {
     providerLimits: Record<string, ProviderLimitPolicyRule>
@@ -118,23 +91,17 @@ export const DEFAULT_DESKTOP_RUNTIME_POLICY: DesktopRuntimePolicy = {
   schemaVersion: 1,
   policyVersion: 0,
   clientVersions: {
-    codex: '0.170.0',
-    claude: '2.1.75',
-    omp: '19.8.2',
-    grok: '1.0.44',
-    deepseek: '0.2.3',
-    kimi: '1.0.0',
-    minimax: '1.0.0',
-    githubCopilot: '0.35.0',
-    githubCopilotEditor: 'vscode/1.107.0',
-    githubCopilotPlugin: 'copilot-chat/0.35.0',
+    codex: '0.180.0',
+    omp: '19.8.16',
+    grok: '1.0.122',
+    deepseek: '0.4.0-rc.1',
+    kimi: '1.52.0',
+    minimax: '1.0.31',
+    githubCopilot: '0.79.0',
+    githubCopilotEditor: 'vscode/1.151.1',
+    githubCopilotPlugin: 'copilot-chat/0.79.0',
     githubCopilotApiVersion: '2026-06-01',
-    antigravityMinAgy: '1.5.19',
-  },
-  modelRules: {
-    compatOverrides: {},
-    modelAliases: {},
-    fallbackModels: {},
+    antigravityMinAgy: '1.6.5',
   },
   sharing: {
     providerLimits: {
@@ -168,25 +135,7 @@ export const DEFAULT_DESKTOP_RUNTIME_POLICY: DesktopRuntimePolicy = {
 /** Safe ASCII version/identifier charset shared with the server contract. */
 const VERSION_RE = /^[A-Za-z0-9._/+-]{1,64}$/
 const MODEL_ID_RE = /^[A-Za-z0-9._:/-]{1,128}$/
-const COMPAT_KEY_RE = /^(?:\*|[A-Za-z0-9._:/-]{1,127}\*?)$/
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/
-
-const COMPAT_BOOL_KEYS = [
-  'supportsDeveloperRole',
-  'supportsStore',
-  'supportsUsageInStreaming',
-  'supportsReasoningEffort',
-  'supportsStrictMode',
-  'forceAdaptiveThinking',
-  'supportsTemperature',
-] as const
-
-const FALLBACK_APIS = new Set([
-  'openai-completions',
-  'openai-responses',
-  'anthropic-messages',
-  'openai-codex-responses',
-])
 
 const MAX_CONCURRENCY_BOUND = 500
 const MAX_RPM_BOUND = 2000
@@ -197,10 +146,6 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 function clonePolicy(policy: DesktopRuntimePolicy): DesktopRuntimePolicy {
   return JSON.parse(JSON.stringify(policy)) as DesktopRuntimePolicy
-}
-
-function cloneCompat(compat: ModelCompatOverride): ModelCompatOverride {
-  return { ...compat }
 }
 
 function safeVersion(raw: unknown, fallback: string): string {
@@ -269,121 +214,6 @@ function sanitizeIsoTimestamp(raw: unknown): string | undefined {
   const ms = Date.parse(trimmed)
   if (!Number.isFinite(ms)) return undefined
   return new Date(ms).toISOString()
-}
-
-function sanitizeCompatOverride(raw: unknown): ModelCompatOverride | null {
-  if (!isRecord(raw)) return null
-  const out: ModelCompatOverride = {}
-  for (const key of COMPAT_BOOL_KEYS) {
-    if (typeof raw[key] === 'boolean') out[key] = raw[key] as boolean
-  }
-  if (raw.maxTokensField === 'max_tokens' || raw.maxTokensField === 'max_completion_tokens') {
-    out.maxTokensField = raw.maxTokensField
-  }
-  return Object.keys(out).length > 0 ? out : null
-}
-
-function sanitizeCompatOverrides(raw: unknown): Record<string, Record<string, ModelCompatOverride>> {
-  const out: Record<string, Record<string, ModelCompatOverride>> = {}
-  if (!isRecord(raw)) return out
-  let providerCount = 0
-  for (const [providerKey, rawRules] of Object.entries(raw)) {
-    if (providerCount >= 100) break
-    const providerId = safeProviderId(providerKey)
-    if (!providerId || !isRecord(rawRules)) continue
-    const rules: Record<string, ModelCompatOverride> = {}
-    let ruleCount = 0
-    for (const [pattern, rawCompat] of Object.entries(rawRules)) {
-      if (ruleCount >= 200) break
-      if (!COMPAT_KEY_RE.test(pattern)) continue
-      const compat = sanitizeCompatOverride(rawCompat)
-      if (!compat) continue
-      rules[pattern] = compat
-      ruleCount += 1
-    }
-    if (ruleCount > 0) {
-      out[providerId] = rules
-      providerCount += 1
-    }
-  }
-  return out
-}
-
-function sanitizeModelAliases(raw: unknown): Record<string, Record<string, string>> {
-  const out: Record<string, Record<string, string>> = {}
-  if (!isRecord(raw)) return out
-  let providerCount = 0
-  for (const [providerKey, rawAliases] of Object.entries(raw)) {
-    if (providerCount >= 100) break
-    const providerId = safeProviderId(providerKey)
-    if (!providerId || !isRecord(rawAliases)) continue
-    const aliases: Record<string, string> = {}
-    let aliasCount = 0
-    for (const [fromRaw, toRaw] of Object.entries(rawAliases)) {
-      if (aliasCount >= 500) break
-      const from = safeModelId(fromRaw)
-      const to = safeModelId(toRaw)
-      if (!from || !to) continue
-      aliases[from] = to
-      aliasCount += 1
-    }
-    if (aliasCount > 0) {
-      out[providerId] = aliases
-      providerCount += 1
-    }
-  }
-  return out
-}
-
-function sanitizeFallbackModels(raw: unknown): Record<string, FallbackModelPolicyDef[]> {
-  const out: Record<string, FallbackModelPolicyDef[]> = {}
-  if (!isRecord(raw)) return out
-  let providerCount = 0
-  for (const [providerKey, rawList] of Object.entries(raw)) {
-    if (providerCount >= 100) break
-    const providerId = safeProviderId(providerKey)
-    if (!providerId || !Array.isArray(rawList)) continue
-    const models: FallbackModelPolicyDef[] = []
-    const seen = new Set<string>()
-    for (const entryRaw of rawList.slice(0, 200)) {
-      if (!isRecord(entryRaw)) continue
-      const id = safeModelId(entryRaw.id)
-      if (!id || seen.has(id)) continue
-      const apiRaw = entryRaw.api
-      if (typeof apiRaw !== 'string' || !FALLBACK_APIS.has(apiRaw)) continue
-      const nameRaw = entryRaw.name
-      const name =
-        typeof nameRaw === 'string' &&
-        nameRaw.trim().length > 0 &&
-        nameRaw.length <= 200 &&
-        !CONTROL_RE.test(nameRaw)
-          ? nameRaw.trim()
-          : id
-      const model: FallbackModelPolicyDef = {
-        id,
-        name,
-        api: apiRaw as FallbackModelPolicyDef['api'],
-      }
-      if (typeof entryRaw.reasoning === 'boolean') model.reasoning = entryRaw.reasoning
-      if (entryRaw.contextWindow !== undefined) {
-        const cw = clampInt(entryRaw.contextWindow, 1, 10_000_000, 0)
-        if (cw > 0) model.contextWindow = cw
-      }
-      if (entryRaw.maxTokens !== undefined) {
-        const mt = clampInt(entryRaw.maxTokens, 1, 2_000_000, 0)
-        if (mt > 0) model.maxTokens = mt
-      }
-      const compat = sanitizeCompatOverride(entryRaw.compat)
-      if (compat) model.compat = compat
-      seen.add(id)
-      models.push(model)
-    }
-    if (models.length > 0) {
-      out[providerId] = models
-      providerCount += 1
-    }
-  }
-  return out
 }
 
 function sanitizeProviderLimits(
@@ -462,7 +292,6 @@ export function sanitizeDesktopRuntimePolicy(
   const baseVersions = fallback.clientVersions
   const clientVersions = {
     codex: safeVersion(rawVersions.codex, baseVersions.codex),
-    claude: safeVersion(rawVersions.claude, baseVersions.claude),
     omp: safeVersion(rawVersions.omp, baseVersions.omp),
     grok: safeVersion(rawVersions.grok, baseVersions.grok),
     deepseek: safeVersion(rawVersions.deepseek, baseVersions.deepseek),
@@ -473,19 +302,6 @@ export function sanitizeDesktopRuntimePolicy(
     githubCopilotPlugin: safeVersion(rawVersions.githubCopilotPlugin, baseVersions.githubCopilotPlugin),
     githubCopilotApiVersion: safeVersion(rawVersions.githubCopilotApiVersion, baseVersions.githubCopilotApiVersion),
     antigravityMinAgy: safeVersion(rawVersions.antigravityMinAgy, baseVersions.antigravityMinAgy),
-  }
-
-  const rawModelRules = isRecord(raw.modelRules) ? raw.modelRules : {}
-  const modelRules = {
-    compatOverrides: rawModelRules.compatOverrides !== undefined
-      ? sanitizeCompatOverrides(rawModelRules.compatOverrides)
-      : clonePolicy(fallback).modelRules.compatOverrides,
-    modelAliases: rawModelRules.modelAliases !== undefined
-      ? sanitizeModelAliases(rawModelRules.modelAliases)
-      : clonePolicy(fallback).modelRules.modelAliases,
-    fallbackModels: rawModelRules.fallbackModels !== undefined
-      ? sanitizeFallbackModels(rawModelRules.fallbackModels)
-      : clonePolicy(fallback).modelRules.fallbackModels,
   }
 
   const rawSharing = isRecord(raw.sharing) ? raw.sharing : {}
@@ -583,7 +399,6 @@ export function sanitizeDesktopRuntimePolicy(
     policyVersion,
     ...(updatedAt ? { updatedAt } : {}),
     clientVersions,
-    modelRules,
     sharing,
     chatgptDowngrade,
     desktopRelease,
@@ -673,43 +488,6 @@ export function evaluateDesktopVersionGate(
   }
   return { status: 'ok', ...base }
 }
-
-// ── model compat rules ────────────────────────────────────────────────────
-
-function isMergedCompatEmpty(compat: ModelCompatOverride): boolean {
-  return Object.keys(compat).length === 0
-}
-
-/**
- * Resolve model compat overrides for a provider/model in specificity order:
- * wildcard `"*"` -> prefix rules `"prefix*"` (longest prefix wins) -> exact id.
- */
-export function resolveCompatOverridesForModel(
-  policy: DesktopRuntimePolicy,
-  providerId: string,
-  modelId: string,
-): ModelCompatOverride | undefined {
-  const rules = policy?.modelRules?.compatOverrides?.[providerId]
-  if (!isRecord(rules) || typeof modelId !== 'string' || modelId.length === 0) return undefined
-  const merged: ModelCompatOverride = {}
-  const wildcard = rules['*']
-  if (wildcard) Object.assign(merged, cloneCompat(wildcard as ModelCompatOverride))
-  const prefixes: { prefix: string; compat: ModelCompatOverride }[] = []
-  for (const [pattern, compat] of Object.entries(rules)) {
-    if (pattern === '*' || !pattern.endsWith('*')) continue
-    const prefix = pattern.slice(0, -1)
-    if (prefix.length === 0) continue
-    if (!modelId.startsWith(prefix)) continue
-    if (!isRecord(compat)) continue
-    prefixes.push({ prefix, compat: compat as ModelCompatOverride })
-  }
-  prefixes.sort((a, b) => a.prefix.length - b.prefix.length || a.prefix.localeCompare(b.prefix))
-  for (const entry of prefixes) Object.assign(merged, cloneCompat(entry.compat))
-  const exact = rules[modelId]
-  if (isRecord(exact)) Object.assign(merged, cloneCompat(exact as ModelCompatOverride))
-  return isMergedCompatEmpty(merged) ? undefined : merged
-}
-
 // ── module-level active policy snapshot ───────────────────────────────────
 
 let _activePolicy: DesktopRuntimePolicy = clonePolicy(DEFAULT_DESKTOP_RUNTIME_POLICY)

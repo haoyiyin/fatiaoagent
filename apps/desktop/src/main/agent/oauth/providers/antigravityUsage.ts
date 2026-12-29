@@ -8,7 +8,7 @@
 import type { OAuthModelDef } from '../types.js'
 import { extractVerificationUrl, inferAcpModelLimits, isRenewalStalledDetail } from '../../acp/acpErrorBanner.js'
 
-export const MIN_AGY_VERSION = '1.5.19' as const
+export const MIN_AGY_VERSION = '1.6.5' as const
 export const DEFAULT_MIN_AGY_VERSION = MIN_AGY_VERSION
 
 let _minAgyVersion: string = MIN_AGY_VERSION

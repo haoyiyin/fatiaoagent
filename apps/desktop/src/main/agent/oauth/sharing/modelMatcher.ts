@@ -15,7 +15,6 @@
  */
 import type { NativeApi, SharableModelMapping } from './types'
 import type { OAuthModelDef } from '../types'
-import { getActiveDesktopRuntimePolicy } from '../runtimePolicy'
 
 export const ELIGIBLE_PROVIDER_IDS: readonly string[] = [
   'chatgpt-api',
@@ -135,14 +134,6 @@ export function matchSharableModels(
   modelAliases?: Record<string, string>,
 ): SharableModelMapping[] {
   if (!isEligibleProviderId(adapterId)) return []
-  let aliases: Record<string, string> | undefined = modelAliases
-  if (!aliases) {
-    try {
-      aliases = getActiveDesktopRuntimePolicy().modelRules.modelAliases?.[adapterId]
-    } catch {
-      aliases = undefined
-    }
-  }
   const catalog = new Map<string, SharableCatalogEntry>()
   for (const raw of sharableModels ?? []) {
     const entry: SharableCatalogEntry = typeof raw === 'string' ? { id: raw } : raw
@@ -163,10 +154,10 @@ export function matchSharableModels(
     }
     const upstreamKey = canonicalModelKey(upstreamId)
     let hit = catalog.get(upstreamKey)
-    if (!hit && aliases) {
+    if (!hit && modelAliases) {
       const aliasTarget =
-        (typeof aliases[upstreamId] === 'string' ? aliases[upstreamId] : undefined) ??
-        (upstreamKey && typeof aliases[upstreamKey] === 'string' ? aliases[upstreamKey] : undefined)
+        (typeof modelAliases[upstreamId] === 'string' ? modelAliases[upstreamId] : undefined) ??
+        (upstreamKey && typeof modelAliases[upstreamKey] === 'string' ? modelAliases[upstreamKey] : undefined)
       if (aliasTarget && aliasTarget.trim() !== '') {
         hit = catalog.get(canonicalModelKey(aliasTarget)) ?? catalog.get(aliasTarget.trim())
       }

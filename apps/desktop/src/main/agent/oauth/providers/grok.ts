@@ -22,7 +22,7 @@ const XAI_SCOPE = 'openid profile email offline_access grok-cli:access api:acces
 export const GROK_CLI_PROXY_BASE_URL = 'https://cli-chat-proxy.grok.com/v1' as const
 
 /** Grok Build CLI release whose identity headers the proxy expects. */
-export const GROK_CLI_VERSION = '1.0.44' as const
+export const GROK_CLI_VERSION = '1.0.122' as const
 
 let currentGrokClientVersion: string = GROK_CLI_VERSION
 

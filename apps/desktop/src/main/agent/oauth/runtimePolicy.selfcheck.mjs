@@ -1,10 +1,12 @@
 /**
  * Selfcheck for Lane 2A desktop runtime policy.
  *
- * Why this gate exists: runtime policy drives provider protocol versions,
- * model compat/fallback/aliases, sharing kill switches/cooldowns/priority and
- * the desktop version gate. A regression can silently disable sharing,
- * weaken validation, or let an older policy overwrite a newer one.
+ * Why this gate exists: runtime policy drives protocol versions, sharing
+ * kill switches/cooldowns/priority and the desktop version gate. A regression
+ * can silently disable sharing, weaken validation, or let an older policy
+ * overwrite a newer one. The retired `claude` client version and the retired
+ * `modelRules` compat/alias/fallback block must stay removed while legacy
+ * cached/remote payloads that still carry them keep sanitizing cleanly.
  *
  * run: node --import tsx apps/desktop/src/main/agent/oauth/runtimePolicy.selfcheck.mjs
  */
@@ -20,11 +22,10 @@ import {
   evaluateDesktopVersionGate,
   getActiveDesktopRuntimePolicy,
   resetActiveDesktopRuntimePolicy,
-  resolveCompatOverridesForModel,
   sanitizeDesktopRuntimePolicy,
   setActiveDesktopRuntimePolicy,
 } from './runtimePolicy.ts'
-import { matchAllSharableModels, matchSharableModels } from './sharing/modelMatcher.ts'
+import { matchAllSharableModels } from './sharing/modelMatcher.ts'
 import { SharingManager } from './sharing/sharingManager.ts'
 import {
   DEEPSEEK_DEFAULT_CLIENT_VERSION,
@@ -100,7 +101,6 @@ function samplePolicy(overrides = {}) {
     ...base,
     ...overrides,
     clientVersions: { ...base.clientVersions, ...(overrides.clientVersions ?? {}) },
-    modelRules: { ...base.modelRules, ...(overrides.modelRules ?? {}) },
     sharing: { ...base.sharing, ...(overrides.sharing ?? {}) },
     chatgptDowngrade: { ...base.chatgptDowngrade, ...(overrides.chatgptDowngrade ?? {}) },
     desktopRelease: { ...base.desktopRelease, ...(overrides.desktopRelease ?? {}) },
@@ -121,32 +121,9 @@ await check('sanitizeDesktopRuntimePolicy rejects non-objects and strips malicio
     clientVersions: {
       codex: '1.2.3\nX-Injected: 1',
       deepseek: '../../etc/passwd',
-      claude: 'ｆｕｌｌｗｉｄｔｈ',
       kimi: '2.0.0',
       minimax: 'https://evil.example',
       githubCopilot: '0.99.0',
-    },
-    modelRules: {
-      compatOverrides: {
-        deepseek: {
-          '*': { supportsStore: false, url: 'https://evil.example', script: 'x' },
-          'bad\u0000key': { supportsStore: true },
-        },
-        'bad/id': { '*': { supportsStore: true } },
-      },
-      modelAliases: {
-        deepseek: {
-          'evil\nkey': 'good-id',
-          'upstream': 'https://evil.example/model',
-        },
-      },
-      fallbackModels: {
-        deepseek: [
-          { id: 'ok-model', name: 'OK', api: 'openai-completions', reasoning: true, contextWindow: 999_999_999, maxTokens: 99_999_999 },
-          { id: 'https://evil.example/x', name: 'bad', api: 'openai-completions' },
-          { id: 'bad-api', name: 'bad', api: 'evil-api' },
-        ],
-      },
     },
     sharing: {
       providerLimits: {
@@ -182,20 +159,31 @@ await check('sanitizeDesktopRuntimePolicy rejects non-objects and strips malicio
   assert.ok(!json.includes('process.exit'))
   assert.ok(!json.includes('Injected'))
   assert.ok(!json.includes('passwd'))
-  assert.ok(!json.includes('fullwidth'))
   assert.equal(clean.policyVersion, 0)
   assert.equal(clean.clientVersions.codex, DEFAULT_DESKTOP_RUNTIME_POLICY.clientVersions.codex)
   assert.equal(clean.clientVersions.deepseek, DEFAULT_DESKTOP_RUNTIME_POLICY.clientVersions.deepseek)
   assert.equal(clean.clientVersions.kimi, '2.0.0')
   assert.equal(clean.clientVersions.minimax, DEFAULT_DESKTOP_RUNTIME_POLICY.clientVersions.minimax)
   assert.equal(clean.clientVersions.githubCopilot, '0.99.0')
-  assert.deepEqual(clean.modelRules.compatOverrides.deepseek['*'], { supportsStore: false })
-  assert.equal(clean.modelRules.compatOverrides.deepseek['bad\u0000key'], undefined)
-  assert.equal(clean.modelRules.modelAliases.deepseek?.['evil\nkey'], undefined)
-  assert.equal(clean.modelRules.modelAliases.deepseek?.upstream, undefined)
-  assert.equal(clean.modelRules.fallbackModels.deepseek.length, 1)
-  assert.equal(clean.modelRules.fallbackModels.deepseek[0].contextWindow, 10_000_000)
-  assert.equal(clean.modelRules.fallbackModels.deepseek[0].maxTokens, 2_000_000)
+  assert.equal(clean.clientVersions.claude, undefined, 'retired claude client version is gone')
+  assert.equal(clean.modelRules, undefined, 'retired modelRules block is gone')
+  assert.deepEqual(
+    Object.keys(clean.clientVersions).sort(),
+    [
+      'antigravityMinAgy',
+      'codex',
+      'deepseek',
+      'githubCopilot',
+      'githubCopilotApiVersion',
+      'githubCopilotEditor',
+      'githubCopilotPlugin',
+      'grok',
+      'kimi',
+      'minimax',
+      'omp',
+    ],
+    'clientVersions exposes exactly the 11 live client versions',
+  )
   assert.equal(clean.sharing.providerLimits.default.maxConcurrency, 500)
   assert.equal(clean.sharing.providerLimits.default.defaultConcurrency, 500)
   assert.equal(clean.sharing.providerLimits.default.maxRpm, 2000)
@@ -629,20 +617,19 @@ await check('provider version setters and ChatGPT downgrade policy update/restor
 
 await check('Copilot protocol headers normalize server-prefixed and bare versions without duplication', () => {
   try {
-    assert.equal(DEFAULT_DESKTOP_RUNTIME_POLICY.clientVersions.claude, '2.1.75')
-    assert.equal(DEFAULT_DESKTOP_RUNTIME_POLICY.clientVersions.githubCopilotEditor, 'vscode/1.107.0')
-    assert.equal(DEFAULT_DESKTOP_RUNTIME_POLICY.clientVersions.githubCopilotPlugin, 'copilot-chat/0.35.0')
+    assert.equal(DEFAULT_DESKTOP_RUNTIME_POLICY.clientVersions.githubCopilotEditor, 'vscode/1.151.1')
+    assert.equal(DEFAULT_DESKTOP_RUNTIME_POLICY.clientVersions.githubCopilotPlugin, 'copilot-chat/0.79.0')
     assert.equal(DEFAULT_DESKTOP_RUNTIME_POLICY.sharing.adapterPriority['google-antigravity-acp'], 1)
-    assert.equal(GITHUB_COPILOT_DEFAULT_PROTOCOL_CONFIG.editorVersion, 'vscode/1.107.0')
-    assert.equal(GITHUB_COPILOT_DEFAULT_PROTOCOL_CONFIG.pluginVersion, 'copilot-chat/0.35.0')
+    assert.equal(GITHUB_COPILOT_DEFAULT_PROTOCOL_CONFIG.editorVersion, 'vscode/1.151.1')
+    assert.equal(GITHUB_COPILOT_DEFAULT_PROTOCOL_CONFIG.pluginVersion, 'copilot-chat/0.79.0')
 
     setGithubCopilotProtocolConfig({
       editorVersion: DEFAULT_DESKTOP_RUNTIME_POLICY.clientVersions.githubCopilotEditor,
       pluginVersion: DEFAULT_DESKTOP_RUNTIME_POLICY.clientVersions.githubCopilotPlugin,
     })
     let headers = copilotEditorHeaders()
-    assert.equal(headers['Editor-Version'], 'vscode/1.107.0')
-    assert.equal(headers['Editor-Plugin-Version'], 'copilot-chat/0.35.0')
+    assert.equal(headers['Editor-Version'], 'vscode/1.151.1')
+    assert.equal(headers['Editor-Plugin-Version'], 'copilot-chat/0.79.0')
 
     setGithubCopilotProtocolConfig({ editorVersion: 'vscode/1.108.0', pluginVersion: 'copilot-chat/0.36.0' })
     headers = copilotEditorHeaders()
@@ -658,60 +645,98 @@ await check('Copilot protocol headers normalize server-prefixed and bare version
   }
 })
 
-// ── 5. Model compat overrides + aliases + fallback models ──────────────────
-await check('compatOverrides wildcard/prefix/exact precedence and modelAliases matching', async () => {
-  const policy = samplePolicy({
-    modelRules: {
-      compatOverrides: {
-        deepseek: {
-          '*': { supportsStore: false, supportsReasoningEffort: false },
-          'gpt-*': { supportsReasoningEffort: true, maxTokensField: 'max_completion_tokens' },
-          'gpt-5*': { maxTokensField: 'max_tokens' },
-          'gpt-5.4': { supportsTemperature: false },
-        },
-      },
-      modelAliases: {
-        'deepseek-oauth': { 'upstream-alias': 'deepseek-v4' },
-      },
-      fallbackModels: {},
-    },
+// ── 5. Default client versions + explicit alias matching ───────────────────
+await check('default client versions mirror the current upstream clients (11 keys, no claude)', () => {
+  assert.deepEqual(DEFAULT_DESKTOP_RUNTIME_POLICY.clientVersions, {
+    codex: '0.180.0',
+    omp: '19.8.16',
+    grok: '1.0.122',
+    deepseek: '0.4.0-rc.1',
+    kimi: '1.52.0',
+    minimax: '1.0.31',
+    githubCopilot: '0.79.0',
+    githubCopilotEditor: 'vscode/1.151.1',
+    githubCopilotPlugin: 'copilot-chat/0.79.0',
+    githubCopilotApiVersion: '2026-06-01',
+    antigravityMinAgy: '1.6.5',
   })
-  const resolved = resolveCompatOverridesForModel(policy, 'deepseek', 'gpt-5.4')
-  assert.deepEqual(resolved, {
-    supportsStore: false,
-    supportsReasoningEffort: true,
-    maxTokensField: 'max_tokens',
-    supportsTemperature: false,
-  })
-  assert.deepEqual(resolveCompatOverridesForModel(policy, 'deepseek', 'gpt-5.5'), {
-    supportsStore: false,
-    supportsReasoningEffort: true,
-    maxTokensField: 'max_tokens',
-  })
-  assert.deepEqual(resolveCompatOverridesForModel(policy, 'deepseek', 'gpt-4o'), {
-    supportsStore: false,
-    supportsReasoningEffort: true,
-    maxTokensField: 'max_completion_tokens',
-  })
-  assert.equal(resolveCompatOverridesForModel(policy, 'deepseek', 'claude-sonnet-4.6').supportsStore, false)
-  assert.equal(resolveCompatOverridesForModel(policy, 'other', 'gpt-5.4'), undefined)
+  assert.equal('claude' in DEFAULT_DESKTOP_RUNTIME_POLICY.clientVersions, false, 'claude client version retired')
+  assert.equal('modelRules' in DEFAULT_DESKTOP_RUNTIME_POLICY, false, 'modelRules policy retired')
 
+  // Adapter defaults must match the policy defaults (fatiaoai parity).
+  assert.equal(GITHUB_COPILOT_DEFAULT_PROTOCOL_CONFIG.clientVersion, '0.79.0')
+  assert.equal(GITHUB_COPILOT_DEFAULT_PROTOCOL_CONFIG.editorVersion, 'vscode/1.151.1')
+  assert.equal(GITHUB_COPILOT_DEFAULT_PROTOCOL_CONFIG.pluginVersion, 'copilot-chat/0.79.0')
+  assert.equal(GITHUB_COPILOT_DEFAULT_PROTOCOL_CONFIG.apiVersion, '2026-06-01')
+  assert.equal(DEEPSEEK_DEFAULT_CLIENT_VERSION, '0.4.0-rc.1')
+  assert.equal(KIMI_DEFAULT_CLIENT_VERSION, '1.52.0')
+  assert.equal(MINIMAX_DEFAULT_CLIENT_VERSION, '1.0.31')
+  assert.equal(DEFAULT_MIN_AGY_VERSION, '1.6.5')
+})
+
+await check('sanitizeDesktopRuntimePolicy silently ignores legacy claude + modelRules payloads', async () => {
+  const legacy = {
+    schemaVersion: 1,
+    policyVersion: 77,
+    clientVersions: {
+      codex: '0.180.0',
+      claude: '2.1.75',
+      omp: '19.8.16',
+      grok: '1.0.122',
+      deepseek: '0.4.0-rc.1',
+      kimi: '1.52.0',
+      minimax: '1.0.31',
+      githubCopilot: '0.79.0',
+      githubCopilotEditor: 'vscode/1.151.1',
+      githubCopilotPlugin: 'copilot-chat/0.79.0',
+      githubCopilotApiVersion: '2026-06-01',
+      antigravityMinAgy: '1.6.5',
+    },
+    modelRules: {
+      compatOverrides: { deepseek: { '*': { supportsStore: false } } },
+      modelAliases: { 'deepseek-oauth': { legacy: 'deepseek-v4' } },
+      fallbackModels: { 'deepseek-oauth': [{ id: 'legacy-model', name: 'Legacy', api: 'openai-completions' }] },
+    },
+    sharing: { disabledModels: ['deepseek-v4'] },
+  }
+  const cleaned = sanitizeDesktopRuntimePolicy(legacy)
+  assert.ok(cleaned, 'legacy payload is still accepted')
+  assert.equal(cleaned.policyVersion, 77)
+  assert.equal(cleaned.clientVersions.codex, '0.180.0')
+  assert.equal('claude' in cleaned.clientVersions, false, 'legacy claude field dropped')
+  assert.equal('modelRules' in cleaned, false, 'legacy modelRules field dropped')
+  assert.deepEqual(cleaned.sharing.disabledModels, ['deepseek-v4'], 'live fields still sanitize')
+  assert.ok(!JSON.stringify(cleaned).includes('legacy-model'))
+
+  // A legacy on-disk cache must load without throwing and without resurrecting retired fields.
+  const dir = tempDir('fatiao-runtime-policy-legacy-')
+  const { mkdirSync } = await import('node:fs')
+  mkdirSync(join(dir, 'agent'), { recursive: true })
+  writeFileSync(
+    join(dir, 'agent', 'runtime-policy.json'),
+    JSON.stringify({ policy: legacy, etag: 'W/"legacy"' }),
+    'utf8',
+  )
+  const mgr = new DesktopRuntimePolicyManager({ dataRoot: dir, autoFetch: false })
+  try {
+    await mgr.init()
+    const loaded = mgr.getPolicy()
+    assert.equal(mgr.getSource(), 'cache')
+    assert.equal(loaded.policyVersion, 77)
+    assert.equal('claude' in loaded.clientVersions, false)
+    assert.equal('modelRules' in loaded, false)
+  } finally {
+    mgr.dispose()
+    resetActiveDesktopRuntimePolicy()
+  }
+})
+
+await check('explicit modelAliases still match; there is no runtime-policy alias fallback', async () => {
   const catalog = [
     { id: 'deepseek-v4', priceUsd: 1 },
     { id: 'claude-sonnet-4.6', priceUsd: 1 },
   ]
-  const direct = matchSharableModels(
-    'deepseek-oauth',
-    [{ id: 'upstream-alias', api: 'openai-completions' }],
-    catalog,
-    'openai-completions',
-    { 'upstream-alias': 'deepseek-v4' },
-  )
-  assert.equal(direct.length, 1)
-  assert.equal(direct[0].catalogModelId, 'deepseek-v4')
-  assert.equal(direct[0].upstreamModelId, 'upstream-alias')
-
-  const all = matchAllSharableModels(
+  const direct = matchAllSharableModels(
     [
       { id: 'deepseek-oauth', defaultApi: 'openai-completions', models: [{ id: 'upstream-alias', api: 'openai-completions' }] },
       { id: 'chatgpt-api', defaultApi: 'openai-completions', models: [{ id: 'AlIaS-Claude', api: 'openai-completions' }] },
@@ -722,33 +747,20 @@ await check('compatOverrides wildcard/prefix/exact precedence and modelAliases m
       'chatgpt-api': { 'AlIaS-Claude': 'claude-sonnet-4.6' },
     },
   )
-  assert.equal(all.length, 2)
-  assert.ok(all.some((m) => m.adapterId === 'deepseek-oauth' && m.catalogModelId === 'deepseek-v4'))
-  assert.ok(all.some((m) => m.adapterId === 'chatgpt-api' && m.catalogModelId === 'claude-sonnet-4.6'))
+  assert.equal(direct.length, 2)
+  assert.ok(direct.some((m) => m.adapterId === 'deepseek-oauth' && m.catalogModelId === 'deepseek-v4'))
+  assert.ok(direct.some((m) => m.adapterId === 'chatgpt-api' && m.catalogModelId === 'claude-sonnet-4.6'))
 
-  // Active policy aliases are also consulted when no explicit alias map is passed.
-  setActiveDesktopRuntimePolicy(policy)
+  // The retired runtime-policy alias map is no longer consulted implicitly.
   const implicit = matchAllSharableModels(
     [{ id: 'deepseek-oauth', defaultApi: 'openai-completions', models: [{ id: 'upstream-alias', api: 'openai-completions' }] }],
     catalog,
   )
-  assert.equal(implicit[0]?.catalogModelId, 'deepseek-v4')
-  resetActiveDesktopRuntimePolicy()
+  assert.deepEqual(implicit, [], 'no implicit alias fallback')
+})
 
-  // discoverProviderModels applies policy fallback models + compat overrides.
+await check('discoverProviderModels keeps each adapter built-in fallback list without policy overlays', async () => {
   const { discoverProviderModels, invalidateOAuthModelsCache } = await import('./index.ts')
-  const fallbackPolicy = samplePolicy({
-    modelRules: {
-      compatOverrides: { 'demo-oauth': { 'policy-*': { supportsStore: false } } },
-      modelAliases: {},
-      fallbackModels: {
-        'demo-oauth': [
-          { id: 'policy-model', name: 'Policy Model', api: 'openai-completions', reasoning: true },
-        ],
-      },
-    },
-  })
-  setActiveDesktopRuntimePolicy(fallbackPolicy)
   try {
     const mockAdapter = {
       id: 'demo-oauth',
@@ -768,11 +780,9 @@ await check('compatOverrides wildcard/prefix/exact precedence and modelAliases m
       access: 'tok',
       expires: Date.now() + 3600_000,
     })
-    assert.ok(out.models.some((m) => m.id === 'policy-model'))
-    assert.ok(out.models.some((m) => m.id === 'adapter-old'))
-    const policyModel = out.models.find((m) => m.id === 'policy-model')
-    assert.equal(policyModel?.compat?.supportsStore, false)
+    assert.deepEqual(out.models.map((m) => m.id), ['adapter-old'], 'adapter fallback list survives verbatim')
     assert.equal(isFallbackModelList(out.models), true)
+    assert.equal(out.models[0].compat, undefined, 'no policy compat overlay is applied')
   } finally {
     invalidateOAuthModelsCache('demo-oauth')
     resetActiveDesktopRuntimePolicy()
