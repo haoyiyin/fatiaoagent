@@ -190,7 +190,6 @@ export default function FreeQuotaExhaustedBanner({
   const tone = progress?.tone ?? 'danger'
   const expiryYmd = formatShortDateYmd(progress?.nextExpiringAt)
   const inviteUrl = progress?.inviteUrl ?? status?.referral?.inviteUrl ?? ''
-  const showExhaustedHint = availableCount > 0 && !(progress?.isExhausted === true)
 
   const handleReset = async (): Promise<void> => {
     if (resetting || !canResetNow) return
@@ -360,11 +359,9 @@ export default function FreeQuotaExhaustedBanner({
           <Button
             size="small"
             type="primary"
+            autoInsertSpace={false}
             loading={resetting}
             disabled={!canResetNow || resetting}
-            title={
-              showExhaustedHint ? t(locale, 'chat.freeQuota.availableWhenExhausted') : undefined
-            }
             data-ft-free-quota-reset-btn="1"
             onClick={() => void handleReset()}
           >
@@ -372,11 +369,6 @@ export default function FreeQuotaExhaustedBanner({
               ? t(locale, 'chat.freeQuota.resetting')
               : t(locale, 'chat.freeQuota.resetNow', { count: availableCount })}
           </Button>
-        ) : null}
-        {showExhaustedHint && !resetSucceeded ? (
-          <span className="ft-free-quota-hint">
-            {t(locale, 'chat.freeQuota.availableWhenExhausted')}
-          </span>
         ) : null}
         {canSwitchPaid || showTopup ? (
           <Button

@@ -203,7 +203,6 @@ export default function FatiaoFreeQuotaCard({
   if (!progress) return null
 
   const expiryYmd = formatShortDateYmd(progress.nextExpiringAt)
-  const showExhaustedHint = progress.availableCards > 0 && !progress.isExhausted
   const errorCopy =
     errorCode === 'E_FREE_QUOTA_NOT_EXHAUSTED'
       ? t(locale, 'chat.err.E_FREE_QUOTA_NOT_EXHAUSTED')
@@ -274,9 +273,6 @@ export default function FatiaoFreeQuotaCard({
           className="ft-oauth-btn ft-oauth-btn-primary"
           data-ft-settings-free-quota-reset="1"
           disabled={!progress.canResetNow || resetting}
-          title={
-            showExhaustedHint ? t(locale, 'chat.freeQuota.availableWhenExhausted') : undefined
-          }
           aria-busy={resetting}
           onClick={() => void handleReset()}
         >
@@ -320,11 +316,6 @@ export default function FatiaoFreeQuotaCard({
           {t(locale, 'chat.freeQuota.refresh')}
         </button>
       </div>
-      {showExhaustedHint ? (
-        <div className="ft-free-quota-hint">
-          {t(locale, 'chat.freeQuota.availableWhenExhausted')}
-        </div>
-      ) : null}
     </div>
   )
 }
