@@ -386,13 +386,31 @@ export default function MessageList({
     return -1
   })()
   const anchorIdx = Math.max(lastAssistantIdx, lastUpgradedSteeringIdx)
+  // An active turn can have rows AFTER its assistant row: a thinking-only stream
+  // (`A1_thinking("")`) or the tool rail of a running turn (`T1`) is appended
+  // below the anchor. Splicing a pending steer AT the anchor would cut that
+  // turn's own rail in half — the assistant bubble would paint, then the pending
+  // user row, then the tools of the SAME turn. Any of these means the pending
+  // row belongs BELOW the whole rail instead:
+  //   • the newest user turn is still unanswered (pre-first-token),
+  //   • the anchor is not the last transcript row (tool / thinking rows follow),
+  //   • the last assistant row has no content yet (thinking-only stream).
+  const lastAssistantHasContent =
+    lastAssistantIdx >= 0 &&
+    typeof transcript[lastAssistantIdx]?.content === 'string' &&
+    transcript[lastAssistantIdx].content.trim().length > 0
+  const placePendingAtBottom =
+    lastAssistantIdx >= 0 &&
+    (lastTranscriptUserIdx > lastAssistantIdx ||
+      anchorIdx < transcript.length - 1 ||
+      !lastAssistantHasContent)
   // When no persisted assistant exists, pending rows render AFTER the spinner
   // (see the lastAssistantIdx < 0 block below). Putting them in displayMessages
   // here as well double-paints the same ↑ bubble above and below the output.
   const displayMessages =
     lastAssistantIdx < 0
       ? transcript
-      : lastTranscriptUserIdx > lastAssistantIdx
+      : placePendingAtBottom
         ? transcript
         : [
             ...transcript.slice(0, anchorIdx + 1),
@@ -974,7 +992,7 @@ export default function MessageList({
           sessionId={active?.id}
         />
       ))}
-      {lastAssistantIdx >= 0 && lastTranscriptUserIdx > lastAssistantIdx && pendingPromotes.map((m) => (
+      {placePendingAtBottom && pendingPromotes.map((m) => (
         <MessageBubble
           key={m.id}
           message={m}

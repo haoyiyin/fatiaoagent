@@ -506,7 +506,28 @@ function hideReservedQueueItems(items: QueuedMessage[], records: PendingPromote[
   for (const record of records ?? []) hidden.set(record.text, (hidden.get(record.text) ?? 0) + 1)
   return items.filter((item) => {
     const count = hidden.get(item.text) ?? 0
-    if (count === 0) return true
+    if (count === 0) {
+      // Busy direct-steer sends carrying attachments are queued by pi with the
+      // attachment trailer appended to the composer text (`\n\n[附件] file.pdf`
+      // for an attachment-only send, `\n\n## 附件: file.pdf` + a fenced text
+      // block for a text+files send), while the reservation holds the CLEAN text
+      // the user typed. Exact text alone would leak the entry back into
+      // QueueStrip, so also consume the reservation against the stripped form.
+      // Fully self-contained on purpose: typewriterSeed.selfcheck slices this
+      // body verbatim, so no external helpers and no TS generics beyond the map
+      // above.
+      const stripped = item.text
+        .replace(/(?:\n\n)?(?:\[附件\] [^\n]*|## 附件: [^\n]+\n\n```txt\n[\s\S]*?\n```)[\s\S]*$/, '')
+        .trim()
+      if (stripped !== item.text) {
+        const strippedCount = hidden.get(stripped) ?? 0
+        if (strippedCount > 0) {
+          hidden.set(stripped, strippedCount - 1)
+          return false
+        }
+      }
+      return true
+    }
     hidden.set(item.text, count - 1)
     return false
   })
@@ -545,6 +566,16 @@ function findPendingUpgrade(
     steeringPending: true,
   }
   return pendingUpgradePatch(target, event) ? { message: target, visible: !!m } : undefined
+}
+
+function dropConsumedEmptySteers(pending: PendingPromoteRecords, sessionId: string): boolean {
+  const records = pending.get(sessionId)
+  if (!records) return false
+  const keep = records.filter((r) => !(r.text === '' && r.state === 'acked'))
+  if (keep.length === records.length) return false
+  if (keep.length > 0) pending.set(sessionId, keep)
+  else pending.delete(sessionId)
+  return true
 }
 
 /** Remove exactly one record by row id. */
@@ -1508,6 +1539,16 @@ export function useAgentBridge(opts?: { onUploadWarnings?: (warnings: string[]) 
       cancelledOptimisticRef.current.delete(key)
     }
   }
+  /** Drop an attachment-only busy steer's reservation once pi has consumed it.
+   * Such a send reserves `text: ''` (pi's forwarder emits no text
+   * `user_message`, so no event ever retires it) and stays `acked` while the
+   * native queue still holds the entry — which is exactly what keeps
+   * `hideReservedQueueItems` hiding the `[附件] …` occurrence from QueueStrip.
+   * Once the steering layer drains (or the run terminates) the record is dead
+   * weight, so it is pruned instead of living for the rest of the session. */
+  const releaseConsumedEmptySteers = (sid: string): void => {
+    if (dropConsumedEmptySteers(pendingPromoteRef.current, sid)) bumpQueue()
+  }
   const applyQueueUpdate = (sid: string, steering: string[], followUp: string[]): void => {
     // Retire optimistic rows first: the arriving snapshot is the authoritative
     // statement of what main holds, and reconciliation is count-aware by text so
@@ -1528,6 +1569,10 @@ export function useAgentBridge(opts?: { onUploadWarnings?: (warnings: string[]) 
       cancelledOptimisticRef.current.delete(key)
     }
     queueMirrorRef.current.set(sid, { steering, followUp })
+    // The queue drained its steering layer: every attachment-only busy steer that
+    // was kept reserved only to hide its `[附件] …` occurrence is now consumed
+    // for real, so drop those reservations (no leak past the drain).
+    if (steering.length === 0) releaseConsumedEmptySteers(sid)
     // Main reports nothing left: whatever Stop pinned has really gone (drained or
     // cancelled elsewhere), so the held view must not outlive the queue.
     if (steering.length === 0 && followUp.length === 0) heldQueueRef.current.delete(sid)
@@ -2145,6 +2190,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           cancelIntentRef.current.delete(event.sessionId)
           terminalLiveRef.current.add(event.sessionId)
           retireSessionOptimistic(event.sessionId)
+          // Terminal: any attachment-only reservation kept alive only to hide a
+          // QueueStrip occurrence can never be consumed now.
+          releaseConsumedEmptySteers(event.sessionId)
           const ap1 = askUserBySessionRef.current.get(event.sessionId)
           if (ap1 && ap1.runId === event.runId) {
             askUserBySessionRef.current.delete(event.sessionId)
@@ -2232,6 +2280,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         cancelIntentRef.current.delete(mapped.sessionId)
         terminalLiveRef.current.add(mapped.sessionId)
         retireSessionOptimistic(mapped.sessionId)
+        // Terminal: any attachment-only reservation kept alive only to hide a
+        // QueueStrip occurrence can never be consumed now.
+        releaseConsumedEmptySteers(mapped.sessionId)
         if (liveRunRef.current.get(event.sessionId) === event.runId) {
           liveRunRef.current.delete(event.sessionId)
         }
@@ -2456,6 +2507,8 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           // Reattach saw a terminal status while the session is idle: any
           // renderer-side row still waiting for a snapshot is stale by definition.
           retireSessionOptimistic(sid)
+          // Terminal reattach: prune attachment-only reservations too.
+          releaseConsumedEmptySteers(sid)
           if (status === 'cancelled') abortedPromoteRef.current.add(sid)
           if (!kickoffRef.current.has(sid)) {
             dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
@@ -3357,7 +3410,13 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
               moveToEnd: true,
               silent: true,
             })
-            releasePendingPromote(pendingPromoteRef.current, sid, directSteerId)
+            // …but do NOT release the reservation yet: pi still holds the entry
+            // in its `steering` layer, whose snapshot text is the composer text
+            // plus the `[附件] …` trailer. Keep the record `acked` (empty text)
+            // so hideReservedQueueItems keeps consuming that occurrence, and let
+            // releaseConsumedEmptySteers prune it when the layer drains or the
+            // run terminates.
+            markPendingPromoteAcked(pendingPromoteRef.current, sid, directSteerId)
             bumpQueue()
           } else {
             // Text sends wait for the real `user_message` backfill (which

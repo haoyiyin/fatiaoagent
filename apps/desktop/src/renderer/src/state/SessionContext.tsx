@@ -1945,24 +1945,32 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     // keep dispatch pure — side effect after rawDispatch would double-fire on re-render, so do before
     if (action.type === 'message/append') {
       const m = action.message as Message
-      for (const key of DURABLE_MESSAGE_FIELDS) {
-        const value = (m as unknown as Record<string, unknown>)[key]
-        if (value === undefined || value === null) continue
-        if (Array.isArray(value) && value.length === 0) continue
-        const loc = locatorForMessage(m)
-        queueUiEvent(action.sessionId, 'msg', m.id, { [key]: value, ...(loc ? { __loc: loc } : {}) })
-      }
-      // Persist the user's own text: when a send dies before pi logs it (model
-      // preflight failure) the transcript stays empty, so this is the only disk
-      // copy — the projection synthesizes the message from it on restart.
-      if (m.role === 'user' && typeof m.content === 'string' && m.content.trim()) {
-        const loc = locatorForMessage(m)
-        queueUiEvent(action.sessionId, 'msg', m.id, {
-          role: 'user',
-          content: m.content,
-          createdAt: m.createdAt,
-          ...(loc ? { __loc: loc } : {}),
-        })
+      // A direct-steer bubble is OPTIMISTIC until pi actually consumes it. If the
+      // run is stopped (or main rejects the send) the row is removed without ever
+      // being a turn, so mirroring it would leave a ghost user message in
+      // ui-events.jsonl that the projection synthesizes back on reload. Mirror
+      // only once the row is no longer pending (the `steeringPending: false`
+      // update below writes the durable fields + text at that point).
+      if (m.steeringPending !== true) {
+        for (const key of DURABLE_MESSAGE_FIELDS) {
+          const value = (m as unknown as Record<string, unknown>)[key]
+          if (value === undefined || value === null) continue
+          if (Array.isArray(value) && value.length === 0) continue
+          const loc = locatorForMessage(m)
+          queueUiEvent(action.sessionId, 'msg', m.id, { [key]: value, ...(loc ? { __loc: loc } : {}) })
+        }
+        // Persist the user's own text: when a send dies before pi logs it (model
+        // preflight failure) the transcript stays empty, so this is the only disk
+        // copy — the projection synthesizes the message from it on restart.
+        if (m.role === 'user' && typeof m.content === 'string' && m.content.trim()) {
+          const loc = locatorForMessage(m)
+          queueUiEvent(action.sessionId, 'msg', m.id, {
+            role: 'user',
+            content: m.content,
+            createdAt: m.createdAt,
+            ...(loc ? { __loc: loc } : {}),
+          })
+        }
       }
     } else if (action.type === 'message/update') {
       // `undefined` = the action did not touch the field (reducer: untouched);
@@ -1974,6 +1982,14 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
       // writing it again would duplicate the row.
       if (action.skipUiEvent !== true) {
         const patch: Record<string, unknown> = {}
+        // Looked up BEFORE the patch-is-empty check: consuming a direct-steer row
+        // (steeringPending true → false) may carry NO durable field of its own,
+        // and the row's attachments/KB/annotations only exist on the pre-update
+        // target. Those must be re-stated here or the projection would drop them
+        // on reload (the pending append was never mirrored).
+        const target = storeRef.current.sessions
+          .find((s) => s.id === action.sessionId)
+          ?.messages.find((m) => m.id === action.messageId)
         for (const key of DURABLE_MESSAGE_FIELDS) {
           const value = (action as unknown as Record<string, unknown>)[key]
           if (value === undefined) continue
@@ -1983,6 +1999,15 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
           }
           patch[key] = value
         }
+        if (action.steeringPending === false && target?.steeringPending === true) {
+          for (const key of DURABLE_MESSAGE_FIELDS) {
+            if (key in patch) continue
+            const existingVal = (target as unknown as Record<string, unknown>)[key]
+            if (existingVal === undefined || existingVal === null) continue
+            if (Array.isArray(existingVal) && existingVal.length === 0) continue
+            patch[key] = existingVal
+          }
+        }
         // Reactions persist as a PER-ACTOR patch, never as the whole merged
         // record: `buildReactionUiPatch` only names the actor that changed, so
         // a user retraction cannot erase the agent's sibling reaction.
@@ -1990,9 +2015,6 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
           patch.reactions = action.reactionsPatch
         }
         if (Object.keys(patch).length) {
-          const target = storeRef.current.sessions
-            .find((s) => s.id === action.sessionId)
-            ?.messages.find((m) => m.id === action.messageId)
           const loc = locatorForMessage(target)
           if (loc) patch.__loc = loc
           if (typeof target?.entryId === 'string' && target.entryId) {

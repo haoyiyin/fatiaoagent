@@ -204,22 +204,33 @@ function place(transcript, pending, { showPending = false, trailingRail = false 
     return -1
   })()
   const anchorIdx = Math.max(lastAssistantIdx, lastUpgradedSteeringIdx)
+  const lastAssistantHasContent =
+    lastAssistantIdx >= 0 &&
+    typeof transcript[lastAssistantIdx]?.content === 'string' &&
+    transcript[lastAssistantIdx].content.trim().length > 0
+  const placePendingAtBottom =
+    lastAssistantIdx >= 0 &&
+    (lastTranscriptUserIdx > lastAssistantIdx ||
+      anchorIdx < transcript.length - 1 ||
+      !lastAssistantHasContent)
   const displayMessages =
     lastAssistantIdx < 0
       ? transcript
-      : lastTranscriptUserIdx > lastAssistantIdx
+      : placePendingAtBottom
         ? transcript
         : [...transcript.slice(0, anchorIdx + 1), ...pending, ...transcript.slice(anchorIdx + 1)]
   const order = displayMessages.map((m) => m.id)
   if (trailingRail) order.push('rail')
   if (showPending) order.push('spinner')
   if (lastAssistantIdx < 0) order.push(...pending.map((m) => m.id))
-  if (lastAssistantIdx >= 0 && lastTranscriptUserIdx > lastAssistantIdx) order.push(...pending.map((m) => m.id))
+  if (placePendingAtBottom) order.push(...pending.map((m) => m.id))
   return order
 }
 
 const U = (id, extra = {}) => ({ id, role: 'user', ...extra })
-const A = (id) => ({ id, role: 'assistant' })
+const A = (id, content = 'answer') => ({ id, role: 'assistant', content })
+const AT = (id) => ({ id, role: 'assistant', content: '', thinking: 'reasoning' })
+const T = (id) => ({ id, role: 'tool', content: 'running' })
 const P = (id) => ({ id, role: 'user', steering: true, steeringPending: true })
 
 {
@@ -247,7 +258,28 @@ const P = (id) => ({ id, role: 'user', steering: true, steeringPending: true })
   assert.deepEqual(before, ['U1', 'A1', 'U2', 'U3'], 'case 4: two rapid inserts keep FIFO before upgrade')
   const afterUpgrade = place([U('U1'), A('A1'), U('U2', { steering: true })], [P('U3')], { showPending: false })
   assert.deepEqual(afterUpgrade, ['U1', 'A1', 'U2', 'U3'], 'case 4: after U2 upgrades (moveToEnd) U3 follows it')
-  ok('MessageList placement replica covers all 4 cases (incl. FIFO two-insert)')
+  // Case 5: ACTIVE TOOL TURN [U1, A1_thinking(""), T1(running)] + U2_pending.
+  // The turn's own tool row sits AFTER its assistant row, so anchoring the
+  // pending row at the assistant would cut the rail in half (A1, U2, T1 of the
+  // SAME turn). `displayMessages` must stay transcript-only and the pending row
+  // paints BELOW the rail.
+  const case5 = place([U('U1'), AT('A1'), T('T1')], [P('U2')], { showPending: false, trailingRail: true })
+  assert.deepEqual(case5, ['U1', 'A1', 'T1', 'rail', 'U2'], 'case 5: active tool turn is never split by an inserted pending row')
+  assert.ok(
+    case5.indexOf('U2') > case5.indexOf('rail') && case5.indexOf('U2') > case5.indexOf('T1'),
+    'case 5: U2 renders after the trailing rail, never between A1 and T1',
+  )
+  // Case 6: THINKING-ONLY TURN [U1, A1_thinking("")] + U2_pending. No content
+  // yet ⇒ the assistant row still owns the live stream, so the pending row must
+  // not be spliced under it (placePendingAtBottom). The rail makes the branch
+  // observable: a splice would paint U2 above 'rail', the bottom branch below.
+  const case6 = place([U('U1'), AT('A1')], [P('U2')], { showPending: false, trailingRail: true })
+  assert.deepEqual(case6, ['U1', 'A1', 'rail', 'U2'], 'case 6: thinking-only turn keeps the pending row below its rail')
+  assert.ok(
+    case6.indexOf('U2') > case6.indexOf('rail'),
+    'case 6: pending paints after the rail, proving the bottom branch (a splice would put it above)',
+  )
+  ok('MessageList placement replica covers all 6 cases (incl. FIFO two-insert + active rail)')
 }
 
 // Source guards for the same placement contract.
@@ -256,13 +288,274 @@ const P = (id) => ({ id, role: 'user', steering: true, steeringPending: true })
   const dmStart = messageList.indexOf('const displayMessages =')
   const dmBlock = messageList.slice(dmStart, messageList.indexOf('const toolsByAssistantId', dmStart))
   assert.match(dmBlock, /lastAssistantIdx < 0\s*\?\s*transcript/, 'no-assistant displayMessages stays transcript-only')
-  assert.match(dmBlock, /lastTranscriptUserIdx > lastAssistantIdx\s*\?\s*transcript/, 'multi-turn pre-assistant branch excludes pending from displayMessages')
+  assert.match(dmBlock, /placePendingAtBottom\s*\?\s*transcript/, 'bottom-placed pending keeps displayMessages transcript-only')
+  assert.match(messageList, /const lastAssistantHasContent =/, 'MessageList detects a content-less (thinking-only) assistant turn')
+  assert.match(
+    messageList,
+    /typeof transcript\[lastAssistantIdx\]\?\.content === 'string'/,
+    'lastAssistantHasContent requires a string content field',
+  )
+  assert.match(
+    messageList,
+    /anchorIdx < transcript\.length - 1/,
+    'rows after the anchor (tool rail / thinking rows) force the bottom placement',
+  )
+  assert.match(
+    messageList,
+    /const placePendingAtBottom =\s*\n\s*lastAssistantIdx >= 0 &&/,
+    'placePendingAtBottom is scoped to a persisted assistant turn',
+  )
   const spinnerAt = messageList.indexOf('{showPending && (')
   const firstPendingAt = messageList.indexOf('{lastAssistantIdx < 0 && pendingPromotes.map')
-  const secondPendingAt = messageList.indexOf('{lastAssistantIdx >= 0 && lastTranscriptUserIdx > lastAssistantIdx && pendingPromotes.map')
+  const secondPendingAt = messageList.indexOf('{placePendingAtBottom && pendingPromotes.map')
   assert.ok(spinnerAt >= 0 && firstPendingAt > spinnerAt, 'pending-after-showPending adjacency must be explicit')
-  assert.ok(secondPendingAt > firstPendingAt, 'multi-turn bottom pending block renders after the no-assistant block')
-  ok('MessageList source pins the multi-turn bottom placement + transcript-only displayMessages')
+  assert.ok(secondPendingAt > firstPendingAt, 'bottom pending block renders after the no-assistant block')
+  // The two pending blocks stay mutually exclusive: the first is pinned to
+  // lastAssistantIdx < 0, the second to placePendingAtBottom (which itself
+  // requires lastAssistantIdx >= 0), so a row can never paint twice.
+  assert.equal(
+    messageList.includes('{lastAssistantIdx >= 0 && lastTranscriptUserIdx > lastAssistantIdx && pendingPromotes.map'),
+    false,
+    'the old anchor-only bottom gate is gone',
+  )
+  ok('MessageList source pins the bottom placement + transcript-only displayMessages')
+}
+
+// ── 5. SessionContext: ghost ui-events for unconsumed direct steers ──────────
+//
+// A busy direct steer appends a `steeringPending` user bubble immediately, which
+// is OPTIMISTIC: if the run is stopped (or main rejects the send) the row is
+// removed without ever being a turn. Mirroring it to ui-events.jsonl would leave
+// a ghost user message that the projection synthesizes back on reload. The
+// mirror must therefore skip pending appends, and re-state the row's durable
+// metadata (attachments / KB / annotations) on the consuming update instead —
+// otherwise a steered send carrying attachments loses them after a reload.
+const sessionCtx = readFileSync(join(here, '../state/SessionContext.tsx'), 'utf8')
+
+/** Index of the `}` matching the `{` at `open`. */
+function matchBrace(src, open) {
+  assert.equal(src[open], '{', 'matchBrace must start on a brace')
+  let depth = 0
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === '{') depth++
+    else if (src[i] === '}') {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  throw new Error('unbalanced braces')
+}
+
+{
+  const appendAt = sessionCtx.indexOf("if (action.type === 'message/append') {")
+  assert.ok(appendAt >= 0, 'message/append mirror branch must exist')
+  const appendEnd = sessionCtx.indexOf("} else if (action.type === 'message/update') {", appendAt)
+  assert.ok(appendEnd > appendAt, 'message/update branch must follow the append branch')
+  const appendBlock = sessionCtx.slice(appendAt, appendEnd)
+  const guardNeedle = 'if (m.steeringPending !== true) {'
+  const guardAt = appendBlock.indexOf(guardNeedle)
+  assert.ok(guardAt >= 0, 'append mirror must be gated on the row not being steeringPending')
+  const guarded = appendBlock.slice(guardAt, matchBrace(appendBlock, guardAt + guardNeedle.length - 1) + 1)
+  assert.ok(guarded.includes('queueUiEvent('), 'the guard wraps the queueUiEvent mirror')
+  assert.equal(
+    (appendBlock.match(/queueUiEvent\(/g) ?? []).length,
+    (guarded.match(/queueUiEvent\(/g) ?? []).length,
+    'EVERY queueUiEvent write in the append mirror sits inside the steeringPending guard (no ghost row)',
+  )
+  ok('SessionContext skips the whole ui-events mirror for a steeringPending append')
+}
+
+{
+  const updAt = sessionCtx.indexOf("} else if (action.type === 'message/update') {")
+  assert.ok(updAt >= 0, 'message/update branch must exist')
+  const updEnd = sessionCtx.indexOf("} else if (action.type === 'artifact/append'", updAt)
+  const updBlock = sessionCtx.slice(updAt, updEnd > updAt ? updEnd : sessionCtx.length)
+  const patchAt = updBlock.indexOf('const patch: Record<string, unknown> = {}')
+  const targetAt = updBlock.indexOf('const target = storeRef.current.sessions')
+  const durableForAt = updBlock.indexOf('for (const key of DURABLE_MESSAGE_FIELDS)')
+  const flushGateAt = updBlock.indexOf('if (Object.keys(patch).length)')
+  assert.ok(patchAt >= 0 && targetAt >= 0 && durableForAt >= 0 && flushGateAt >= 0, 'update mirror keeps its shape')
+  assert.ok(
+    targetAt < durableForAt && targetAt < flushGateAt,
+    'target is looked up BEFORE the durable loop and the empty-patch check (a consumed row may carry no field)',
+  )
+  assert.match(
+    updBlock,
+    /if \(action\.steeringPending === false && target\?\.steeringPending === true\) \{/,
+    'consuming a pending row is detected on the update',
+  )
+  assert.match(updBlock, /if \(key in patch\) continue/, 'the copy never overwrites a field the action already set')
+  assert.match(
+    updBlock,
+    /const existingVal = \(target as unknown as Record<string, unknown>\)\[key\]/,
+    'the copy reads the pre-update target value',
+  )
+  assert.match(updBlock, /if \(existingVal === undefined \|\| existingVal === null\) continue/, 'absent target values are not re-stated')
+  assert.match(updBlock, /if \(Array\.isArray\(existingVal\) && existingVal\.length === 0\) continue/, 'empty target arrays are not re-stated')
+  // Invariants that must stay untouched: null-clears, the per-actor reaction
+  // patch, and its immediate flush.
+  assert.match(updBlock, /patch\[key\] = null/, 'cleared durable fields still persist as null')
+  assert.match(updBlock, /patch\.reactions = action\.reactionsPatch/, 'per-actor reaction patches are preserved')
+  assert.match(updBlock, /flushUiQueue\(\)/, 'tapbacks still flush immediately')
+  ok('SessionContext re-states durable metadata when a pending row is consumed')
+}
+
+// Behavioral replica of the shipped patch builder (same field order + guards), so
+// the durability contract is proven, not just grepped.
+{
+  const FIELDS = ['attachments', 'knowledgeBases', 'kbSegments', 'annotations']
+  const buildPatch = (action, target) => {
+    const patch = {}
+    const targetRow = target // same lookup position as the shipped code
+    for (const key of FIELDS) {
+      const value = action[key]
+      if (value === undefined) continue
+      if (value === null || (Array.isArray(value) && value.length === 0)) {
+        patch[key] = null
+        continue
+      }
+      patch[key] = value
+    }
+    if (action.steeringPending === false && targetRow?.steeringPending === true) {
+      for (const key of FIELDS) {
+        if (key in patch) continue
+        const existingVal = targetRow[key]
+        if (existingVal === undefined || existingVal === null) continue
+        if (Array.isArray(existingVal) && existingVal.length === 0) continue
+        patch[key] = existingVal
+      }
+    }
+    return patch
+  }
+  const attachments = [{ name: 'report.pdf', relPath: '.uploads/report.pdf', size: 12 }]
+  const kbSegments = [{ id: 'kb1', text: 'context' }]
+  const pendingRow = { id: 'P1', role: 'user', content: 'summarize', steering: true, steeringPending: true, attachments, kbSegments }
+  const consumed = buildPatch({ steeringPending: false, moveToEnd: true }, pendingRow)
+  assert.deepEqual(consumed, { attachments, kbSegments }, 'consuming a pending row persists its durable metadata')
+  assert.equal(Object.keys(consumed).length > 0, true, 'a non-empty patch is queued as a ui-event')
+  // A field the action already set wins (never overwritten by the stale target).
+  const explicit = buildPatch({ attachments: [], steeringPending: false }, pendingRow)
+  assert.deepEqual(explicit, { attachments: null, kbSegments }, 'an explicit clear wins over the target value')
+  // Not a pending row → nothing copied.
+  const settled = buildPatch({ steeringPending: false }, { id: 'U1', role: 'user', content: 'hi', attachments })
+  assert.deepEqual(settled, {}, 'a settled row copies nothing')
+  ok('durable patch replica: attachments + KB survive a consumed direct steer')
+}
+
+// ── 6. hideReservedQueueItems: attachment steers stay out of QueueStrip ──────
+//
+// A busy steer is reserved with the CLEAN composer text, but pi's queue snapshot
+// carries the text plus the attachment trailer it appended (`\n\n[附件] …` for an
+// attachment-only send, `\n\n## 附件: …```txt…```` for text+files). Exact-text
+// matching alone leaks the entry back into QueueStrip. The helper body is sliced
+// VERBATIM (same strategy as typewriterSeed.selfcheck: only the map generic is
+// stripped) so the assertions run the shipped algorithm.
+{
+  const start = bridge.indexOf('function hideReservedQueueItems')
+  assert.ok(start >= 0, 'hideReservedQueueItems helper must exist')
+  const paren = bridge.indexOf('(', start)
+  let pd = 0
+  let closeParen = -1
+  for (let i = paren; i < bridge.length; i++) {
+    if (bridge[i] === '(') pd++
+    else if (bridge[i] === ')') {
+      pd--
+      if (pd === 0) { closeParen = i; break }
+    }
+  }
+  assert.ok(closeParen > -1, 'hideReservedQueueItems parameter list must be balanced')
+  const bodyOpen = bridge.indexOf('{', closeParen)
+  const bodyClose = matchBrace(bridge, bodyOpen)
+  const fnBody = bridge.slice(bodyOpen + 1, bodyClose).replace(/new Map<string, number>\(\)/g, 'new Map()')
+  const hideFn = new Function('items', 'records', fnBody)
+  const item = (id, text) => ({ id, text, createdAt: 0 })
+
+  const clean = '请总结这份文档'
+  // (a) text + [附件] trailer (attachment send with a typed caption).
+  const withTray = `${clean}\n\n[附件] report.pdf`
+  assert.deepEqual(
+    hideFn([item('q1', withTray), item('q2', 'unrelated follow-up')], [
+      { messageId: 'r1', text: clean, queueId: 'direct:r1', state: 'acked' },
+    ]),
+    [item('q2', 'unrelated follow-up')],
+    'busy steer with text + [附件] trailer hides from QueueStrip',
+  )
+  // (b) text + inline 附件 block (text + files).
+  const withBlock = `${clean}\n\n## 附件: report.pdf\n\n\`\`\`txt\npage one\npage two\n\`\`\``
+  assert.deepEqual(
+    hideFn([item('q1', withBlock), item('q2', 'unrelated follow-up')], [
+      { messageId: 'r1', text: clean, queueId: 'direct:r1', state: 'acked' },
+    ]),
+    [item('q2', 'unrelated follow-up')],
+    'busy steer with text + inline 附件 block hides from QueueStrip',
+  )
+  // (c) attachment-ONLY busy steer: composer text is '' and pi queues it with the
+  // plain [附件] trailer; the empty-text reservation must still consume it.
+  const onlyAttachment = '\n\n[附件] report.pdf'
+  assert.deepEqual(
+    hideFn([item('q1', onlyAttachment), item('q2', 'unrelated follow-up')], [
+      { messageId: 'r1', text: '', queueId: 'direct:r1', state: 'acked' },
+    ]),
+    [item('q2', 'unrelated follow-up')],
+    'attachment-only busy steer (reserved with empty text) hides from QueueStrip',
+  )
+  // (d) an unrelated followUp entry stays visible.
+  assert.deepEqual(
+    hideFn([item('q1', withTray), item('q2', 'unrelated follow-up')], [
+      { messageId: 'r1', text: clean, queueId: 'direct:r1', state: 'acked' },
+    ]).map((i) => i.id),
+    ['q2'],
+    'unrelated followUp entry stays visible',
+  )
+  // (e) exact-text matching still wins first (no regression for plain steers).
+  assert.deepEqual(
+    hideFn([item('q1', clean), item('q2', clean)], [
+      { messageId: 'r1', text: clean, queueId: 'direct:r1', state: 'acked' },
+    ]),
+    [item('q2', clean)],
+    'one plain reservation still hides exactly one exact-text occurrence',
+  )
+  // (f) reserved text that matches nothing strips nothing (no over-filtering).
+  assert.deepEqual(
+    hideFn([item('q1', withTray)], [{ messageId: 'r1', text: 'other text', queueId: 'direct:r1', state: 'acked' }]),
+    [item('q1', withTray)],
+    'a reservation for a different text hides nothing',
+  )
+  ok('hideReservedQueueItems hides attachment steers (trailer + inline block + attachment-only)')
+}
+
+// The attachment-only busy-ack branch keeps its reservation (hid into the strip)
+// instead of releasing it, and the reservation is pruned on drain / terminal.
+{
+  const branch = between(bridge, 'if (text.length === 0) {', '} else {\n            // Text sends wait for the real `user_message` backfill')
+  assert.ok(branch.includes("type: 'message/update'"), 'attachment-only queued send still finalizes the bubble immediately')
+  assert.ok(branch.includes('steeringPending: false'), 'attachment-only queued send clears the pending marker')
+  assert.ok(branch.includes('moveToEnd: true'), 'attachment-only queued send moves the row to the end')
+  assert.ok(
+    branch.includes('markPendingPromoteAcked(pendingPromoteRef.current, sid, directSteerId)'),
+    'attachment-only queued send ACKS the reservation (keeps hiding the pi queue entry)',
+  )
+  assert.equal(
+    branch.includes('releasePendingPromote('),
+    false,
+    'attachment-only queued send must NOT release the reservation while pi still holds the entry',
+  )
+  assert.ok(
+    bridge.includes('function dropConsumedEmptySteers('),
+    'consumed attachment-only reservations have a prune helper',
+  )
+  assert.ok(
+    bridge.includes('const releaseConsumedEmptySteers = (sid: string): void => {'),
+    'releaseConsumedEmptySteers wrapper exists in the hook',
+  )
+  assert.match(
+    bridge,
+    /if \(steering\.length === 0\) releaseConsumedEmptySteers\(sid\)/,
+    'a drained steering layer prunes consumed attachment-only reservations',
+  )
+  const terminalCalls = (bridge.match(/releaseConsumedEmptySteers\((?:event|mapped)\.sessionId\)|releaseConsumedEmptySteers\(sid\)/g) ?? []).length
+  assert.ok(terminalCalls >= 2, 'terminal handlers (done/error/cancelled) prune consumed reservations too')
+  ok('attachment-only busy steer keeps its reservation until pi drains it, then prunes')
 }
 
 console.log(`\nchat/directSteerUi.selfcheck: ${checks} checks passed`)
@@ -314,5 +607,94 @@ console.log(`\nchat/directSteerUi.selfcheck: ${checks} checks passed`)
   assert.equal(oldRelease(oldPending, new Map(), (a) => oldDispatched.push(a), 's1'), false, 'negative control: old release keeps the row with no snapshot')
   assert.equal(oldPending.get('s1').length, 1, 'negative control: old release leaks the unconsumed pending row')
   assert.equal(oldDispatched.length, 0, 'negative control: old release never removes the row')
-  console.log('negative controls: old placement + old release both rejected')
+
+  // Negative control: the pre-fix placement spliced the pending row at the
+  // anchor, which cuts an active turn in half ([A1, U2_pending, T1] of the SAME
+  // turn) and paints a thinking-only turn's pending row above its rail.
+  const brokenPlacePre = (transcript, pending, { trailingRail = false } = {}) => {
+    const lastAssistantIdx = (() => {
+      for (let i = transcript.length - 1; i >= 0; i--) if (transcript[i].role === 'assistant') return i
+      return -1
+    })()
+    const anchorIdx = lastAssistantIdx
+    const displayMessages =
+      lastAssistantIdx < 0
+        ? transcript
+        : [...transcript.slice(0, anchorIdx + 1), ...pending, ...transcript.slice(anchorIdx + 1)]
+    const order = displayMessages.map((m) => m.id)
+    if (trailingRail) order.push('rail')
+    if (lastAssistantIdx < 0) order.push(...pending.map((m) => m.id))
+    return order
+  }
+  assert.throws(
+    () =>
+      assert.deepEqual(
+        brokenPlacePre([U('U1'), AT('A1'), T('T1')], [P('U2')], { trailingRail: true }),
+        ['U1', 'A1', 'T1', 'rail', 'U2'],
+      ),
+    'negative control: anchor-only placement splits the active tool rail',
+  )
+  assert.throws(
+    () =>
+      assert.deepEqual(
+        brokenPlacePre([U('U1'), AT('A1')], [P('U2')], { trailingRail: true }),
+        ['U1', 'A1', 'rail', 'U2'],
+      ),
+    'negative control: anchor-only placement puts a thinking-only turn pending row above the rail',
+  )
+
+  // Negative control: the old exact-text-only matcher leaks the attachment
+  // trailer occurrence back into QueueStrip.
+  const oldHide = (items, records) => {
+    const hidden = new Map()
+    for (const r of records ?? []) hidden.set(r.text, (hidden.get(r.text) || 0) + 1)
+    return items.filter((item) => {
+      const count = hidden.get(item.text) || 0
+      if (count === 0) return true
+      hidden.set(item.text, count - 1)
+      return false
+    })
+  }
+  const withAttachment = 'fix the build\n\n[nonsense]'
+  assert.deepEqual(
+    oldHide([{ id: 'q1', text: withAttachment, createdAt: 0 }], [
+      { messageId: 'r1', text: 'fix the build', queueId: 'direct:r1', state: 'acked' },
+    ]),
+    [{ id: 'q1', text: withAttachment, createdAt: 0 }],
+    'negative control: exact-only matching leaks the attachment steer into QueueStrip',
+  )
+
+  // Negative control: the old SessionContext mirror wrote the pending append to
+  // ui-events.jsonl (ghost row) and left the durable metadata of a consumed
+  // pending row unpersisted (empty patch ⇒ no write at all).
+  const MIRROR_FIELDS = ['attachments', 'knowledgeBases', 'kbSegments', 'annotations']
+  const oldMirrorWrites = (m) => {
+    const writes = []
+    for (const key of MIRROR_FIELDS) if (m[key] !== undefined && m[key] !== null) writes.push(key)
+    if (m.role === 'user' && typeof m.content === 'string' && m.content.trim()) writes.push('content')
+    return writes
+  }
+  const newMirrorWrites = (m) => (m.steeringPending === true ? [] : oldMirrorWrites(m))
+  const ghostRow = {
+    id: 'P1',
+    role: 'user',
+    content: 'summarize',
+    steering: true,
+    steeringPending: true,
+    attachments: [{ name: 'report.pdf', relPath: '.uploads/report.pdf', size: 12 }],
+  }
+  assert.deepEqual(oldMirrorWrites(ghostRow), ['attachments', 'content'], 'negative control: old append mirror persists a ghost user row')
+  assert.deepEqual(newMirrorWrites(ghostRow), [], 'shipped append mirror writes nothing for a pending row')
+  const oldConsumePatch = { steeringPending: false }
+  assert.deepEqual(oldConsumeEmptyPatch(oldConsumePatch, ghostRow), {}, 'negative control: old update path never re-states durable fields')
+  function oldConsumeEmptyPatch(action, target) {
+    const patch = {}
+    for (const key of MIRROR_FIELDS) {
+      const value = action[key]
+      if (value === undefined) continue
+      patch[key] = value
+    }
+    return patch
+  }
+  console.log('negative controls: old placement + release + exact-only hide + ghost mirror all rejected')
 }
