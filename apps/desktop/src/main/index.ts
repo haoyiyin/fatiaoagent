@@ -72,6 +72,7 @@ import { mediaGateAllows } from './pluginHost/mediaGate'
 import { seedBundledPlugins, seedBundledPluginsBoot, migratePackDataDirs } from './seedPlugins'
 import { startPluginHost, stopPluginHost } from './pluginHost/registry'
 import { registerWorkshopIpc } from './workshop/workshopIpc'
+import { registerMarketIpc } from './market/ipc'
 import { registerSteamProfileIpc } from './steamProfileIpc'
 import { registerSteamMicrotxnIpc } from './steamMicrotxnIpc'
 import { isFreshInstall } from './workshop/autoSubscribe'
@@ -1127,6 +1128,7 @@ function bootstrap(): void {
     // PORT A: generic renderer → pack service RPC.
     registerPluginCallIpc(() => dataRoot, () => mainWindow)
     registerWorkshopIpc(dataRoot, () => mainWindow)
+    registerMarketIpc(dataRoot, () => mainWindow)
     registerSteamProfileIpc(() => mainWindow)
     registerSteamMicrotxnIpc(() => mainWindow)
     registerBrowserIpc(() => mainWindow)
