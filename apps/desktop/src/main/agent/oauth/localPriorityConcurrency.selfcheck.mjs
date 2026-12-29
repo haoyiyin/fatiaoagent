@@ -193,6 +193,30 @@ async function testCoordinatorLimitMulti() {
     relLocal()
   }
 
+  // Pending local intent reserves one slot at limit 2: one sharing can use the
+  // spare slot, a second sharing is rejected, and local still acquires at once.
+  {
+    const c = createProviderConcurrencyCoordinator()
+    const intent = c.reserveLocalIntent('m-pending')
+    eq(c.getSnapshot('m-pending').pendingLocal, 1, 'pending intent reserves local slot')
+    const sh1 = await c.tryAcquireSharing('m-pending', { limit: 2 })
+    eq(sh1.ok, true, 'limit 2 pending local: 1st sharing gets spare capacity')
+    const sh2 = await c.tryAcquireSharing('m-pending', { limit: 2 })
+    deep(sh2, { ok: false, reason: 'local_busy' }, 'limit 2 pending local: 2nd sharing rejected local_busy')
+    const localP = c.acquireLocal('m-pending', { limit: 2, intent })
+    eq(c.getLocalActiveCount('m-pending'), 1, 'limit 2 pending local: local acquires immediately without waiting')
+    eq(c.getLocalWaitingCount('m-pending'), 0, 'limit 2 pending local: no local waiter queued')
+    deep(
+      c.getSnapshot('m-pending'),
+      { activeLocal: 1, pendingLocal: 0, waitingLocal: 0, activeSharing: 1 },
+      'limit 2 pending local: local and first sharing run in parallel',
+    )
+    const relLocal = await localP
+    if (sh1.ok) sh1.release()
+    relLocal()
+    deep(c.getSnapshot('m-pending'), { activeLocal: 0, pendingLocal: 0, waitingLocal: 0, activeSharing: 0 }, 'limit 2 pending local: clean after release')
+  }
+
   // Both slots occupied by external: local waits; 3rd external rejected;
   // local takes released slot; later external runs alongside local.
   {
@@ -723,8 +747,13 @@ async function makeAcpPool(label, opts = {}) {
   }
 }
 
-async function acpCall(pool, dataRoot, { sessionId, headers = {}, content, timeoutMs = 15_000 }) {
-  const body = { model: 'antigravity-test', messages: [{ role: 'user', content }], stream: true }
+async function acpCall(pool, dataRoot, { sessionId, headers = {}, content, timeoutMs = 15_000, cacheKey }) {
+  const body = {
+    model: 'antigravity-test',
+    messages: [{ role: 'user', content }],
+    stream: true,
+    ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
+  }
   const req = {
     method: 'POST',
     path: '/chat/completions',
@@ -784,6 +813,56 @@ async function testAcp() {
       eq(thirdRes.status, 503, 'ACP 3rd sharing loses to waiting local')
       check('ACP 3rd sharing body E_ACP_POOL_EXHAUSTED', thirdRes.text.includes('E_ACP_POOL_EXHAUSTED'), thirdRes.text)
       check('ACP pool never exceeded maxProcesses 1', env.pool.stats().activeSessions <= 1, JSON.stringify(env.pool.stats()))
+    } finally {
+      await env.cleanup()
+    }
+  }
+
+  // maxProcesses=1 pooled sharing session: while S1 runs, local L1 waits; on
+  // S1 completion a competing sharing S2 with the SAME prompt_cache_key gets
+  // 503 E_ACP_POOL_EXHAUSTED instead of reusing the idle pooled session, and
+  // L1 acquires the slot and succeeds.
+  {
+    const env = await makeAcpPool('pooled', { maxProcesses: 1, maxSharingProcesses: 1 })
+    try {
+      const shareGate = join(env.dir, 'pooled-share.gate')
+      const localGate = join(env.dir, 'pooled-local.gate')
+      const pooledContent = `POOLED_SHARING GATE_FILE:${shareGate}`
+      const shareP = acpCall(env.pool, env.dataRoot, {
+        headers: { 'x-fatiao-sharing': '1' },
+        cacheKey: 'shared-pool-key',
+        content: pooledContent,
+      })
+      await waitUntil(() => env.pool.stats().busySessions === 1, 'ACP pooled sharing active')
+      let localSettled = false
+      const localP = acpCall(env.pool, env.dataRoot, {
+        sessionId: 'pool-local',
+        content: `POOLED_LOCAL GATE_FILE:${localGate}`,
+      })
+      localP.then(() => { localSettled = true }, () => { localSettled = true })
+      await sleep(100)
+      eq(localSettled, false, 'ACP pooled: local L1 waits while pooling sharing S1 active')
+      eq(env.pool.stats().activeSessions, 1, 'ACP pooled: S1 not evicted/interrupted')
+
+      writeFileSync(shareGate, 'go')
+      const competingP = acpCall(env.pool, env.dataRoot, {
+        headers: { 'x-fatiao-sharing': '1' },
+        cacheKey: 'shared-pool-key',
+        content: pooledContent,
+      })
+      const [shareRes, competingRes] = await Promise.all([shareP, competingP])
+      eq(shareRes.status, 200, 'ACP pooled: S1 completes')
+      check('ACP pooled: S1 answered', shareRes.text.includes('REPLY_OK'), shareRes.text)
+      eq(competingRes.status, 503, 'ACP pooled: competing S2 same prompt_cache_key gets 503')
+      check('ACP pooled: S2 body E_ACP_POOL_EXHAUSTED', competingRes.text.includes('E_ACP_POOL_EXHAUSTED'), competingRes.text)
+
+      await waitUntil(() => env.pool.stats().busySessions === 1, 'ACP pooled: local L1 acquires slot after S1')
+      eq(localSettled, false, 'ACP pooled: L1 still running behind local gate')
+      writeFileSync(localGate, 'go')
+      const localRes = await localP
+      eq(localRes.status, 200, 'ACP pooled: local L1 succeeds on acquired slot')
+      check('ACP pooled: L1 answered', localRes.text.includes('REPLY_OK'), localRes.text)
+      check('ACP pooled: pool never exceeded maxProcesses 1', env.pool.stats().activeSessions <= 1, JSON.stringify(env.pool.stats()))
     } finally {
       await env.cleanup()
     }

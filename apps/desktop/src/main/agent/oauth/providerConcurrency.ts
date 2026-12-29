@@ -244,13 +244,15 @@ export function createProviderConcurrencyCoordinator(
     const firstWaitingLocal = firstState?.localWaiters.length ?? 0
     const firstActiveSharing = firstState?.activeSharing ?? 0
     const firstEffectiveLocal = Math.max(firstActiveLocal, sharingOpts?.externalLocalInFlight ?? 0)
-    if (firstPendingLocal > 0 || firstWaitingLocal > 0) {
+    if (firstWaitingLocal > 0) {
       return { ok: false, reason: 'local_busy' }
     }
-    if (firstEffectiveLocal + firstActiveSharing >= firstLimit) {
+    const firstTotalDemand = firstEffectiveLocal + firstPendingLocal + firstActiveSharing
+    if (firstTotalDemand >= firstLimit) {
       return {
         ok: false,
-        reason: firstEffectiveLocal > 0 ? 'local_busy' : 'provider_concurrency',
+        reason:
+          firstEffectiveLocal > 0 || firstPendingLocal > 0 ? 'local_busy' : 'provider_concurrency',
       }
     }
 
@@ -262,15 +264,17 @@ export function createProviderConcurrencyCoordinator(
     if (!(limit > 0)) return { ok: false, reason: 'provider_concurrency' }
     const state = getState(providerId)
     const effectiveLocal = Math.max(state.activeLocal, sharingOpts?.externalLocalInFlight ?? 0)
-    if (state.pendingLocal > 0 || state.localWaiters.length > 0) {
+    if (state.localWaiters.length > 0) {
       prune(providerId, state)
       return { ok: false, reason: 'local_busy' }
     }
-    if (effectiveLocal + state.activeSharing >= limit) {
+    const totalDemand = effectiveLocal + state.pendingLocal + state.activeSharing
+    if (totalDemand >= limit) {
       prune(providerId, state)
       return {
         ok: false,
-        reason: effectiveLocal > 0 ? 'local_busy' : 'provider_concurrency',
+        reason:
+          effectiveLocal > 0 || state.pendingLocal > 0 ? 'local_busy' : 'provider_concurrency',
       }
     }
     state.activeSharing += 1

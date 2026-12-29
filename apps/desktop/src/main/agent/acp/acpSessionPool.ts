@@ -1362,10 +1362,15 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     wake: () => void;
     reject: (err: unknown) => void;
   }>();
+  const localCapacityWaiters: Array<() => void> = [];
+  let localWakingCount = 0;
+  const isLocalAhead = (): boolean =>
+    localSlotWaiters.size > 0 || localWakingCount > 0 || localCapacityWaiters.length > 0;
   const notifyLocalSlotWaiters = (): void => {
     if (localSlotWaiters.size === 0) return;
     const waiters = [...localSlotWaiters];
     localSlotWaiters.clear();
+    localWakingCount += waiters.length;
     for (const waiter of waiters) waiter.wake();
   };
   const rejectLocalSlotWaiters = (err: unknown): void => {
@@ -2201,7 +2206,6 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
 
   /** Serializes admission decisions so concurrent cold starts reserve slots. */
   let capacityBusy = false;
-  const localCapacityWaiters: Array<() => void> = [];
   const sharingCapacityWaiters: Array<() => void> = [];
   const makeCapacityRelease = (): (() => void) => {
     let released = false;
@@ -2274,20 +2278,12 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
 
   const hasBusyOrCreatingSharing = (): boolean => {
     for (const entry of sessions.values()) {
-      if (
-        entry.origin === 'sharing' &&
-        (entry.busy || entry.queuedTurns > 0 || entry.activeTurn !== null)
-      ) {
+      if (entry.origin === 'sharing' && (entry.busy || entry.queuedTurns > 0)) {
         return true;
       }
     }
     for (const [key, admittedOrigin] of admittedCreating) {
       if (admittedOrigin === 'sharing' && !sessions.has(key)) return true;
-    }
-    for (const [key, meta] of creatingMeta) {
-      if (meta.origin === 'sharing' && !sessions.has(key) && !admittedCreating.has(key)) {
-        return true;
-      }
     }
     return false;
   };
@@ -2610,6 +2606,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     },
     signal?: AbortSignal
   ): Promise<PoolEntry> => {
+    if (origin === 'sharing' && isLocalAhead()) throw poolExhausted();
     const existing = sessions.get(key);
     if (existing) {
       if (existing.client.isClosed) {
@@ -2758,14 +2755,12 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             reservedDonor = reserveIdleDonor(origin, spawnCtx.launchKey, preAtCapacity);
           }
           if (origin === 'sharing') {
-            const localAhead = (): boolean =>
-              localSlotWaiters.size > 0 || localCapacityWaiters.length > 0;
-            if (localAhead()) throw poolExhausted();
+            if (isLocalAhead()) throw poolExhausted();
             while (
               activeOrCreatingByOrigin('sharing') >= sharingLimit ||
               activeOrCreating() >= maxProcesses
             ) {
-              if (localAhead()) throw poolExhausted();
+              if (isLocalAhead()) throw poolExhausted();
               // Sharing may only reclaim idle sharing slots; it must NEVER
               // evict a local desktop session or exceed maxSharingProcesses.
               if (
@@ -2779,7 +2774,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               const evicted = await evictOneIdle('sharing');
               if (!evicted) throw poolExhausted();
             }
-            if (localAhead()) throw poolExhausted();
+            if (isLocalAhead()) throw poolExhausted();
             break;
           } else {
             let waitForBusySharing = false;
@@ -2799,7 +2794,11 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               restoreReservedDonor();
               release();
               await waitForLocalSlot(signal);
-              release = await capacityTurn('local');
+              try {
+                release = await capacityTurn('local');
+              } finally {
+                localWakingCount = Math.max(0, localWakingCount - 1);
+              }
               continue;
             }
             break;

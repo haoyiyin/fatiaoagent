@@ -288,7 +288,7 @@ function resolveHostConcurrencyLimit(providerId: string): number {
     return Infinity
   }
   const sharingInFlight = _concurrencyCoordinator?.getSharingInFlightCount(providerId) ?? 0
-  if (!settings.enabled && sharingInFlight === 0) return Infinity
+  if ((!settings.enabled || settings.pausedProviders?.[providerId] === true) && sharingInFlight === 0) return Infinity
   if (_sharingManager) {
     try {
       return _sharingManager.getProviderLimits(providerId).maxConcurrency
