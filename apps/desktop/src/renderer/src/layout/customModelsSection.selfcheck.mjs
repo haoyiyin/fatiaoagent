@@ -596,6 +596,40 @@ setLocale('en')
 tree = await mount()
 check('back to en', texts(tree).includes(T('settings.model.addModel')))
 
+// ── 10b. section title is "Custom models", parent tab stays "Model" ────────
+console.log('\n[10b] custom models section title')
+check(
+  'en title is Custom models while the Model tab/model label stay unchanged',
+  t('en', 'settings.model.title') === 'Custom models' &&
+    t('en', 'settings.tabModel') === 'Model' &&
+    t('en', 'settings.model') === 'Model',
+  JSON.stringify({ title: t('en', 'settings.model.title'), tab: t('en', 'settings.tabModel'), model: t('en', 'settings.model') }),
+)
+check(
+  'zh title is 自定义模型 while the Model tab/model label stay unchanged',
+  t('zh', 'settings.model.title') === '自定义模型' &&
+    t('zh', 'settings.tabModel') === '模型' &&
+    t('zh', 'settings.model') === '模型',
+  JSON.stringify({ title: t('zh', 'settings.model.title'), tab: t('zh', 'settings.tabModel'), model: t('zh', 'settings.model') }),
+)
+const LOCALE_TITLES = {
+  ar: 'النماذج المخصصة',
+  es: 'Modelos personalizados',
+  ja: 'カスタムモデル',
+  ko: '사용자 지정 모델',
+  ru: 'Пользовательские модели',
+  vi: 'Mô hình tùy chỉnh',
+  'zh-hant': '自訂模型',
+}
+for (const [loc, expected] of Object.entries(LOCALE_TITLES)) {
+  const dict = JSON.parse(readFileSync(join(HERE, '../i18n/locales', `${loc}.json`), 'utf8'))
+  check(
+    `${loc} locale title is the localized Custom models text, distinct from tabModel`,
+    dict['settings.model.title'] === expected && dict['settings.tabModel'] !== expected,
+    JSON.stringify({ title: dict['settings.model.title'], tab: dict['settings.tabModel'] }),
+  )
+}
+
 // ── 12. blank name ⇒ field error, never the raw host message (QA-1027 L4) ───
 console.log('\n[12] blank model name')
 calls.length = 0

@@ -381,7 +381,7 @@
   "settings.sandboxDesc": "Fatiaoを隔離されたサンドボックス環境で実行し、実際のOSや重要なファイルへのアクセスを防ぎます。",
   "settings.sandboxUnavailable": "このOSでは利用できません",
   "settings.model": "モデル",
-  "settings.model.title": "モデル",
+  "settings.model.title": "カスタムモデル",
   "settings.model.subtitle": "自分の API キーでカスタム AI モデルを管理します。",
   "settings.model.addTitle": "モデルを追加",
   "settings.model.editTitle": "モデルを編集",
