@@ -831,6 +831,7 @@ try {
               maxOutputTokens: 0,
               modalities: ['text'],
             },
+            { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash-1214' },
           ],
         })
         return
@@ -844,7 +845,8 @@ try {
     )
 
     assert.equal(state.auth, 'Bearer models-access-token', 'listModels must authenticate with the OAuth access token')
-    assert.deepEqual(models.map((m) => m.id), ['gpt-4o-mini', 'claude-sonnet-4-5'])
+    assert.deepEqual(models.map((m) => m.id), ['gpt-4o-mini', 'claude-sonnet-4-5', 'deepseek-v4.1-flash'])
+    assert.equal(models[2].name, 'DeepSeek V4.1 Flash 1214')
     assert.deepEqual(models[0], {
       id: 'gpt-4o-mini',
       name: 'GPT-4o mini',
@@ -907,7 +909,7 @@ try {
     )
     assert.deepEqual(
       emptyModels.map((m) => m.id),
-      ['claude-sonnet-5-5', 'gpt-6.2-sol', 'deepseek-v4.1-flash'],
+      ['claude-sonnet-5-6', 'gpt-6.2-sol', 'deepseek-v4.1-flash'],
     )
     assert.equal(isFallbackModelList(emptyModels), true, 'empty-catalog fallback must be marked')
     assert.ok(emptyModels.every((m) => m.api === 'openai-completions'))
@@ -1191,7 +1193,8 @@ try {
     const failed = await fetchFatiaoAiPublicCatalog({ origin: mock.origin })
     assert.equal(failed.fromFallback, true)
     const fallbackIds = failed.models.map((m) => m.id)
-    assert.deepEqual(fallbackIds, ['claude-sonnet-5-5', 'gpt-6.2-sol', 'deepseek-v4.1-flash'])
+    assert.equal(failed.models.find((m) => m.id === 'deepseek-v4.1-flash')?.name, 'DeepSeek V4.1 Flash 1214')
+    assert.deepEqual(fallbackIds, ['claude-sonnet-5-6', 'gpt-6.2-sol', 'deepseek-v4.1-flash'])
     const removedId = ['muse', 'ember', '1.1', 'free'].join('-')
     assert.equal(fallbackIds.includes(removedId), false, 'fallback must not contain the removed model')
     for (const item of failed.models) {
@@ -1224,7 +1227,7 @@ try {
     }
     const first = await fetchFatiaoAiPublicCatalog({ origin: 'https://offline.example.test', fetchFn })
     assert.equal(first.fromFallback, true)
-    assert.deepEqual(first.models.map((m) => m.id), ['claude-sonnet-5-5', 'gpt-6.2-sol', 'deepseek-v4.1-flash'])
+    assert.deepEqual(first.models.map((m) => m.id), ['claude-sonnet-5-6', 'gpt-6.2-sol', 'deepseek-v4.1-flash'])
     const removedId = ['muse', 'ember', '1.1', 'free'].join('-')
     assert.equal(first.models.some((m) => m.id === removedId), false, 'fallback must not contain the removed model')
     for (const item of first.models) {
@@ -1425,7 +1428,7 @@ try {
     assert.equal(result.fromFallback, true)
     assert.deepEqual(
       result.models.map((m) => m.id),
-      ['claude-sonnet-5-5', 'gpt-6.2-sol', 'deepseek-v4.1-flash'],
+      ['claude-sonnet-5-6', 'gpt-6.2-sol', 'deepseek-v4.1-flash'],
     )
   })
 
