@@ -25,7 +25,6 @@ import { isDailyLimitErrorRow } from './errorRetry.ts'
 import {
   createViewabilityTracker,
   deriveWeeklyQuotaProgress,
-  formatCompactTokenCount,
   formatShortDateYmd,
   getFatiaoAdsApi,
   isEligibleFatiaoFreeModel,
@@ -412,7 +411,7 @@ function check(cond, label) {
 
 // ── 7b. Weekly rolling quota helpers + strict exhausted-only redemption ────
 {
-  const makeStatus = ({
+  const makeLegacyStatus = ({
     usedTokens,
     limitTokens = 1000,
     availableCount = 0,
@@ -424,6 +423,7 @@ function check(cond, label) {
     beijingDate: '2027-01-21',
     dayStart: '2027-01-21T00:00:00+08:00',
     dayEnd: '2027-01-22T00:00:00+08:00',
+    ...(typeof serverIsExhausted === 'boolean' ? { isExhausted: serverIsExhausted } : {}),
     freeModels: [
       {
         modelId: 'deepseek-v4.1-flash-free',
@@ -434,7 +434,6 @@ function check(cond, label) {
         windowStart: '2027-01-21T00:00:00+08:00',
         resetAt: '2027-01-28T00:00:00+08:00',
         weeklyAccountTokenLimit: limitTokens,
-        ...(typeof serverIsExhausted === 'boolean' ? { isExhausted: serverIsExhausted } : {}),
       },
     ],
     vouchers: {
@@ -452,31 +451,127 @@ function check(cond, label) {
       vouchersEarnedTotal: 0,
     },
   })
+  const makePercentStatus = ({
+    usedPct = 32,
+    remainingPct = 68,
+    isExhausted = false,
+    quotaActive = true,
+    weeklyActive = true,
+    availableCount = 1,
+    pendingCount = 1,
+    nextExpiringAt = '2027-01-28T12:00:00.000Z',
+  } = {}) => ({
+    beijingDate: '2027-01-21',
+    dayStart: '2027-01-21T00:00:00+08:00',
+    dayEnd: '2027-01-22T00:00:00+08:00',
+    quotaActive,
+    resetAt: '2027-01-28T00:00:00+08:00',
+    usedPct,
+    remainingPct,
+    isExhausted,
+    weeklyQuota: {
+      quotaWindow: 'rolling_7d',
+      windowDays: 7,
+      windowStart: '2027-01-21T00:00:00.000Z',
+      windowEnd: '2027-01-28T00:00:00.000Z',
+      resetAt: '2027-01-28T00:00:00.000Z',
+      usedPct,
+      remainingPct,
+      isExhausted,
+      active: weeklyActive,
+    },
+    vouchers: {
+      availableCount,
+      pendingCount,
+      canResetNow: false,
+      nextExpiringAt,
+      expiryDays: 30,
+    },
+    referral: {
+      code: 'FATIAO123',
+      inviteUrl: 'https://fatiaoai.com/r/FATIAO123',
+      qualifiedFriends: 0,
+      pendingFriends: 0,
+      vouchersEarnedTotal: 0,
+    },
+  })
 
   check(deriveWeeklyQuotaProgress(null) === null, 'deriveWeeklyQuotaProgress: null status → null')
   check(
-    deriveWeeklyQuotaProgress({ ...makeStatus({ usedTokens: 0 }), freeModels: [] }) === null,
-    'deriveWeeklyQuotaProgress: no free model → null',
+    deriveWeeklyQuotaProgress({ ...makeLegacyStatus({ usedTokens: 0 }), freeModels: [] }) === null,
+    'deriveWeeklyQuotaProgress: no free model and no percentages → null',
   )
   check(
-    deriveWeeklyQuotaProgress(makeStatus({ usedTokens: 0, limitTokens: 0 })) === null,
+    deriveWeeklyQuotaProgress(makeLegacyStatus({ usedTokens: 0, limitTokens: 0 })) === null,
     'deriveWeeklyQuotaProgress: no free model limit → null',
   )
+  check(
+    deriveWeeklyQuotaProgress(makePercentStatus({ quotaActive: false, weeklyActive: false })) ===
+      null,
+    'deriveWeeklyQuotaProgress: quotaActive false → null',
+  )
+  check(
+    deriveWeeklyQuotaProgress(makePercentStatus({ weeklyActive: false })) === null,
+    'deriveWeeklyQuotaProgress: weeklyQuota.active false → null',
+  )
 
-  const p245 = deriveWeeklyQuotaProgress(makeStatus({ usedTokens: 245, limitTokens: 1000 }))
+  const pct = deriveWeeklyQuotaProgress(makePercentStatus())
+  check(
+    pct &&
+      pct.usedPct === 32 &&
+      pct.remainingPct === 68 &&
+      pct.isExhausted === false &&
+      pct.tone === 'ok' &&
+      pct.availableCards === 1 &&
+      pct.pendingCards === 1 &&
+      pct.nextExpiringAt === '2027-01-28T12:00:00.000Z' &&
+      pct.canResetNow === false &&
+      pct.inviteUrl === 'https://fatiaoai.com/r/FATIAO123' &&
+      pct.resetAt === '2027-01-28T00:00:00+08:00',
+    `deriveWeeklyQuotaProgress: percentage-only shared pool (${JSON.stringify(pct)})`,
+  )
+  check(
+    pct &&
+      !('modelId' in pct) &&
+      !('displayName' in pct) &&
+      !('usedTokens' in pct) &&
+      !('limitTokens' in pct) &&
+      !('remainingTokens' in pct),
+    'deriveWeeklyQuotaProgress: progress is model-agnostic and token-free',
+  )
+  const pctExhausted = deriveWeeklyQuotaProgress(
+    makePercentStatus({ usedPct: 40, remainingPct: 60, isExhausted: true, availableCount: 1 }),
+  )
+  check(
+    pctExhausted &&
+      pctExhausted.usedPct === 100 &&
+      pctExhausted.remainingPct === 0 &&
+      pctExhausted.isExhausted === true &&
+      pctExhausted.tone === 'danger' &&
+      pctExhausted.canResetNow === true,
+    'deriveWeeklyQuotaProgress: exhausted percentage payload clamps 100/0 and enables reset',
+  )
+  const pctServerFalse = deriveWeeklyQuotaProgress(
+    makePercentStatus({ usedPct: 100, remainingPct: 0, isExhausted: false, availableCount: 2 }),
+  )
+  check(
+    pctServerFalse?.isExhausted === false && pctServerFalse?.canResetNow === false,
+    'deriveWeeklyQuotaProgress: prefers server isExhausted boolean when present',
+  )
+
+  const p245 = deriveWeeklyQuotaProgress(makeLegacyStatus({ usedTokens: 245, limitTokens: 1000 }))
   check(
     p245 &&
       p245.usedPct === 24.5 &&
       p245.remainingPct === 75.5 &&
-      p245.remainingTokens === 755 &&
       p245.tone === 'ok' &&
       p245.isExhausted === false,
-    `deriveWeeklyQuotaProgress: 24.5% used → 24.5/75.5, tone ok (${JSON.stringify(p245)})`,
+    `deriveWeeklyQuotaProgress: legacy 24.5% used → 24.5/75.5, tone ok (${JSON.stringify(p245)})`,
   )
-  const p750 = deriveWeeklyQuotaProgress(makeStatus({ usedTokens: 750, limitTokens: 1000 }))
+  const p750 = deriveWeeklyQuotaProgress(makeLegacyStatus({ usedTokens: 750, limitTokens: 1000 }))
   check(p750?.usedPct === 75 && p750?.tone === 'warn', 'deriveWeeklyQuotaProgress: 75% used → warn tone')
   const p990 = deriveWeeklyQuotaProgress(
-    makeStatus({ usedTokens: 990, limitTokens: 1000, availableCount: 5, serverCanResetNow: true }),
+    makeLegacyStatus({ usedTokens: 990, limitTokens: 1000, availableCount: 5, serverCanResetNow: true }),
   )
   check(
     p990?.usedPct === 99 &&
@@ -487,7 +582,7 @@ function check(cond, label) {
     'deriveWeeklyQuotaProgress: 99% with 5 cards is NOT resettable (strict exhausted-only)',
   )
   const p100 = deriveWeeklyQuotaProgress(
-    makeStatus({ usedTokens: 1000, limitTokens: 1000, availableCount: 1, serverCanResetNow: false }),
+    makeLegacyStatus({ usedTokens: 1000, limitTokens: 1000, availableCount: 1, serverCanResetNow: false }),
   )
   check(
     p100?.usedPct === 100 &&
@@ -498,21 +593,21 @@ function check(cond, label) {
     'deriveWeeklyQuotaProgress: 100% with 1 card IS resettable',
   )
   const p100none = deriveWeeklyQuotaProgress(
-    makeStatus({ usedTokens: 1000, limitTokens: 1000, availableCount: 0 }),
+    makeLegacyStatus({ usedTokens: 1000, limitTokens: 1000, availableCount: 0 }),
   )
   check(
     p100none?.isExhausted === true && p100none?.canResetNow === false,
     'deriveWeeklyQuotaProgress: 100% with 0 cards is NOT resettable',
   )
   const pServerFalse = deriveWeeklyQuotaProgress(
-    makeStatus({ usedTokens: 1000, limitTokens: 1000, availableCount: 2, serverIsExhausted: false }),
+    makeLegacyStatus({ usedTokens: 1000, limitTokens: 1000, availableCount: 2, serverIsExhausted: false }),
   )
   check(
     pServerFalse?.isExhausted === false && pServerFalse?.canResetNow === false,
-    'deriveWeeklyQuotaProgress: prefers server isExhausted boolean when present',
+    'deriveWeeklyQuotaProgress: legacy server isExhausted=false is respected',
   )
   const pMeta = deriveWeeklyQuotaProgress(
-    makeStatus({ usedTokens: 0, availableCount: 2, pendingCount: 3 }),
+    makeLegacyStatus({ usedTokens: 0, availableCount: 2, pendingCount: 3 }),
   )
   check(
     pMeta &&
@@ -526,13 +621,6 @@ function check(cond, label) {
     'deriveWeeklyQuotaProgress: exposes cards, pending, expiry and invite URL',
   )
 
-  check(
-    formatCompactTokenCount(10_000_000) === '10M' &&
-      formatCompactTokenCount(2_450_000) === '2.45M' &&
-      formatCompactTokenCount(520_000) === '520K' &&
-      formatCompactTokenCount(850) === '850',
-    'formatCompactTokenCount matches 10M / 2.45M / 520K / 850',
-  )
   check(
     formatShortDateYmd('2027-01-28T00:00:00.000Z') === '2027-01-28' &&
       formatShortDateYmd('2027-01-28') === '2027-01-28' &&
@@ -642,6 +730,39 @@ function check(cond, label) {
     )
     check(!/Modal\.(confirm|info|warning|error|success)\s*\(/.test(text), `${name}: no static Modal calls`)
   }
+
+  const quotaSurfaces = [
+    ['FatiaoFreeQuotaCard.tsx', settingsCard],
+    ['FreeModelQuotaPill.tsx', pill],
+    ['FreeQuotaExhaustedBanner.tsx', banner],
+  ]
+  for (const [name, text] of quotaSurfaces) {
+    for (const banned of [
+      'formatCompactTokenCount',
+      'usedTokens',
+      'limitTokens',
+      'ft-free-quota-tokens',
+      'progress.displayName',
+    ]) {
+      check(!text.includes(banned), `${name}: zero ${banned}`)
+    }
+  }
+  check(
+    !chatPanel.includes('{ modelId: freeQuotaModelId }') &&
+      chatPanel.includes('deriveWeeklyQuotaProgress(freeQuotaStatus) !== null'),
+    'ChatPanel requests shared quota status without modelId and gates the pill on the shared pool',
+  )
+  check(
+    banner.includes('ft-chat-free-quota-banner--success') &&
+      banner.includes('{!resetSucceeded ? ('),
+    'FreeQuotaExhaustedBanner switches to success modifier and hides the exhausted heading',
+  )
+  check(
+    appCss.includes('.ft-chat-free-quota-banner--success') &&
+      appCss.includes('.ft-chat-quota-popover-head') &&
+      !appCss.includes('.ft-free-quota-tokens'),
+    'App.css styles the success banner + popover header and drops the token-count rule',
+  )
 
   const cssStart = appCss.indexOf('.ft-free-quota-card {')
   const cssEnd = appCss.indexOf('/* F4', cssStart)

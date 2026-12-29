@@ -57,11 +57,13 @@ export type FatiaoAiWeeklyQuotaSummary = {
   limitTokens?: number
   accountTokenLimit?: number
   remainingTokens?: number
+  active?: boolean
   usedPct?: number
   remainingPct?: number
   isExhausted?: boolean
   resetAt?: string
   windowStart?: string
+  windowEnd?: string
   quotaWindow?: string
   windowDays?: number
 }
@@ -89,7 +91,11 @@ export type FatiaoAiFreeQuotaStatus = {
   dayStart: string
   dayEnd: string
   latestManualResetAt?: string | null
-  freeModels: FatiaoAiFreeQuotaModelUsage[]
+  quotaActive?: boolean
+  resetAt?: string
+  windowStart?: string
+  windowEnd?: string
+  freeModels?: FatiaoAiFreeQuotaModelUsage[]
   vouchers: {
     availableCount: number
     pendingCount?: number
@@ -314,11 +320,6 @@ function booleanValue(value: unknown): boolean | null {
 export type WeeklyQuotaTone = 'ok' | 'warn' | 'danger'
 
 export type WeeklyQuotaProgress = {
-  modelId: string
-  displayName: string
-  usedTokens: number
-  limitTokens: number
-  remainingTokens: number
   usedPct: number
   remainingPct: number
   isExhausted: boolean
@@ -332,64 +333,96 @@ export type WeeklyQuotaProgress = {
 }
 
 /**
- * Pure projection of the server's weekly rolling free-quota status into the
- * exact numbers rendered by Settings, the chat header pill and the exhausted
- * banner. Redemption is STRICTLY exhausted-only: `canResetNow` requires both
- * `isExhausted` and at least one available weekly reset card.
+ * Pure projection of the server's shared, model-agnostic weekly rolling
+ * free-quota status into the percentages rendered by Settings, the chat header
+ * pill and the exhausted banner. Redemption is STRICTLY exhausted-only:
+ * `canResetNow` requires both `isExhausted` and at least one available reset
+ * card. Percentage-only payloads are preferred; legacy `freeModels[]` token
+ * rows are derived only as a fallback.
  */
 export function deriveWeeklyQuotaProgress(
   status: FatiaoAiFreeQuotaStatus | null,
-  modelId?: string | null,
+  _modelId?: string | null,
 ): WeeklyQuotaProgress | null {
   if (!status || typeof status !== 'object') return null
-  const models = Array.isArray(status.freeModels) ? status.freeModels : []
-  const wanted = typeof modelId === 'string' && modelId.trim() ? modelId.trim() : null
-  const matched = wanted ? models.find((item) => item && item.modelId === wanted) : undefined
-  const model = matched ?? models.find((item) => !!item)
-  if (!model) return null
+  if (status.quotaActive === false || status.weeklyQuota?.active === false) return null
 
-  const weekly = model.weeklyQuota ?? status.weeklyQuota
-  const limitTokens =
-    finiteNumber(model.weeklyAccountTokenLimit) ??
-    finiteNumber(weekly?.limitTokens) ??
-    finiteNumber(weekly?.accountTokenLimit) ??
-    finiteNumber(model.dailyAccountTokenLimit) ??
-    finiteNumber(status.weeklyAccountTokenLimit) ??
-    0
-  if (!(limitTokens > 0)) return null
+  const weekly = status.weeklyQuota
+  const models = Array.isArray(status.freeModels)
+    ? status.freeModels.filter((item) => !!item)
+    : []
+  const weeklyUsedPct = finiteNumber(weekly?.usedPct)
+  const statusUsedPct = finiteNumber(status.usedPct)
+  const legacyLimitActive = models.some((model) => {
+    const limit =
+      finiteNumber(model.weeklyAccountTokenLimit) ??
+      finiteNumber(model.weeklyQuota?.limitTokens) ??
+      finiteNumber(model.weeklyQuota?.accountTokenLimit) ??
+      finiteNumber(model.dailyAccountTokenLimit)
+    return limit !== null && limit > 0
+  })
+  const quotaActive =
+    status.quotaActive === true ||
+    weekly?.active === true ||
+    weeklyUsedPct !== null ||
+    statusUsedPct !== null ||
+    legacyLimitActive ||
+    (finiteNumber(weekly?.limitTokens) ?? 0) > 0 ||
+    (finiteNumber(status.weeklyAccountTokenLimit) ?? 0) > 0
+  if (!quotaActive) return null
 
-  const rawUsed =
-    finiteNumber(weekly?.usedTokens) ??
-    finiteNumber(model.usedTokens) ??
-    finiteNumber(status.usedTokens)
-  const rawRemaining =
-    finiteNumber(weekly?.remainingTokens) ??
-    finiteNumber(model.remainingTokens) ??
-    finiteNumber(status.remainingTokens)
-  let usedTokens = rawUsed
-  if (usedTokens === null && rawRemaining !== null) {
-    usedTokens = Math.max(0, limitTokens - rawRemaining)
+  let rawUsedPct: number | null = weeklyUsedPct ?? statusUsedPct
+  if (rawUsedPct === null) {
+    const weeklyLimit =
+      finiteNumber(weekly?.limitTokens) ??
+      finiteNumber(weekly?.accountTokenLimit) ??
+      finiteNumber(status.weeklyAccountTokenLimit)
+    const weeklyUsed =
+      finiteNumber(weekly?.usedTokens) ?? finiteNumber(status.usedTokens)
+    if (weeklyLimit !== null && weeklyLimit > 0 && weeklyUsed !== null) {
+      rawUsedPct = (weeklyUsed / weeklyLimit) * 100
+    } else if (weeklyLimit !== null && weeklyLimit > 0) {
+      const weeklyRemaining =
+        finiteNumber(weekly?.remainingTokens) ?? finiteNumber(status.remainingTokens)
+      if (weeklyRemaining !== null) {
+        rawUsedPct = ((weeklyLimit - weeklyRemaining) / weeklyLimit) * 100
+      }
+    }
   }
-  usedTokens = Math.max(0, usedTokens ?? 0)
-  const remainingTokens = Math.max(0, limitTokens - usedTokens)
+  if (rawUsedPct === null) {
+    let bestPct: number | null = null
+    for (const model of models) {
+      const modelWeekly = model.weeklyQuota
+      const limit =
+        finiteNumber(model.weeklyAccountTokenLimit) ??
+        finiteNumber(modelWeekly?.limitTokens) ??
+        finiteNumber(modelWeekly?.accountTokenLimit) ??
+        finiteNumber(model.dailyAccountTokenLimit)
+      if (limit === null || !(limit > 0)) continue
+      let pct = finiteNumber(modelWeekly?.usedPct) ?? finiteNumber(model.usedPct)
+      if (pct === null) {
+        const used = finiteNumber(modelWeekly?.usedTokens) ?? finiteNumber(model.usedTokens)
+        const remaining =
+          finiteNumber(modelWeekly?.remainingTokens) ?? finiteNumber(model.remainingTokens)
+        if (used !== null) pct = (used / limit) * 100
+        else if (remaining !== null) pct = ((limit - remaining) / limit) * 100
+      }
+      if (pct === null) continue
+      if (bestPct === null || pct > bestPct) bestPct = pct
+    }
+    if (bestPct !== null) rawUsedPct = bestPct
+  }
 
-  const computedUsedPct =
-    usedTokens >= limitTokens
-      ? 100
-      : Math.min(100, Math.max(0, Math.round((usedTokens / limitTokens) * 1000) / 10))
-  const usedPct = computedUsedPct === 0 ? 0 : computedUsedPct
-  const remainingPct = Math.max(
-    0,
-    Math.round((100 - usedPct) * 10) / 10,
-  )
-
+  let usedPct = Math.max(0, Math.min(100, Math.round((rawUsedPct ?? 0) * 10) / 10))
   const serverExhausted =
-    booleanValue(model.isExhausted) ??
+    booleanValue(status.isExhausted) ??
     booleanValue(weekly?.isExhausted) ??
-    booleanValue(status.vouchers?.isExhausted) ??
-    booleanValue(status.isExhausted)
-  const isExhausted =
-    serverExhausted !== null ? serverExhausted : usedTokens >= limitTokens && limitTokens > 0
+    booleanValue(status.vouchers?.isExhausted)
+  const isExhausted = serverExhausted !== null ? serverExhausted : usedPct >= 100
+  if (isExhausted) usedPct = 100
+  const remainingPct = isExhausted
+    ? 0
+    : Math.max(0, Math.min(100, Math.round((100 - usedPct) * 10) / 10))
 
   const availableRaw = finiteNumber(status.vouchers?.availableCount)
   const availableCards =
@@ -406,25 +439,17 @@ export function deriveWeeklyQuotaProgress(
   const canResetNow = availableCards > 0 && isExhausted
   const tone: WeeklyQuotaTone =
     usedPct >= 95 || isExhausted ? 'danger' : usedPct >= 75 ? 'warn' : 'ok'
+  const firstModelResetAt =
+    models.length > 0 && typeof models[0].resetAt === 'string' ? models[0].resetAt : ''
 
   return {
-    modelId: typeof model.modelId === 'string' ? model.modelId : (wanted ?? ''),
-    displayName:
-      typeof model.displayName === 'string' && model.displayName.trim()
-        ? model.displayName
-        : typeof model.modelId === 'string'
-          ? model.modelId
-          : (wanted ?? ''),
-    usedTokens,
-    limitTokens,
-    remainingTokens,
     usedPct,
     remainingPct,
     isExhausted,
     resetAt:
-      (typeof model.resetAt === 'string' && model.resetAt) ||
+      (typeof status.resetAt === 'string' && status.resetAt) ||
       (typeof weekly?.resetAt === 'string' && weekly.resetAt) ||
-      '',
+      firstModelResetAt,
     availableCards,
     pendingCards,
     nextExpiringAt,
@@ -433,25 +458,6 @@ export function deriveWeeklyQuotaProgress(
       typeof status.referral?.inviteUrl === 'string' ? status.referral.inviteUrl : '',
     tone,
   }
-}
-
-/** Compact token figure: 10_000_000 -> "10M", 2_450_000 -> "2.45M", 850 -> "850". */
-export function formatCompactTokenCount(n: number): string {
-  if (typeof n !== 'number' || !Number.isFinite(n)) return '0'
-  const units: Array<{ threshold: number; suffix: string }> = [
-    { threshold: 1_000_000_000, suffix: 'B' },
-    { threshold: 1_000_000, suffix: 'M' },
-    { threshold: 1_000, suffix: 'K' },
-  ]
-  const abs = Math.abs(n)
-  for (const { threshold, suffix } of units) {
-    if (abs >= threshold) {
-      const rounded = Math.round((n / threshold) * 100) / 100
-      const text = rounded.toFixed(2).replace(/\.?0+$/, '')
-      return `${text}${suffix}`
-    }
-  }
-  return String(Math.round(n))
 }
 
 /** Short YYYY-MM-DD date or empty string when missing/invalid. */

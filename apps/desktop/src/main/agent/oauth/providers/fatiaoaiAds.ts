@@ -105,14 +105,17 @@ export type FatiaoAiFreeQuotaModelUsage = {
 
 /** Rolling 7-day (weekly) free-quota aggregate used by the renderer's percentage UI. */
 export type FatiaoAiWeeklyQuotaSummary = {
-  usedTokens: number
-  limitTokens: number
-  remainingTokens: number
+  usedTokens?: number
+  limitTokens?: number
+  remainingTokens?: number
+  active?: boolean
+  quotaWindow?: string
   usedPct: number
   remainingPct: number
   isExhausted: boolean
   windowDays: number
   windowStart: string
+  windowEnd?: string
   resetAt: string
 }
 
@@ -121,12 +124,17 @@ export type FatiaoAiFreeQuotaStatus = {
   windowDays?: number
   windowStart?: string
   windowEnd?: string
+  quotaActive?: boolean
+  resetAt?: string
+  usedPct?: number
+  remainingPct?: number
+  isExhausted?: boolean
   beijingDate: string
   dayStart: string
   dayEnd: string
   latestManualResetAt?: string | null
   weeklyQuota?: FatiaoAiWeeklyQuotaSummary
-  freeModels: FatiaoAiFreeQuotaModelUsage[]
+  freeModels?: FatiaoAiFreeQuotaModelUsage[]
   vouchers: {
     availableCount: number
     pendingCount?: number
@@ -789,9 +797,9 @@ function normalizeModelUsage(raw: unknown): FatiaoAiFreeQuotaModelUsage {
 }
 
 /**
- * Build the rolling window summary: trust `root.weeklyQuota` when the server
- * sends one, otherwise synthesise it from the most-used free model so the
- * percentage UI never has to guess.
+ * Build the rolling window summary. The new server sends a percentage-only
+ * shared pool (`usedPct`/`remainingPct`/`isExhausted`); older servers may only
+ * send `freeModels[]` with token numbers, so keep a legacy derivation fallback.
  */
 function normalizeWeeklyQuota(
   raw: unknown,
@@ -803,49 +811,85 @@ function normalizeWeeklyQuota(
   const source = hasReported ? undefined : pickMostUsedModel(models)
   const reportedDays = asFiniteNumber(reported.windowDays) ?? asFiniteNumber(root.windowDays)
   const windowDays = typeof reportedDays === 'number' && reportedDays > 0 ? reportedDays : DEFAULT_WEEK_DAYS
-  const usedTokens = nonNegative(asFiniteNumber(reported.usedTokens) ?? source?.usedTokens ?? 0)
+
+  const reportedUsedTokens = asFiniteNumber(reported.usedTokens)
+  const usedTokens =
+    reportedUsedTokens !== undefined
+      ? nonNegative(reportedUsedTokens)
+      : source
+        ? source.usedTokens
+        : undefined
   const sourceLimit = source
     ? nonNegative(source.weeklyAccountTokenLimit) > 0
       ? (source.weeklyAccountTokenLimit as number)
       : source.dailyAccountTokenLimit
-    : 0
+    : undefined
   const reportedLimitRaw =
     asFiniteNumber(reported.limitTokens) ?? asFiniteNumber(reported.weeklyAccountTokenLimit)
-  const limitTokens = nonNegative(reportedLimitRaw) > 0 ? (reportedLimitRaw as number) : sourceLimit
-  const metrics = usageMetrics(usedTokens, limitTokens)
+  const limitTokens =
+    reportedLimitRaw !== undefined && reportedLimitRaw > 0
+      ? reportedLimitRaw
+      : sourceLimit !== undefined && sourceLimit > 0
+        ? sourceLimit
+        : undefined
+  const metrics = usageMetrics(usedTokens ?? 0, limitTokens ?? 0)
+
   const reportedUsedPct = asFiniteNumber(reported.usedPct)
-  const usedPct = metrics.isExhausted
+  const reportedRemainingPct = asFiniteNumber(reported.remainingPct)
+  const reportedExhausted =
+    typeof reported.isExhausted === 'boolean' ? reported.isExhausted : undefined
+  const isExhausted =
+    reportedExhausted === true ||
+    metrics.isExhausted ||
+    (reportedUsedPct !== undefined && reportedUsedPct >= 100)
+  const usedPct = isExhausted
     ? 100
     : reportedUsedPct !== undefined
       ? clampPct(reportedUsedPct)
-      : metrics.usedPct
-  const reportedRemaining = asFiniteNumber(reported.remainingTokens)
-  return {
-    usedTokens,
-    limitTokens,
-    remainingTokens:
-      reportedRemaining !== undefined
-        ? nonNegative(reportedRemaining)
-        : Math.max(0, limitTokens - usedTokens),
+      : reportedRemainingPct !== undefined
+        ? clampPct(100 - reportedRemainingPct)
+        : metrics.usedPct
+  const remainingPct =
+    !isExhausted && reportedRemainingPct !== undefined
+      ? clampPct(reportedRemainingPct)
+      : clampPct(100 - usedPct)
+
+  const summary: FatiaoAiWeeklyQuotaSummary = {
     usedPct,
-    remainingPct: clampPct(100 - usedPct),
-    isExhausted: metrics.isExhausted || reported.isExhausted === true,
+    remainingPct,
+    isExhausted,
     windowDays,
     windowStart:
       asString(reported.windowStart) ?? asString(root.windowStart) ?? source?.windowStart ?? '',
     resetAt:
       asString(reported.resetAt) ??
+      asString(root.resetAt) ??
       asString(reported.windowEnd) ??
       asString(root.windowEnd) ??
       source?.resetAt ??
       '',
   }
+  if (usedTokens !== undefined) summary.usedTokens = usedTokens
+  if (limitTokens !== undefined) summary.limitTokens = limitTokens
+  const reportedRemaining = asFiniteNumber(reported.remainingTokens)
+  if (reportedRemaining !== undefined) {
+    summary.remainingTokens = nonNegative(reportedRemaining)
+  } else if (limitTokens !== undefined && usedTokens !== undefined) {
+    summary.remainingTokens = Math.max(0, limitTokens - usedTokens)
+  }
+  if (typeof reported.active === 'boolean') summary.active = reported.active
+  const quotaWindow =
+    asString(reported.quotaWindow) ?? (hasReported ? undefined : asString(root.quotaWindow))
+  if (quotaWindow) summary.quotaWindow = quotaWindow
+  const windowEnd =
+    asString(reported.windowEnd) ?? (hasReported ? undefined : asString(root.windowEnd))
+  if (windowEnd) summary.windowEnd = windowEnd
+  return summary
 }
 
 function normalizeFreeQuotaStatus(raw: unknown): FatiaoAiFreeQuotaStatus {
   const root = asRecord(raw)
   if (
-    !Array.isArray(root.freeModels) ||
     !root.vouchers ||
     typeof root.vouchers !== 'object' ||
     !root.referral ||
@@ -854,14 +898,53 @@ function normalizeFreeQuotaStatus(raw: unknown): FatiaoAiFreeQuotaStatus {
     throw new FatiaoAiAdsApiError('E_FATIAOAI_INVALID_RESPONSE', 'Invalid free quota status response')
   }
 
-  const freeModels = (root.freeModels as unknown[]).map(normalizeModelUsage)
+  const freeModels = Array.isArray(root.freeModels)
+    ? (root.freeModels as unknown[]).map(normalizeModelUsage)
+    : []
   const weeklyQuota = normalizeWeeklyQuota(root.weeklyQuota, freeModels, root)
+  const weeklyRaw = asRecord(root.weeklyQuota)
+  const weeklyActive =
+    typeof weeklyRaw.active === 'boolean'
+      ? weeklyRaw.active
+      : typeof weeklyQuota.active === 'boolean'
+        ? weeklyQuota.active
+        : undefined
+  const rootQuotaActive =
+    typeof root.quotaActive === 'boolean' ? root.quotaActive : undefined
+  const rootUsedPct = asFiniteNumber(root.usedPct)
+  const rawWeeklyUsedPct = asFiniteNumber(weeklyRaw.usedPct)
+  const quotaActive =
+    rootQuotaActive ??
+    weeklyActive ??
+    (freeModels.length > 0 ||
+      rootUsedPct !== undefined ||
+      rawWeeklyUsedPct !== undefined)
+
   const anyModelExhausted = freeModels.some((model) => model.isExhausted === true)
+  const rootIsExhausted =
+    typeof root.isExhausted === 'boolean' ? root.isExhausted : undefined
+  const rawWeeklyIsExhausted =
+    typeof weeklyRaw.isExhausted === 'boolean' ? weeklyRaw.isExhausted : undefined
+  const statusIsExhausted =
+    rootIsExhausted ?? rawWeeklyIsExhausted ?? weeklyQuota.isExhausted
+  const statusUsedPct =
+    statusIsExhausted
+      ? 100
+      : rootUsedPct !== undefined
+        ? clampPct(rootUsedPct)
+        : weeklyQuota.usedPct
+  const rootRemainingPct = asFiniteNumber(root.remainingPct)
+  const statusRemainingPct =
+    !statusIsExhausted && rootRemainingPct !== undefined
+      ? clampPct(rootRemainingPct)
+      : clampPct(100 - statusUsedPct)
 
   const voucherRoot = asRecord(root.vouchers)
   const availableCount = nonNegative(asFiniteNumber(voucherRoot.availableCount))
   const vouchersIsExhausted =
-    typeof voucherRoot.isExhausted === 'boolean' ? voucherRoot.isExhausted : anyModelExhausted
+    typeof voucherRoot.isExhausted === 'boolean'
+      ? voucherRoot.isExhausted
+      : anyModelExhausted || statusIsExhausted
   const canResetNow =
     typeof voucherRoot.canResetNow === 'boolean'
       ? voucherRoot.canResetNow
@@ -901,6 +984,10 @@ function normalizeFreeQuotaStatus(raw: unknown): FatiaoAiFreeQuotaStatus {
     beijingDate: asString(root.beijingDate) ?? '',
     dayStart: asString(root.dayStart) ?? '',
     dayEnd: asString(root.dayEnd) ?? '',
+    quotaActive,
+    usedPct: statusUsedPct,
+    remainingPct: statusRemainingPct,
+    isExhausted: statusIsExhausted,
     windowDays: weeklyQuota.windowDays,
     weeklyQuota,
     freeModels,
@@ -913,6 +1000,8 @@ function normalizeFreeQuotaStatus(raw: unknown): FatiaoAiFreeQuotaStatus {
   if (windowStart) status.windowStart = windowStart
   const windowEnd = asString(root.windowEnd)
   if (windowEnd) status.windowEnd = windowEnd
+  const resetAt = asString(root.resetAt) ?? (weeklyQuota.resetAt || undefined)
+  if (resetAt) status.resetAt = resetAt
   if (root.latestManualResetAt === null) {
     status.latestManualResetAt = null
   } else {
@@ -934,12 +1023,8 @@ export async function fetchFatiaoAiFreeQuotaStatus(
     throw toStructuredError(err, [], 'E_FATIAOAI_AUTH')
   }
 
-  const modelId = typeof params.modelId === 'string' && params.modelId.trim() !== ''
-    ? params.modelId.trim()
-    : undefined
-  const url = `${auth.origin}/oauth/v1/free-quota/status${
-    modelId ? `?modelId=${encodeURIComponent(modelId)}` : ''
-  }`
+  // Shared rolling pool across every free model: never bind the request to a model.
+  const url = `${auth.origin}/oauth/v1/free-quota/status`
   const doFetch = resolveFetchFn(opts)
   let res: Response
   try {
