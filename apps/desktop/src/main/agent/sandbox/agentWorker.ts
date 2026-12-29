@@ -79,7 +79,7 @@ import { encode, parseLine } from './protocol'
 import { createBashWithHardTimeout } from '../bashGuard'
 import { wrapFileToolDefinitions } from '../sandboxToolGuards'
 // Slice 3.1: shared native-queue ops (no electron/runRegistry dep — worker is a separate build).
-import { promoteQueue, removeAt, editInQueue, QUEUE_MAX, abortKeepingQueue } from '../queueOps'
+import { promoteQueue, removeAt, editInQueue, QUEUE_MAX, abortKeepingQueue, clearSteeringKeepingFollowUp } from '../queueOps'
 // Slice 1b: mirror main-side attachment text (pure node — safe to bundle in the worker).
 import { buildAttachmentContext, stripDisplayAttachmentSuffix } from '../attachmentContext'
 import { reportSkillDiagnostics } from '../skillDiagnostics'
@@ -335,17 +335,18 @@ function builtinToolCallIdField(toolCallId: unknown): { toolCallId?: string } | 
 // from the resident session reach the renderer even between runs.
 function attachResidentForwarder(session: PiSessionHandle): void {
   session.subscribe((e: AgentSessionEvent) => {
-    // Slice 2: bump the shared (sessionId,runId) turn counter on pi turn_start
-    // HERE. This forwarder is attached once at session creation — BEFORE the
-    // per-run subscriber in runGoal — so the marker update precedes both the
-    // forwarder's own user_message_end read below AND the run subscriber's
+    // Slice 2: bump the shared (sessionId,runId) turn counter on user
+    // message_end HERE (aligned with residentSessions' attachResidentForwarder).
+    // This forwarder is attached once at session creation — BEFORE the per-run
+    // subscriber in runGoal — so the marker update precedes both the
+    // forwarder's own user_message read below AND the run subscriber's
     // assistant/tool delta stamping, regardless of subscription order. Single
     // bump site → no double-increment. workerResetTurn at run start sets seq=0,
-    // so the first turn_start of a run → #1 (matches the host's canonical
-    // initial user_message); follow-up turn_start → #2, #3, …. Idle turn_start
-    // (actives cleared in finally) is skipped — the next run start re-resets.
+    // so the first user message_end of a run → #1 (matches the host's canonical
+    // initial user_message); each steered/follow-up user message → #2, #3, ….
+    // Tool-loop turn_start does NOT bump. Idle message_end (actives cleared in
+    // finally) is skipped — the next run start re-resets.
     if (e.type === 'turn_start') {
-      if (activeSessionId && activeRunId) workerBumpTurn(activeSessionId, activeRunId)
       return
     }
     if (e.type === 'queue_update') {
@@ -355,10 +356,11 @@ function attachResidentForwarder(session: PiSessionHandle): void {
     if (e.type === 'message_end' && e.message && (e.message as AnyMessage).role === 'user') {
       const text = extractUserText(e.message as AnyMessage)
       if (!text) return
-      // Slice 2: stamp with the current turn marker (mirrors residentSessions'
-      // attachResidentForwarder). Fires after the first pi turn_start so the
-      // initial message_end reuses turn #1 and collapses with the host's
-      // canonical initial user_message (same runId → identical turnId string).
+      // Slice 2: bump the turn counter HERE on user message_end (mirrors
+      // residentSessions' attachResidentForwarder). Two steered user messages
+      // drained together under steeringMode 'all' each get a distinct marker
+      // (#2, #3), while tool-loop turn_start does not spuriously advance it.
+      if (activeSessionId && activeRunId) workerBumpTurn(activeSessionId, activeRunId)
       const m = activeSessionId && activeRunId ? workerCurrentTurnId(activeSessionId, activeRunId) : null
       send({ type: 'userMessage', text, ...(m ? { turnId: m.turnId, turnSeq: m.turnSeq } : {}) })
     }
@@ -677,6 +679,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     modelRequestSettings({
       compaction: { enabled: true },
       retry: { enabled: true, maxRetries: 2 },
+      steeringMode: 'all',
       ...(shellRuntime.shellPath && !/(?:^|[\\/])cmd\.exe$/i.test(shellRuntime.shellPath)
         ? { shellPath: shellRuntime.shellPath }
         : {}),
@@ -1957,8 +1960,18 @@ function main(): void {
       // Child draining is pack-owned: the abort settles this pi session, which
       // fires the subagent pack's `agent_settled` hook in the same process.
       activeParentAbort?.abort()
-      // Hold the queue across the abort so pi's post-run auto-continue can't send it.
-      if (activeSession) void abortKeepingQueue(activeSession).catch(() => {})
+      // Drop unconsumed steering (the user stopped) but keep follow-ups, then
+      // hold the queue across the abort so pi's post-run auto-continue can't send it.
+      if (activeSession) {
+        const pendingClear = clearSteeringKeepingFollowUp(activeSession)
+        if (pendingClear) {
+          void pendingClear.catch(() => {}).finally(() => {
+            if (activeSession) void abortKeepingQueue(activeSession).catch(() => {})
+          })
+        } else {
+          void abortKeepingQueue(activeSession).catch(() => {})
+        }
+      }
       return
     }
 
@@ -2010,6 +2023,10 @@ function main(): void {
           ok: false,
           reason: activeSession ? 'not-streaming' : 'no-active-run',
         })
+        return
+      }
+      if (activeSession.pendingMessageCount >= QUEUE_MAX) {
+        send({ type: 'steer_result', requestId: msg.requestId, ok: false, reason: 'full' })
         return
       }
       try {

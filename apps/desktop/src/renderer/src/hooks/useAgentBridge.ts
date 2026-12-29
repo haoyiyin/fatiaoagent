@@ -506,7 +506,28 @@ function hideReservedQueueItems(items: QueuedMessage[], records: PendingPromote[
   for (const record of records ?? []) hidden.set(record.text, (hidden.get(record.text) ?? 0) + 1)
   return items.filter((item) => {
     const count = hidden.get(item.text) ?? 0
-    if (count === 0) return true
+    if (count === 0) {
+      // Busy direct-steer sends carrying attachments are queued by pi with the
+      // attachment trailer appended to the composer text (`\n\n[附件] file.pdf`
+      // for an attachment-only send, `\n\n## 附件: file.pdf` + a fenced text
+      // block for a text+files send), while the reservation holds the CLEAN text
+      // the user typed. Exact text alone would leak the entry back into
+      // QueueStrip, so also consume the reservation against the stripped form.
+      // Fully self-contained on purpose: typewriterSeed.selfcheck slices this
+      // body verbatim, so no external helpers and no TS generics beyond the map
+      // above.
+      const stripped = item.text
+        .replace(/(?:\n\n)?(?:\[附件\] [^\n]*|## 附件: [^\n]+\n\n```txt\n[\s\S]*?\n```)[\s\S]*$/, '')
+        .trim()
+      if (stripped !== item.text) {
+        const strippedCount = hidden.get(stripped) ?? 0
+        if (strippedCount > 0) {
+          hidden.set(stripped, strippedCount - 1)
+          return false
+        }
+      }
+      return true
+    }
     hidden.set(item.text, count - 1)
     return false
   })
@@ -547,6 +568,16 @@ function findPendingUpgrade(
   return pendingUpgradePatch(target, event) ? { message: target, visible: !!m } : undefined
 }
 
+function dropConsumedEmptySteers(pending: PendingPromoteRecords, sessionId: string): boolean {
+  const records = pending.get(sessionId)
+  if (!records) return false
+  const keep = records.filter((r) => !(r.text === '' && r.state === 'acked'))
+  if (keep.length === records.length) return false
+  if (keep.length > 0) pending.set(sessionId, keep)
+  else pending.delete(sessionId)
+  return true
+}
+
 /** Remove exactly one record by row id. */
 function releasePendingPromote(
   pending: PendingPromoteRecords,
@@ -579,18 +610,22 @@ function markPendingPromoteEvent(
 }
 
 /** Release cancelled promotes only after queue mirror proves each text is gone.
- * Duplicate text remains reserved while any matching queue entry remains. */
+ * Duplicate text remains reserved while any matching queue entry remains.
+ * `allowEmptySnapshot` is for terminal-cancelled escapes: even if no mirror
+ * snapshot ever arrived, an unconsumed `steeringPending` row is dead, so it is
+ * released instead of leaking a pending bubble forever. */
 function releaseAbortedPendingPromote(
   pending: PendingPromoteRecords,
   queue: Map<string, { steering: string[]; followUp: string[] }>,
   dispatch: (a: SessionAction) => void,
   sessionId: string,
+  allowEmptySnapshot = false,
 ): boolean {
   const records = pending.get(sessionId)
   if (!records) return true
   const snapshot = queue.get(sessionId)
-  if (!snapshot) return false
-  const queued = [...snapshot.steering, ...snapshot.followUp]
+  if (!snapshot && !allowEmptySnapshot) return false
+  const queued = snapshot ? [...snapshot.steering, ...snapshot.followUp] : []
   const keep = records.filter((r) => queued.includes(r.text))
   for (const record of records) {
     if (!keep.includes(record)) {
@@ -638,6 +673,46 @@ function resolveUserMessageAction(
   // Pure with respect to the reservation: the slot is released by the CALLER (live
   // or replay) once `clearPending` is applied, so the same promote can never be
   // upgraded twice — release is ownership-guarded and shared by both paths.
+  // A genuine steering interjection lands on turn #2+ or a run that already has
+  // a user message. An initial turn (channel inbound, programmatic agentRun, or
+  // turn #1) must NOT carry `steering` — otherwise its bubble is mis-styled as a
+  // mid-run interjection and anchors at the wrong horizontal edge.
+  const isSteeringTurn = Boolean(
+    (typeof event.turnSeq === 'number' && event.turnSeq > 1) ||
+      (event.turnId && /#([2-9]|[1-9]\d+)$/.test(event.turnId)) ||
+      (event.runId && userMessages?.some((m) => m.runId === event.runId)),
+  )
+  // When a rapid mid-run direct steer appended trailing `steeringPending`
+  // bubbles BEFORE Turn #1's `user_message` arrived, `last` points to the
+  // pending steer rather than Turn #1's optimistic user bubble. Find the
+  // trailing non-pending message so Turn #1 backfills its own bubble instead
+  // of appending a duplicate.
+  let lastNonPending: Message | undefined
+  if (last?.steeringPending && userMessages) {
+    for (let i = userMessages.length - 1; i >= 0; i--) {
+      if (!userMessages[i].steeringPending) {
+        lastNonPending = userMessages[i]
+        break
+      }
+    }
+  }
+  if (
+    !isSteeringTurn &&
+    lastNonPending &&
+    lastNonPending.role === 'user' &&
+    !lastNonPending.turnId &&
+    lastNonPending.content === event.text
+  ) {
+    if (event.turnId) {
+      return {
+        action: 'backfill',
+        messageId: lastNonPending.id,
+        turnId: event.turnId,
+        runId: event.runId,
+      }
+    }
+    return { action: 'ignore' }
+  }
   const pending = findPendingUpgrade(userMessages, event, reserved)
   if (pending) {
     const patch = pendingUpgradePatch(pending.message, event)
@@ -656,15 +731,6 @@ function resolveUserMessageAction(
       }
     }
   }
-  // A genuine steering interjection lands on turn #2+ or a run that already has
-  // a user message. An initial turn (channel inbound, programmatic agentRun, or
-  // turn #1) must NOT carry `steering` — otherwise its bubble is mis-styled as a
-  // mid-run interjection and anchors at the wrong horizontal edge.
-  const isSteeringTurn = Boolean(
-    (typeof event.turnSeq === 'number' && event.turnSeq > 1) ||
-      (event.turnId && /#([2-9]|[1-9]\d+)$/.test(event.turnId)) ||
-      (event.runId && userMessages?.some((m) => m.runId === event.runId)),
-  )
   if (event.turnId) {
     // Scan ALL user rows, not just the reverse-most — a duplicate user_message
     // arriving AFTER assistant/tool rows (live+replay race) must still be ignored.
@@ -677,6 +743,9 @@ function resolveUserMessageAction(
     }
     if (last && last.role === 'user' && last.content === event.text) {
       return { action: 'backfill', messageId: last.id, turnId: event.turnId, runId: event.runId }
+    }
+    if (lastNonPending && lastNonPending.role === 'user' && lastNonPending.content === event.text) {
+      return { action: 'backfill', messageId: lastNonPending.id, turnId: event.turnId, runId: event.runId }
     }
     // A reserved promote owns this exact text even if the row has not yet
     // become visible. Never append a second bubble — wait for the reservation.
@@ -695,6 +764,9 @@ function resolveUserMessageAction(
     }
   }
   if (last && last.role === 'user' && last.content === event.text) return { action: 'ignore' }
+  if (lastNonPending && lastNonPending.role === 'user' && lastNonPending.content === event.text) {
+    return { action: 'ignore' }
+  }
   if (reserved?.some((r) => r.text === event.text)) return { action: 'ignore' }
   return {
     action: 'append',
@@ -1441,6 +1513,16 @@ export function useAgentBridge(opts?: { onUploadWarnings?: (warnings: string[]) 
    * must not overtake the first send's slow ensureDir/warmup preflight and
    * become the run goal (main's submit gate only preserves main arrival order). */
   const runFireChainRef = useRef(new Map<string, Promise<void>>())
+  /** One-shot waiters resolved when main starts emitting live events for a
+   * newly fired idle run (or on Stop), so a rapid mid-run steer over HTTP/WebUI
+   * cannot overtake the initial idle `agent:run` across parallel sockets. */
+  const runFireAckRef = useRef(new Map<string, () => void>())
+  const notifyRunFireAck = (sid: string): void => {
+    const fn = runFireAckRef.current.get(sid)
+    if (!fn) return
+    runFireAckRef.current.delete(sid)
+    fn()
+  }
   // Pi-native queue mirror: full snapshot per session, driven by agent:log
   // 'queue_update' events (steering + followUp). The renderer never holds the
   // queue body — main is the source of truth and drains it.
@@ -1504,6 +1586,16 @@ export function useAgentBridge(opts?: { onUploadWarnings?: (warnings: string[]) 
       cancelledOptimisticRef.current.delete(key)
     }
   }
+  /** Drop an attachment-only busy steer's reservation once pi has consumed it.
+   * Such a send reserves `text: ''` (pi's forwarder emits no text
+   * `user_message`, so no event ever retires it) and stays `acked` while the
+   * native queue still holds the entry — which is exactly what keeps
+   * `hideReservedQueueItems` hiding the `[附件] …` occurrence from QueueStrip.
+   * Once the steering layer drains (or the run terminates) the record is dead
+   * weight, so it is pruned instead of living for the rest of the session. */
+  const releaseConsumedEmptySteers = (sid: string): void => {
+    if (dropConsumedEmptySteers(pendingPromoteRef.current, sid)) bumpQueue()
+  }
   const applyQueueUpdate = (sid: string, steering: string[], followUp: string[]): void => {
     // Retire optimistic rows first: the arriving snapshot is the authoritative
     // statement of what main holds, and reconciliation is count-aware by text so
@@ -1524,6 +1616,10 @@ export function useAgentBridge(opts?: { onUploadWarnings?: (warnings: string[]) 
       cancelledOptimisticRef.current.delete(key)
     }
     queueMirrorRef.current.set(sid, { steering, followUp })
+    // The queue drained its steering layer: every attachment-only busy steer that
+    // was kept reserved only to hide its `[附件] …` occurrence is now consumed
+    // for real, so drop those reservations (no leak past the drain).
+    if (steering.length === 0) releaseConsumedEmptySteers(sid)
     // Main reports nothing left: whatever Stop pinned has really gone (drained or
     // cancelled elsewhere), so the held view must not outlive the queue.
     if (steering.length === 0 && followUp.length === 0) heldQueueRef.current.delete(sid)
@@ -1802,6 +1898,10 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         return
       }
       const runKey = `${event.sessionId}:${event.runId}`
+      // Any live event from main for a non-sealed run proves the fired idle
+      // `agent:run` reached main's run loop; release a pending fire waiter so
+      // a rapid steer cannot overtake it across parallel HTTP/WebUI sockets.
+      if (!sealedRunRef.current.has(runKey)) notifyRunFireAck(event.sessionId)
       const live = liveRunRef.current.get(event.sessionId)
       if (event.kind === 'todo' && Array.isArray(event.tasks)) {
         // Drop superseded-run snapshots (same guard as subagent events).
@@ -1906,6 +2006,17 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           // card never rendered. Backfill whatever the event carries; never
           // clear what the row already has.
           const backfillAtts = Array.isArray(event.attachments) ? event.attachments : []
+          // A pending steer upgraded into a real consumed turn is a NEW turn:
+          // close the prior turn's active assistant stream BEFORE the row moves
+          // to the tail, so Turn #1's bubble gets its durationMs/thinking
+          // collapse and Turn #2 opens a fresh assistant bubble below.
+          if (decision.clearPending) {
+            closePriorTurnStreams(streamMsgRef.current, dispatch, sid, event.runId, streamKeyFor(event), event.ts || Date.now())
+            if (streamMsgRef.current.has(streamKeyFor(event))) {
+              streamMsgRef.current.delete(streamKeyFor(event))
+            }
+            if (event.runId) streamMsgRef.current.delete(`${sid}:${event.runId}`)
+          }
           // Forward turnId/runId ONLY when the producer shipped them: an
           // undefined marker must stay undefined (no '' / no synthesized id),
           // and clearPending promotes an optimistic row to real exactly once.
@@ -2130,6 +2241,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           cancelIntentRef.current.delete(event.sessionId)
           terminalLiveRef.current.add(event.sessionId)
           retireSessionOptimistic(event.sessionId)
+          // Terminal: any attachment-only reservation kept alive only to hide a
+          // QueueStrip occurrence can never be consumed now.
+          releaseConsumedEmptySteers(event.sessionId)
           const ap1 = askUserBySessionRef.current.get(event.sessionId)
           if (ap1 && ap1.runId === event.runId) {
             askUserBySessionRef.current.delete(event.sessionId)
@@ -2141,6 +2255,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
               queueMirrorRef.current,
               dispatch,
               event.sessionId,
+              true,
             )) {
               abortedPromoteRef.current.delete(event.sessionId)
             }
@@ -2216,6 +2331,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         cancelIntentRef.current.delete(mapped.sessionId)
         terminalLiveRef.current.add(mapped.sessionId)
         retireSessionOptimistic(mapped.sessionId)
+        // Terminal: any attachment-only reservation kept alive only to hide a
+        // QueueStrip occurrence can never be consumed now.
+        releaseConsumedEmptySteers(mapped.sessionId)
         if (liveRunRef.current.get(event.sessionId) === event.runId) {
           liveRunRef.current.delete(event.sessionId)
         }
@@ -2230,6 +2348,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             queueMirrorRef.current,
             dispatch,
             mapped.sessionId,
+            true,
           )) {
             abortedPromoteRef.current.delete(mapped.sessionId)
           }
@@ -2439,6 +2558,8 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           // Reattach saw a terminal status while the session is idle: any
           // renderer-side row still waiting for a snapshot is stale by definition.
           retireSessionOptimistic(sid)
+          // Terminal reattach: prune attachment-only reservations too.
+          releaseConsumedEmptySteers(sid)
           if (status === 'cancelled') abortedPromoteRef.current.add(sid)
           if (!kickoffRef.current.has(sid)) {
             dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
@@ -2448,6 +2569,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             queueMirrorRef.current,
             dispatch,
             sid,
+            true,
           )) {
             abortedPromoteRef.current.delete(sid)
           }
@@ -2706,6 +2828,18 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             if (decision.action === 'backfill') {
               if (decision.consumedBeforeRender) {
                 markPendingPromoteEvent(pendingPromoteRef.current, sid, decision.messageId)
+              }
+              // Same prior-turn finalization contract as the live path: promote
+              // upgrade is a NEW turn, so close the prior active assistant
+              // stream before relocating the row (guarding live-owned keys).
+              if (decision.clearPending) {
+                closePriorTurnStreams(streamMsgRef.current, dispatch, sid, ev.runId, streamKeyFor(ev), ev.ts || Date.now(), liveKeys)
+                const delKey = streamKeyFor(ev)
+                if (!liveKeys.has(delKey)) streamMsgRef.current.delete(delKey)
+                if (ev.runId) {
+                  const runKey2 = `${sid}:${ev.runId}`
+                  if (!liveKeys.has(runKey2)) streamMsgRef.current.delete(runKey2)
+                }
               }
               // Same exact-forwarding contract as the live path: undefined
               // markers stay undefined; clearPending runs once per row.
@@ -3023,11 +3157,25 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     let optimisticEntry: ReturnType<typeof addOptimistic> = undefined
     let cancelledOptId: string | undefined
     let cancelledOptText: string | undefined
+    /** Busy direct-insert row: registered as a promote reservation so the pi
+     * `queue_update` snapshot never paints it back into QueueStrip, and rolled
+     * back as a unit if main rejects the send. */
+    let directSteerId: string | undefined
     /** Drop this call's optimistic row, if any. Safe to call more than once. */
     const retireOptimistic = (): void => {
       if (!optimisticEntry) return
       if (dropOptimistic(optimisticQueueRef.current, sid, optimisticEntry.id)) bumpQueue()
       optimisticEntry = undefined
+    }
+    /** Undo a busy direct-insert bubble when main rejected the send. Removes the
+     * chat row, releases its promote reservation and refreshes the strip. Runs
+     * at most once (clears directSteerId). */
+    const rollbackDirectSteer = (): void => {
+      if (!directSteerId) return
+      dispatch({ type: 'message/removePending', sessionId: sid, messageId: directSteerId })
+      releasePendingPromote(pendingPromoteRef.current, sid, directSteerId)
+      bumpQueue()
+      directSteerId = undefined
     }
     // Host composer KB + @bot mention selections → canonical message annotations.
     const sendKbAnnotation = kbAnnotationFrom(knowledgeBases)
@@ -3067,20 +3215,41 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         },
       })
     } else {
-      // Optimistic queue row: the busy split above shows NOTHING for this send
-      // until main's `queue_update` snapshot arrives, and that gap was measured
-      // at three to four seconds of a silently empty strip. This is the single
-      // push site (ChatComposer stays untouched); a rejected send removes exactly
-      // this row again below, so no ghost survives a failure.
-      optimisticEntry = addOptimistic(optimisticQueueRef.current, sid, text)
-      if (optimisticEntry) {
-        bumpQueue()
-        const cancelledText = cancelledOptimisticRef.current.get(cancelledOptKey(sid, optimisticEntry.id))
-        if (cancelledText !== undefined) {
-          cancelledOptId = optimisticEntry.id
-          cancelledOptText = cancelledText
-        }
+      // Busy direct insert: paint the user bubble into the chat stream RIGHT
+      // AWAY, and register a promote reservation under the same row id so the
+      // later pi `queue_update { steering: [text] }` snapshot hides the matching
+      // QueueStrip occurrence (hideReservedQueueItems) and `onStop` never pins
+      // it. The reservation is claimed exactly like a clicked ↑ promote: the
+      // real `user_message` event backfills this same row (turnId/runId + clears
+      // steeringPending + moveToEnd). Rejection rolls the row + reservation back
+      // as a unit. No addOptimistic: this path no longer uses QueueStrip.
+      directSteerId = uuid()
+      const existingRecords = pendingPromoteRef.current.get(sid) ?? []
+      const reservation: PendingPromote = {
+        messageId: directSteerId,
+        text,
+        queueId: `direct:${directSteerId}`,
+        state: 'pending',
       }
+      abortedPromoteRef.current.delete(sid)
+      pendingPromoteRef.current.set(sid, [...existingRecords, reservation])
+      bumpQueue()
+      dispatch({
+        type: 'message/append',
+        sessionId: sid,
+        message: {
+          id: directSteerId,
+          role: 'user',
+          content: text,
+          createdAt: Date.now(),
+          steering: true,
+          steeringPending: true,
+          ...(attachments?.length ? { attachments } : {}),
+          ...(knowledgeBases?.length ? { knowledgeBases } : {}),
+          ...(kbSegments?.length ? { kbSegments } : {}),
+          ...(sendAnnotations.length > 0 ? { annotations: sendAnnotations } : {}),
+        },
+      })
     }
 
     // Clear followUps on all assistant messages in this session (new turn started)
@@ -3153,6 +3322,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         (!existingSession && storeRef.current.activeBotId && storeRef.current.activeBotId !== DEFAULT_BOT_ID
           ? storeRef.current.activeBotId
           : undefined)
+      if (!(wasBusy && existingSession?.sessionDir)) {
       const dirRes = (await window.api.sessionEnsureDir({
         sessionId: sid,
         // File-only first turn → wall-clock title; an empty string would stay
@@ -3193,8 +3363,10 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           kickoffRef.current.delete(sid)
           dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
           retireOptimistic()
+          rollbackDirectSteer()
           return false
         }
+      }
       }
     } catch {
       const cur2 = storeRef.current
@@ -3213,6 +3385,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         kickoffRef.current.delete(sid)
         dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
         retireOptimistic()
+        rollbackDirectSteer()
         return false
       }
     }
@@ -3237,7 +3410,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       // resolves when the pooled worker is ready (or fails open). Fire-and-forget
       // callers (composer focus) still just pre-warm; this await guarantees the
       // pool is ready exactly when Send needs it. No-op on non-Windows / non-sandbox.
-      try {
+      // A direct steer lands while the session is already running, so the pool is
+      // already warm: skip the IPC round-trip entirely on the busy path.
+      if (!wasBusy) try {
         const api = (window.api as {
           agentWarmup?: (p: {
             sessionId: string
@@ -3255,6 +3430,23 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       } catch {
         // warmup is best-effort — never block Send on a warmup failure
       }
+      if (
+        wasBusy &&
+        (runGenRef.current.get(sid) !== runGen ||
+          cancelIntentRef.current.has(sid) ||
+          abortedPromoteRef.current.has(sid))
+      ) {
+        rollbackDirectSteer()
+        return true
+      }
+      let idleFireAckPromise: Promise<void> | null = null
+      if (!wasBusy) {
+        idleFireAckPromise = new Promise<void>((resolve) => {
+          const prev = runFireAckRef.current.get(sid)
+          if (prev) prev()
+          runFireAckRef.current.set(sid, resolve)
+        })
+      }
       const runPromise = window.api.agentRun({
         sessionId: sid,
         goal,
@@ -3263,18 +3455,76 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         ...(mounts && Object.keys(mounts).length ? { mounts } : {}),
         ...(opts?.mentions?.length ? { mentions: opts.mentions } : {}),
         attachments: attachments?.map((a) => ({ name: a.name, relPath: a.relPath, size: a.size })),
+        ...(wasBusy ? { fromBusy: true } : {}),
       }) as Promise<{
         ok?: boolean
         queued?: boolean
         message?: string
         fatiaoCode?: string
       }>
+      if (wasBusy) {
+        // A busy steer acks in milliseconds ({ ok: true, queued: true }). Wait
+        // briefly for its ack before releasing the next send so rapid multi-send
+        // HTTP/WebUI calls cannot overtake each other across parallel sockets
+        // (bounded so a fallback into a fresh run cannot stall subsequent sends).
+        let fireWaitTimer: number | undefined
+        await Promise.race([
+          runPromise.then(() => undefined, () => undefined),
+          new Promise<void>((r) => {
+            fireWaitTimer = window.setTimeout(r, 1500)
+          }),
+        ])
+        if (fireWaitTimer !== undefined) window.clearTimeout(fireWaitTimer)
+      } else if (idleFireAckPromise) {
+        // An idle fire has no immediate ack: wait (bounded) until main starts
+        // emitting live events for this run, or until agentRun settles, before
+        // releasing the next send. Over WebUI HTTP a rapid mid-run steer skips
+        // preflight and could otherwise reach main first on a parallel socket.
+        let fireAckTimer: number | undefined
+        await Promise.race([
+          idleFireAckPromise,
+          runPromise.then(() => undefined, () => undefined),
+          new Promise<void>((r) => {
+            fireAckTimer = window.setTimeout(r, 1000)
+          }),
+        ])
+        if (fireAckTimer !== undefined) window.clearTimeout(fireAckTimer)
+        notifyRunFireAck(sid)
+      }
       // Next send may fire now — send order preserved by the chain.
       releaseFire()
       const res = await runPromise
       // A queued follow-up accepted by main while Run #1 streams: never let
       // this call's finally clear liveRun / kickoff owned by Run #1.
       if (res && res.ok === true && (res as { queued?: boolean }).queued && wasBusy) {
+        if (directSteerId) {
+          if (text.length === 0) {
+            // Attachment-only busy send: pi's forwarder emits no text
+            // `user_message`, so nothing will ever clear the pending marker.
+            // Promote the row to a real turn now (no turnId/runId to backfill).
+            dispatch({
+              type: 'message/update',
+              sessionId: sid,
+              messageId: directSteerId,
+              steeringPending: false,
+              moveToEnd: true,
+              silent: true,
+            })
+            // …but do NOT release the reservation yet: pi still holds the entry
+            // in its `steering` layer, whose snapshot text is the composer text
+            // plus the `[附件] …` trailer. Keep the record `acked` (empty text)
+            // so hideReservedQueueItems keeps consuming that occurrence, and let
+            // releaseConsumedEmptySteers prune it when the layer drains or the
+            // run terminates.
+            markPendingPromoteAcked(pendingPromoteRef.current, sid, directSteerId)
+            bumpQueue()
+          } else {
+            // Text sends wait for the real `user_message` backfill (which
+            // carries turnId/runId + clears the marker); mark the IPC ack so a
+            // later cancel can still tell the reservation is live.
+            markPendingPromoteAcked(pendingPromoteRef.current, sid, directSteerId)
+          }
+        }
         if (cancelledOptId && cancelledOptText !== undefined) {
           void window.api.agentQueueRemove({
             sessionId: sid,
@@ -3285,6 +3535,55 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         }
         refreshHeldQueueIfCancelled(sid)
         return true
+      }
+      // Busy direct-steer rejection: main did not accept the goal and never
+      // queued it, so the inserted bubble is a ghost. Roll it back and return
+      // false so the composer restores the draft. The live run is STILL active
+      // and owns its own terminal event, so terminalSyncRef must NOT be set.
+      if (wasBusy && res && res.ok === false) {
+        rollbackDirectSteer()
+        const cancelledByStop =
+          res.message === 'cancelled' ||
+          cancelIntentRef.current.has(sid) ||
+          runGenRef.current.get(sid) !== runGen
+        if (!cancelledByStop) {
+          dispatch({
+            type: 'message/append',
+            sessionId: sid,
+            message: {
+              id: uuid(),
+              role: 'system',
+              content: friendlyAgentError(localeRef.current, res),
+              createdAt: Date.now(),
+            },
+          })
+        }
+        return cancelledByStop ? true : false
+      }
+      // Busy send that main ran FRESH to completion (the prior run had already
+      // finished before agentRun arrived): the inserted bubble must be finalized
+      // like a consumed turn. directSteerId is still reserved only if no
+      // user_message event upgraded it. The finally block below skips kickoff
+      // cleanup for wasBusy, so release it here for this terminal-shaped case.
+      if (wasBusy && res && res.ok === true && !(res as { queued?: boolean }).queued) {
+        const stillReserved =
+          directSteerId !== undefined &&
+          (pendingPromoteRef.current.get(sid)?.some((r) => r.messageId === directSteerId) ?? false)
+        if (directSteerId && stillReserved) {
+          dispatch({
+            type: 'message/update',
+            sessionId: sid,
+            messageId: directSteerId,
+            steeringPending: false,
+            silent: true,
+          })
+          releasePendingPromote(pendingPromoteRef.current, sid, directSteerId)
+          bumpQueue()
+        }
+        if (runGenRef.current.get(sid) === runGen) {
+          kickoffRef.current.delete(sid)
+          void syncSessionBusy(sid, dispatch, localBusy(sid))
+        }
       }
       const stale = runGenRef.current.get(sid) !== runGen
       if (res && res.ok === false) runFailed = true
@@ -3334,7 +3633,10 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       // IPC threw: main never acknowledged the goal, so no snapshot will arrive
       // to retire the optimistic row this call placed.
       retireOptimistic()
-      if (wasBusy) return false
+      if (wasBusy) {
+        rollbackDirectSteer()
+        return false
+      }
       if (runGenRef.current.get(sid) !== runGen) return cancelledGenRef.current.get(sid) === runGen || !runFailed
       if (cancelIntentRef.current.has(sid)) {
         if (!terminalLiveRef.current.has(sid)) {
@@ -3804,6 +4106,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     runGenRef.current.set(sid, stopGen)
     // Cancel current only; queue cleared above.
     kickoffRef.current.delete(sid)
+    notifyRunFireAck(sid)
     void window.api.agentCancel({ sessionId: sid }).finally(() => {
       if (runGenRef.current.get(sid) !== stopGen) return
       void syncSessionBusy(sid, dispatch, localBusy(sid))

@@ -61,7 +61,7 @@ assert(deleteIdx !== -1 && tailDrainIdx !== -1 && deleteIdx < tailDrainIdx, 'cha
 assert(src.includes('shouldKeepWaitingKickoff({'), 'kickoff retry gated on the pure hold policy (live run + retryable reason + deadline)')
 assert(src.includes('kickoffBackoffMs(kickoffAttempt)'), 'kickoff retry budget is wall-clock, not a fixed 12 ticks')
 assert(!src.includes('attempt < 12; attempt++'), 'the old fixed 12-attempt budget is gone')
-assert(src.includes('sandboxFollowUp(sessionId, text)'), 'sandboxFollowUp retried in kickoff window')
+assert(src.includes('sandboxSteer(sessionId, text)'), 'sandboxSteer retried in kickoff window')
 
 // no duplicate middle drain (should have exactly one await tryDrainQueue in submitGoal's finally, plus maybe others in file)
 const submitGoalBody = src.slice(submitGoalIdx, src.indexOf('\n  setAgentGoalRunner', submitGoalIdx))

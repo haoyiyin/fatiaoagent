@@ -360,6 +360,16 @@ export default function MessageList({
     }
     return -1
   })()
+  // Index of the last persisted user row. On a multi-turn session the latest
+  // user turn may not have opened its assistant bubble yet (pre-first-token
+  // spinner or active tool rail): when it sits AFTER the last assistant, a
+  // pending inserted steer must paint BELOW it, never jump above it.
+  const lastTranscriptUserIdx = (() => {
+    for (let i = transcript.length - 1; i >= 0; i--) {
+      if (transcript[i].role === 'user') return i
+    }
+    return -1
+  })()
   // Display assembly with promote relocation. Upgraded promote rows were moved
   // to the state tail by moveToEnd at consumption time; pending rows are
   // relocated relative to them so the visible order is:
@@ -376,17 +386,37 @@ export default function MessageList({
     return -1
   })()
   const anchorIdx = Math.max(lastAssistantIdx, lastUpgradedSteeringIdx)
+  // An active turn can have rows AFTER its assistant row: a thinking-only stream
+  // (`A1_thinking("")`) or the tool rail of a running turn (`T1`) is appended
+  // below the anchor. Splicing a pending steer AT the anchor would cut that
+  // turn's own rail in half — the assistant bubble would paint, then the pending
+  // user row, then the tools of the SAME turn. Any of these means the pending
+  // row belongs BELOW the whole rail instead:
+  //   • the newest user turn is still unanswered (pre-first-token),
+  //   • the anchor is not the last transcript row (tool / thinking rows follow),
+  //   • the last assistant row has no content yet (thinking-only stream).
+  const lastAssistantHasContent =
+    lastAssistantIdx >= 0 &&
+    typeof transcript[lastAssistantIdx]?.content === 'string' &&
+    transcript[lastAssistantIdx].content.trim().length > 0
+  const placePendingAtBottom =
+    lastAssistantIdx >= 0 &&
+    (lastTranscriptUserIdx > lastAssistantIdx ||
+      anchorIdx < transcript.length - 1 ||
+      !lastAssistantHasContent)
   // When no persisted assistant exists, pending rows render AFTER the spinner
   // (see the lastAssistantIdx < 0 block below). Putting them in displayMessages
   // here as well double-paints the same ↑ bubble above and below the output.
   const displayMessages =
     lastAssistantIdx < 0
       ? transcript
-      : [
-          ...transcript.slice(0, anchorIdx + 1),
-          ...pendingPromotes,
-          ...transcript.slice(anchorIdx + 1),
-        ]
+      : placePendingAtBottom
+        ? transcript
+        : [
+            ...transcript.slice(0, anchorIdx + 1),
+            ...pendingPromotes,
+            ...transcript.slice(anchorIdx + 1),
+          ]
   // Tool-call rows are appended after the assistant stream starts, so they sit
   // BELOW the finished answer in array order. Group them onto the owning
   // assistant (same turnId, else same runId) so they render between thinking
@@ -954,6 +984,15 @@ export default function MessageList({
         </div>
       )}
       {lastAssistantIdx < 0 && pendingPromotes.map((m) => (
+        <MessageBubble
+          key={m.id}
+          message={m}
+          canEdit={false}
+          isLastAssistant={false}
+          sessionId={active?.id}
+        />
+      ))}
+      {placePendingAtBottom && pendingPromotes.map((m) => (
         <MessageBubble
           key={m.id}
           message={m}

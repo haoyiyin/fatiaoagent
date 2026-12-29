@@ -270,3 +270,38 @@ export async function promoteQueue(
   await restoreNativeQueue({ steering: restSteering, followUp: restFollowUp }, host)
   return { ok: false, reason: 'idle' }
 }
+
+/**
+ * Clear unconsumed steering while keeping follow-up items intact. Used on Stop:
+ * pending steering must be dropped (the user stopped), but follow-ups stay
+ * preserved and are replayed onto the native queue before `abortKeepingQueue`
+ * lifts them across the abort window.
+ *
+ * Returns `undefined` on the synchronous fast path (no steering pending, or no
+ * follow-up to replay) so Stop can call `abortKeepingQueue` with zero microtask
+ * delay; otherwise returns the best-effort replay promise.
+ */
+export function clearSteeringKeepingFollowUp(session: {
+  clearQueue?: () => QueueSnapshot
+  followUp?: (text: string) => Promise<unknown>
+  getSteeringMessages?: () => readonly string[]
+}): Promise<void> | void {
+  if (typeof session.clearQueue !== 'function') return undefined
+  if (typeof session.getSteeringMessages === 'function' && session.getSteeringMessages().length === 0) {
+    return undefined
+  }
+  const cleared = session.clearQueue()
+  if (cleared.followUp.length === 0 || typeof session.followUp !== 'function') {
+    return undefined
+  }
+  const followUp = session.followUp
+  return (async () => {
+    for (const f of cleared.followUp) {
+      try {
+        await followUp.call(session, f)
+      } catch {
+        /* best-effort */
+      }
+    }
+  })()
+}

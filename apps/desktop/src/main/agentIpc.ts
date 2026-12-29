@@ -55,7 +55,7 @@ import { setAgentGoalRunner, announceUserTurn } from './agent/runAgentGoal'
 import { clearHiddenRun, registerHiddenRun, withHiddenTurn } from './agent/hiddenTurnStamp'
 import { createBackgroundNotifier, isBackgroundRun, type BackgroundNotifier } from './notify/backgroundNotice'
 import type { EventAttachmentView } from './agent/types'
-import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued, editResidentQueued, initialTurnId } from './agent/residentSessions'
+import { setResidentEventSink, getResident, followUpResident, steerResident, promoteResident, clearResidentQueue, removeResidentQueued, editResidentQueued, initialTurnId } from './agent/residentSessions'
 import {
   createChannelRunObserver,
   beginActiveChannelContext,
@@ -137,6 +137,8 @@ export const RunSchema = z.object({
     })
     .optional(),
   editLastUser: z.boolean().optional(),
+  /** Busy steer send: if Stop already latched skipDrain, reject instead of running. */
+  fromBusy: z.boolean().optional(),
   /** Composer run permission: auto (reviewer gate) | skip (bypass the gate). */
   permissionMode: PermissionConfigSchema.default({ approvals: 'auto' }),
   /** #249 — owner bot; omitted = resolve from the session, else `default`. */
@@ -1189,6 +1191,8 @@ export function registerAgentIpc(
     allowSilentReply?: boolean,
     /** Run-scoped channel context (channel-originated runs only). */
     channelContext?: Record<string, unknown>,
+    /** Busy steer send: if Stop already latched skipDrain, reject without launching a zombie run. */
+    fromBusy?: boolean,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; runId?: string; queued?: boolean }> {
     // #249 — a bot mid-cascade refuses NEW work before anything is queued or run.
     // `assertBotAcceptingRuns` is the same guard the cascade raises for the whole
@@ -1290,6 +1294,7 @@ export function registerAgentIpc(
       runId?: string
     }> | null = null
     try {
+    if (fromBusy === true && skipDrain.has(sessionId)) return { ok: false, message: 'cancelled' }
     // Phase 2 / Slice 2.2: inproc resident session → native follow-up.
     // Kickoff window: `beginRun` registers the run BEFORE runPiGoal creates the
     // resident and calls `session.prompt`, and on a slow box that gap is
@@ -1304,6 +1309,7 @@ export function registerAgentIpc(
     const inprocLive =
       runRegistry.modeOf(sessionId) === 'agent' &&
       !(getMainSettings().agentSandbox && sandboxSupported())
+    if (hiddenUserTurn !== true) {
     if (!hasMentions && (getResident(sessionId) || inprocLive)) {
       const residentStart = Date.now()
       const residentDeadlineMs = residentStart + KICKOFF_DEADLINE_MS
@@ -1313,9 +1319,10 @@ export function registerAgentIpc(
         fatiaoCode: 'E_SESSION_IDLE',
       }
       for (;;) {
+        if (skipDrain.has(sessionId)) break
         const resident = getResident(sessionId)
         if (resident?.session.isStreaming) {
-          r = await followUpResident(sessionId, text)
+          r = await steerResident(sessionId, text)
           if (r.ok || r.fatiaoCode !== 'E_SESSION_IDLE') break
         } else if (!resident && !inprocLive) {
           break
@@ -1333,6 +1340,9 @@ export function registerAgentIpc(
         }
         await new Promise((res) => setTimeout(res, kickoffBackoffMs(residentAttempt)))
         residentAttempt++
+      }
+      if (skipDrain.has(sessionId)) {
+        return { ok: false, message: 'cancelled' }
       }
       if (r.ok) {
         appendDiag(resolveLlmDataRoot(), {
@@ -1371,8 +1381,8 @@ export function registerAgentIpc(
     // Sandbox sessions have no main-side resident, so route a streaming sandbox
     // session's follow-up to its resident worker (which now owns a native queue).
     if (!hasMentions && getMainSettings().agentSandbox && sandboxSupported()) {
-      const { sandboxFollowUp } = await import('./agent/sandbox/workerHost')
-      let sb = await sandboxFollowUp(sessionId, text)
+      const { sandboxSteer } = await import('./agent/sandbox/workerHost')
+      let sb = await sandboxSteer(sessionId, text)
       // Kickoff window: the submit gate releases at beginRun, but the worker's
       // session.prompt starts seconds later on slow boxes, so a follow-up frame
       // can beat the start frame and be rejected with 'no-session' (no
@@ -1389,6 +1399,7 @@ export function registerAgentIpc(
       let kickoffAttempt = 0
       while (
         !sb.ok &&
+        !skipDrain.has(sessionId) &&
         shouldKeepWaitingKickoff({
           now: Date.now(),
           deadlineMs: kickoffDeadlineMs,
@@ -1399,7 +1410,11 @@ export function registerAgentIpc(
       ) {
         await new Promise((r) => setTimeout(r, kickoffBackoffMs(kickoffAttempt)))
         kickoffAttempt++
-        sb = await sandboxFollowUp(sessionId, text)
+        if (skipDrain.has(sessionId)) break
+        sb = await sandboxSteer(sessionId, text)
+      }
+      if (skipDrain.has(sessionId)) {
+        return { ok: false, message: 'cancelled' }
       }
       const kickoffWaitedMs = Date.now() - kickoffStart
       if (sb.ok) {
@@ -1427,6 +1442,7 @@ export function registerAgentIpc(
           lastReason: sb.reason ?? 'unknown',
         })
       }
+    }
     }
 
     // Busy or non-empty queue → enqueue (FIFO). Kick drain if idle-but-queued
@@ -1510,7 +1526,7 @@ export function registerAgentIpc(
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
 
-    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser, attachments, mounts, botId, mentions } = parsed.data
+    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser, attachments, mounts, botId, mentions, fromBusy } = parsed.data
     if ((goal ?? '').length > 100_000) {
       return { ok: false, message: 'Message too long (limit 100,000 characters) — please split it.', fatiaoCode: 'E_MESSAGE_TOO_LONG' }
     }
@@ -1522,6 +1538,29 @@ export function registerAgentIpc(
     const norm = normalizeMounts(mounts, resolveLlmDataRoot())
     if (!norm.ok) {
       return { ok: false, message: FatiaoErrorMessageZh[FatiaoErrorCode.MOUNT_UNKNOWN], fatiaoCode: FatiaoErrorCode.MOUNT_UNKNOWN }
+    }
+    if (fromBusy === true) {
+      if (skipDrain.has(sessionId)) {
+        return { ok: false, message: 'cancelled' }
+      }
+      return submitGoal(
+        sessionId,
+        goal ?? '',
+        steps,
+        modelOverride,
+        permissionMode,
+        editLastUser ?? false,
+        attachments,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        botId,
+        mentions,
+        undefined,
+        undefined,
+        fromBusy,
+      )
     }
     return submitGoal(
       sessionId,
