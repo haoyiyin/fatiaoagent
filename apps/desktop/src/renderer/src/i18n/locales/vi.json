@@ -381,7 +381,7 @@
   "settings.sandboxDesc": "Chạy Fatiao trong hộp cát cách ly để tránh hệ điều hành thật và tệp quan trọng.",
   "settings.sandboxUnavailable": "Không khả dụng trên hệ điều hành này",
   "settings.model": "Mô hình",
-  "settings.model.title": "Mô hình",
+  "settings.model.title": "Mô hình tùy chỉnh",
   "settings.model.subtitle": "Quản lý mô hình AI tùy chỉnh bằng khóa API của riêng bạn.",
   "settings.model.addTitle": "Thêm mô hình",
   "settings.model.editTitle": "Sửa mô hình",

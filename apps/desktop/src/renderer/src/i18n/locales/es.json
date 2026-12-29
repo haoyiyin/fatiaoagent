@@ -381,7 +381,7 @@
   "settings.sandboxDesc": "Ejecuta Fatiao en un sandbox aislado para que no toque el sistema operativo real ni archivos importantes.",
   "settings.sandboxUnavailable": "No disponible en este sistema operativo",
   "settings.model": "Modelo",
-  "settings.model.title": "Modelos",
+  "settings.model.title": "Modelos personalizados",
   "settings.model.subtitle": "Gestiona modelos de IA personalizados con tus propias claves API.",
   "settings.model.addTitle": "Añadir modelo",
   "settings.model.editTitle": "Editar modelo",

@@ -381,7 +381,7 @@
   "settings.sandboxDesc": "Запускайте Fatiao в изолированной песочнице, чтобы он не затрагивал реальную ОС и важные файлы.",
   "settings.sandboxUnavailable": "Недоступно в этой ОС",
   "settings.model": "Модель",
-  "settings.model.title": "Модели",
+  "settings.model.title": "Пользовательские модели",
   "settings.model.subtitle": "Управляйте своими моделями ИИ с вашими API-ключами.",
   "settings.model.addTitle": "Добавить модель",
   "settings.model.editTitle": "Изменить модель",
