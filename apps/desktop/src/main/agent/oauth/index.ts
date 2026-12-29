@@ -25,6 +25,8 @@ import { isFallbackModelList, markFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_M
 import { tryAutoConnectFatiaoAiWithSteam, getFreshFatiaoAiAccessToken, resolveFatiaoAiOrigin, redeemFatiaoAiGiftCard } from './providers/fatiaoai'
 import { SharingManager, type SharingManagerDeps } from './sharing/sharingManager'
 import { isEligibleProviderId } from './sharing/modelMatcher'
+import { createProviderConcurrencyCoordinator, type ProviderConcurrencyCoordinator } from './providerConcurrency'
+import { defaultProviderSharingLimits, providerLimitBounds } from './sharing/types'
 import { getSharingSettings } from '../../settings/store'
 import type { FatiaoGiftCardRedeemResult, FatiaoSharingGiftCardItem, FatiaoSharingStatusSnapshot } from './sharing/types'
 import { setOAuthCredentialStore, getOAuthCredentialStore as getRefOAuthCredentialStore } from './storeRef'
@@ -86,6 +88,7 @@ let _initPromise: Promise<void> | null = null
 let _onBeforeProvidersChanged: (() => void) | undefined
 let _fatiaoAiAutoConnectController: AbortController | null = null
 let _sharingManager: SharingManager | null = null
+let _concurrencyCoordinator: ProviderConcurrencyCoordinator | null = null
 let _appVersion: string | undefined
 let _runtimePolicyManager: DesktopRuntimePolicyManager | null = null
 let _lastAppliedRuntimePolicy: DesktopRuntimePolicy | null = null
@@ -276,6 +279,45 @@ function applyPolicyCompatToModels(providerId: string, models: OAuthModelDef[]):
   })
 }
 
+function resolveHostConcurrencyLimit(providerId: string): number {
+  if (!isEligibleProviderId(providerId)) return Infinity
+  let settings: ReturnType<typeof getSharingSettings>
+  try {
+    settings = getSharingSettings()
+  } catch {
+    return Infinity
+  }
+  const sharingInFlight = _concurrencyCoordinator?.getSharingInFlightCount(providerId) ?? 0
+  if ((!settings.enabled || settings.pausedProviders?.[providerId] === true) && sharingInFlight === 0) return Infinity
+  if (_sharingManager) {
+    try {
+      return _sharingManager.getProviderLimits(providerId).maxConcurrency
+    } catch {
+      // fall through to settings-based fallback
+    }
+  }
+  const entry = settings.providerLimits?.[providerId]
+  const bounds = providerLimitBounds(providerId)
+  const mc = entry?.maxConcurrency
+  if (typeof mc === 'number' && Number.isInteger(mc) && mc >= bounds.minConcurrency && mc <= bounds.maxConcurrency) {
+    return mc
+  }
+  const fallback = settings.maxConcurrencyPerProvider
+  if (typeof fallback === 'number' && Number.isFinite(fallback) && fallback >= 1) {
+    return Math.max(1, Math.min(bounds.maxConcurrency, Math.floor(fallback)))
+  }
+  return defaultProviderSharingLimits(providerId).maxConcurrency
+}
+
+function ensureConcurrencyCoordinator(): ProviderConcurrencyCoordinator {
+  if (!_concurrencyCoordinator) {
+    _concurrencyCoordinator = createProviderConcurrencyCoordinator({
+      getLimit: (providerId) => resolveHostConcurrencyLimit(providerId),
+    })
+  }
+  return _concurrencyCoordinator
+}
+
 function createSharingManagerForHost(): SharingManager {
   let mgr: SharingManager
   mgr = new SharingManager({
@@ -295,6 +337,7 @@ function createSharingManagerForHost(): SharingManager {
     getCredential: async (providerId) => _credStore?.read(providerId),
     getAdapterCompat: (providerId) => getOAuthAdapter(providerId)?.defaultModelCompat as Record<string, unknown> | undefined,
     getLocalInFlightCount: (providerId) => _gateway?.getInFlightCount(providerId) ?? 0,
+    concurrencyCoordinator: ensureConcurrencyCoordinator(),
     callAdapter: async (providerId, args) => {
       const adapter = getOAuthAdapter(providerId)
       if (!adapter) throw new Error(`Unknown provider: ${providerId}`)
@@ -624,10 +667,12 @@ export async function initOAuthHost(): Promise<void> {
     setActiveDesktopRuntimePolicy(initialPolicy)
     applyRuntimePolicyToProviders(initialPolicy)
     _lastAppliedRuntimePolicy = JSON.parse(JSON.stringify(initialPolicy)) as DesktopRuntimePolicy
+    const concurrencyCoordinator = ensureConcurrencyCoordinator()
     const gateway = await startOAuthGateway({
       dataRoot: _dataRoot!,
       credentialStore: _credStore!,
       isProviderBlocked: (providerId) => (providerId === 'chatgpt-api' ? getChatgptDowngradeBlock() : null),
+      concurrencyCoordinator,
       onPassiveQuota: (snap) => {
         _quotaService?.recordPassiveSnapshot(snap)
       },
@@ -1282,6 +1327,7 @@ export async function disposeOAuthHost(): Promise<void> {
   await Promise.allSettled(pending)
   _quotaService?.dispose()
   _quotaService = null
+  _concurrencyCoordinator = null
   _pollingActive = false
   _lastAppliedModelsSig.clear()
   _lastQuotaBackoffFingerprint.clear()

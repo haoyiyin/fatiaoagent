@@ -1357,6 +1357,28 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   /** Creations that have passed the serialized capacity gate (capacityTurn)
    *  and are not yet present in `sessions`, tagged with their origin. */
   const admittedCreating = new Map<string, 'local' | 'sharing'>();
+  /** Local requests waiting for a busy sharing turn to free a process slot. */
+  const localSlotWaiters = new Set<{
+    wake: () => void;
+    reject: (err: unknown) => void;
+  }>();
+  const localCapacityWaiters: Array<() => void> = [];
+  let localWakingCount = 0;
+  const isLocalAhead = (): boolean =>
+    localSlotWaiters.size > 0 || localWakingCount > 0 || localCapacityWaiters.length > 0;
+  const notifyLocalSlotWaiters = (): void => {
+    if (localSlotWaiters.size === 0) return;
+    const waiters = [...localSlotWaiters];
+    localSlotWaiters.clear();
+    localWakingCount += waiters.length;
+    for (const waiter of waiters) waiter.wake();
+  };
+  const rejectLocalSlotWaiters = (err: unknown): void => {
+    if (localSlotWaiters.size === 0) return;
+    const waiters = [...localSlotWaiters];
+    localSlotWaiters.clear();
+    for (const waiter of waiters) waiter.reject(err);
+  };
 
   let lastHistoryGcAt = 0;
   let historyGcInFlight = false;
@@ -2030,7 +2052,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     const hadActiveTurn = Boolean(entry.activeTurn);
     entry.disposePromise = (async (): Promise<void> => {
       entry.turnHandler = null;
-      if (sessions.get(key) === entry) sessions.delete(key);
+      if (sessions.get(key) === entry) {
+        sessions.delete(key);
+        notifyLocalSlotWaiters();
+      }
       await abortActiveTurn(entry, 'ACP session disposed');
       if (!disposeOpts?.skipTailWait) {
         // Wait for an in-flight turn to unwind before tearing the entry down.
@@ -2180,15 +2205,54 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   sweepTimer.unref();
 
   /** Serializes admission decisions so concurrent cold starts reserve slots. */
-  let capacityTail: Promise<void> = Promise.resolve();
-  const capacityTurn = (): Promise<() => void> => {
-    const prev = capacityTail;
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
+  let capacityBusy = false;
+  const sharingCapacityWaiters: Array<() => void> = [];
+  const makeCapacityRelease = (): (() => void) => {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const nextLocal = localCapacityWaiters.shift();
+      if (nextLocal) {
+        nextLocal();
+        return;
+      }
+      const nextSharing = sharingCapacityWaiters.shift();
+      if (nextSharing) {
+        nextSharing();
+        return;
+      }
+      capacityBusy = false;
+    };
+  };
+  const capacityTurn = (origin: 'local' | 'sharing'): Promise<() => void> => {
+    if (origin === 'sharing') {
+      return (async (): Promise<() => void> => {
+        if (!capacityBusy && localCapacityWaiters.length === 0) {
+          await Promise.resolve();
+        }
+        if (!capacityBusy && localCapacityWaiters.length === 0) {
+          capacityBusy = true;
+          return makeCapacityRelease();
+        }
+        return await new Promise<() => void>((resolve) => {
+          sharingCapacityWaiters.push(() => {
+            capacityBusy = true;
+            resolve(makeCapacityRelease());
+          });
+        });
+      })();
+    }
+    if (!capacityBusy && localCapacityWaiters.length === 0) {
+      capacityBusy = true;
+      return Promise.resolve(makeCapacityRelease());
+    }
+    return new Promise<() => void>((resolve) => {
+      localCapacityWaiters.push(() => {
+        capacityBusy = true;
+        resolve(makeCapacityRelease());
+      });
     });
-    capacityTail = prev.then(() => gate);
-    return prev.then(() => release);
   };
 
   /** Total pooled sessions plus admitted-but-not-yet-pooled creations. */
@@ -2211,6 +2275,54 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     }
     return n;
   };
+
+  const hasBusyOrCreatingSharing = (): boolean => {
+    for (const entry of sessions.values()) {
+      if (entry.origin === 'sharing' && (entry.busy || entry.queuedTurns > 0)) {
+        return true;
+      }
+    }
+    for (const [key, admittedOrigin] of admittedCreating) {
+      if (admittedOrigin === 'sharing' && !sessions.has(key)) return true;
+    }
+    return false;
+  };
+
+  const waitForLocalSlot = (signal?: AbortSignal): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      if (disposed) {
+        reject(poolExhausted());
+        return;
+      }
+      if (signal?.aborted) {
+        const aborted = new Error('Aborted');
+        aborted.name = 'AbortError';
+        reject(aborted);
+        return;
+      }
+      const waiter = {
+        wake: () => {
+          cleanup();
+          resolve();
+        },
+        reject: (err: unknown) => {
+          cleanup();
+          reject(err);
+        }
+      };
+      const onAbort = (): void => {
+        cleanup();
+        const aborted = new Error('Aborted');
+        aborted.name = 'AbortError';
+        reject(aborted);
+      };
+      const cleanup = (): void => {
+        localSlotWaiters.delete(waiter);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      localSlotWaiters.add(waiter);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
 
   const evictOneIdle = async (origin?: 'local' | 'sharing'): Promise<boolean> => {
     const now = Date.now();
@@ -2491,8 +2603,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       toolsDigest: string;
       model: string;
       effort?: string;
-    }
+    },
+    signal?: AbortSignal
   ): Promise<PoolEntry> => {
+    if (origin === 'sharing' && isLocalAhead()) throw poolExhausted();
     const existing = sessions.get(key);
     if (existing) {
       if (existing.client.isClosed) {
@@ -2593,7 +2707,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       }
     }
 
-    const turn = capacityTurn();
+    const turn = capacityTurn(origin);
     let resolvePending!: (entry: PoolEntry) => void;
     let rejectPending!: (reason?: unknown) => void;
     const pending = new Promise<PoolEntry>((resolve, reject) => {
@@ -2609,10 +2723,11 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       if (creating.get(key) === pending) {
         creating.delete(key);
         creatingMeta.delete(key);
+        notifyLocalSlotWaiters();
       }
     };
     void (async () => {
-      const release = await turn;
+      let release = await turn;
       let spawnCtx: Awaited<ReturnType<typeof prepareSpawnContext>> | undefined;
       let reservedDonor: { key: string; entry: PoolEntry } | null = null;
       const restoreReservedDonor = (): void => {
@@ -2630,39 +2745,63 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       try {
         spawnCtx = await prepareSpawnContext();
         const skipReuse = resumeProbe?.skipReuse === true;
-        const preAtCapacity =
-          origin === 'sharing'
-            ? activeOrCreatingByOrigin('sharing') >= sharingLimit ||
+        for (;;) {
+          const preAtCapacity =
+            origin === 'sharing'
+              ? activeOrCreatingByOrigin('sharing') >= sharingLimit ||
+                activeOrCreating() >= maxProcesses
+              : activeOrCreating() >= maxProcesses;
+          if (!skipReuse && !resumeFrom && enableIdleProcessReuse && !reservedDonor) {
+            reservedDonor = reserveIdleDonor(origin, spawnCtx.launchKey, preAtCapacity);
+          }
+          if (origin === 'sharing') {
+            if (isLocalAhead()) throw poolExhausted();
+            while (
+              activeOrCreatingByOrigin('sharing') >= sharingLimit ||
               activeOrCreating() >= maxProcesses
-            : activeOrCreating() >= maxProcesses;
-        if (!skipReuse && !resumeFrom && enableIdleProcessReuse) {
-          reservedDonor = reserveIdleDonor(origin, spawnCtx.launchKey, preAtCapacity);
-        }
-        if (origin === 'sharing') {
-          while (
-            activeOrCreatingByOrigin('sharing') >= sharingLimit ||
-            activeOrCreating() >= maxProcesses
-          ) {
-            // Sharing may only reclaim idle sharing slots; it must NEVER
-            // evict a local desktop session or exceed maxSharingProcesses.
-            if (
-              activeOrCreating() >= maxProcesses &&
-              admittedCreating.size === 0 &&
-              sparePool.size() > 0 &&
-              (await sparePool.evictOldest())
             ) {
+              if (isLocalAhead()) throw poolExhausted();
+              // Sharing may only reclaim idle sharing slots; it must NEVER
+              // evict a local desktop session or exceed maxSharingProcesses.
+              if (
+                activeOrCreating() >= maxProcesses &&
+                admittedCreating.size === 0 &&
+                sparePool.size() > 0 &&
+                (await sparePool.evictOldest())
+              ) {
+                continue;
+              }
+              const evicted = await evictOneIdle('sharing');
+              if (!evicted) throw poolExhausted();
+            }
+            if (isLocalAhead()) throw poolExhausted();
+            break;
+          } else {
+            let waitForBusySharing = false;
+            while (activeOrCreating() >= maxProcesses) {
+              // Local requests prefer evicting idle sharing entries first, then
+              // fall back to LRU idle local entries.
+              if (admittedCreating.size === 0 && sparePool.size() > 0 && (await sparePool.evictOldest())) continue;
+              if (await evictOneIdle('sharing')) continue;
+              if (await evictOneIdle('local')) continue;
+              if (hasBusyOrCreatingSharing()) {
+                waitForBusySharing = true;
+                break;
+              }
+              throw poolExhausted();
+            }
+            if (waitForBusySharing) {
+              restoreReservedDonor();
+              release();
+              await waitForLocalSlot(signal);
+              try {
+                release = await capacityTurn('local');
+              } finally {
+                localWakingCount = Math.max(0, localWakingCount - 1);
+              }
               continue;
             }
-            const evicted = await evictOneIdle('sharing');
-            if (!evicted) throw poolExhausted();
-          }
-        } else {
-          while (activeOrCreating() >= maxProcesses) {
-            // Local requests prefer evicting idle sharing entries first, then
-            // fall back to LRU idle local entries.
-            if (admittedCreating.size === 0 && sparePool.size() > 0 && (await sparePool.evictOldest())) continue;
-            if (await evictOneIdle('sharing')) continue;
-            if (!(await evictOneIdle('local'))) throw poolExhausted();
+            break;
           }
         }
         admittedCreating.set(key, origin);
@@ -2705,6 +2844,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         rejectPending(err);
       } finally {
         admittedCreating.delete(key);
+        notifyLocalSlotWaiters();
       }
     })();
     try {
@@ -3956,7 +4096,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             mediaMode: requestHasStageableMedia,
             skipReuse: authRetried || skipParkedResume
           },
-          inFlightMeta
+          inFlightMeta,
+          ctx.signal
         );
       } catch (err) {
         if ((err as PoolExhaustedError)?.code === 'E_ACP_POOL_EXHAUSTED') {
@@ -4007,6 +4148,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         cleaned = true;
         ctx.signal.removeEventListener('abort', onCtxAbort);
         entry.busy = false;
+        if (entry.origin === 'sharing') notifyLocalSlotWaiters();
         entry.lastUsed = Date.now();
         entry.queuedTurns = Math.max(0, entry.queuedTurns - 1);
         if (entry.queuedTurns === 0) {
@@ -4595,7 +4737,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
                   toolsDigest,
                   model,
                   effort: requestedEffort
-                }
+                },
+                ctx.signal
               );
               fresh.tail = oldEntry.tail;
               fresh.busy = oldEntry.busy;
@@ -4752,7 +4895,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
                     toolsDigest,
                     model,
                     effort: requestedEffort
-                  }
+                  },
+                  ctx.signal
                 );
                 fresh.tail = oldEntry.tail;
                 fresh.busy = oldEntry.busy;
@@ -5623,6 +5767,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     },
     disposeAll: async (disposeAllOpts?: { parkForResume?: boolean }) => {
       disposed = true;
+      rejectLocalSlotWaiters(poolExhausted());
       clearInterval(sweepTimer);
       await sparePool.disposeAll().catch(() => {});
       try {

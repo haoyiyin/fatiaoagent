@@ -149,6 +149,8 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
         return
       }
 
+      const localIntent = opts.concurrencyCoordinator?.reserveLocalIntent(providerId)
+      try {
       let cred: Credential | undefined
       try {
         cred = await credentialStore.read(providerId)
@@ -269,7 +271,25 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
       }
 
       inFlightByProvider.set(providerId, (inFlightByProvider.get(providerId) ?? 0) + 1)
+      let releaseSlot: (() => void) | undefined
       try {
+        if (opts.concurrencyCoordinator) {
+          try {
+            releaseSlot = await opts.concurrencyCoordinator.acquireLocal(providerId, {
+              signal: controller.signal,
+              intent: localIntent,
+            })
+          } catch (err) {
+            if (
+              controller.signal.aborted ||
+              res.destroyed ||
+              (err instanceof Error && err.name === 'AbortError')
+            ) {
+              return
+            }
+            throw err
+          }
+        }
         const activeCred = await getFreshCredential()
         if (!activeCred || activeCred.type !== 'oauth') {
           json(res, 401, { error: { message: 'E_OAUTH_SIGNED_OUT', type: 'invalid_request_error' } })
@@ -387,10 +407,15 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
           }
         } else res.destroy(err as Error)
       } finally {
+        releaseSlot?.()
+        localIntent?.release()
         res.off('close', onClose)
         const remaining = (inFlightByProvider.get(providerId) ?? 1) - 1
         if (remaining <= 0) inFlightByProvider.delete(providerId)
         else inFlightByProvider.set(providerId, remaining)
+      }
+      } finally {
+        localIntent?.release()
       }
     })()
   })
@@ -415,6 +440,10 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
           resolve()
         }
       }),
-    getInFlightCount: (providerId: string) => inFlightByProvider.get(providerId) ?? 0,
+    getInFlightCount: (providerId: string) =>
+      Math.max(
+        inFlightByProvider.get(providerId) ?? 0,
+        opts.concurrencyCoordinator?.getLocalInFlightCount(providerId) ?? 0,
+      ),
   }
 }

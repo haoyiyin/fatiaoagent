@@ -1005,6 +1005,21 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       })
     }
     if (!res.ok) {
+      if (res.status === 503) {
+        const errText = await readPrefixBounded(res, 1024)
+        if (errText.includes('E_ACP_POOL_EXHAUSTED')) {
+          throw new RelayDispatchError('busy', 'busy: acp pool exhausted', {
+            upstreamStatus: 503,
+            errorClass: 'acp_pool_busy',
+            retryable: true,
+          })
+        }
+        throw new RelayDispatchError(mapHttpStatusToCode(res.status), `upstream_error:${res.status}`, {
+          upstreamStatus: res.status,
+          errorClass: 'upstream_http_error',
+          retryable: res.status >= 500,
+        })
+      }
       await res.body?.cancel().catch(() => {})
       throw new RelayDispatchError(mapHttpStatusToCode(res.status), `upstream_error:${res.status}`, {
         upstreamStatus: res.status,

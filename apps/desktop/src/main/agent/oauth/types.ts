@@ -8,6 +8,7 @@
  */
 
 import type { Credential } from '@earendil-works/pi-ai'
+import type { ProviderConcurrencyCoordinator } from './providerConcurrency'
 
 export type OAuthAuthKind = 'pkce' | 'device_code' | 'cli_bridge' | 'email_password'
 
@@ -170,6 +171,7 @@ export type OAuthGatewayOptions = {
   bearer?: string
   onPassiveQuota?: (snap: QuotaSnapshot) => void
   isProviderBlocked?: (providerId: string) => { code: string; message: string } | null
+  concurrencyCoordinator?: ProviderConcurrencyCoordinator
 }
 
 export type OAuthGateway = {
