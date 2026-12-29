@@ -696,6 +696,65 @@ await check('render: reserved combo shows inline error, stays recording, Escape 
   }
 })
 
+await check('render: inline error attaches only to the active late row, scrolls nearest, and cancellation clears it', async () => {
+  const mount = await mountFresh()
+  const proto = window.HTMLElement.prototype
+  const hadOwnScroll = Object.prototype.hasOwnProperty.call(proto, 'scrollIntoView')
+  const previousScroll = proto.scrollIntoView
+  let scrolledAlert = null
+  let scrollOptions = null
+  proto.scrollIntoView = function (options) {
+    if (this?.getAttribute?.('data-ft-shortcut-error') === '1') {
+      scrolledAlert = this
+      scrollOptions = options
+    }
+  }
+  try {
+    const lateId = allIds[allIds.length - 1]
+    assert.equal(lateId, 'bot.switch9')
+    await startRecording(mount, lateId)
+
+    pressCombo(mount, lateId, 'c', 'KeyC', { ctrlKey: true })
+    await waitFor(
+      () => rowOf(mount, lateId).querySelector('[data-ft-shortcut-error="1"]') != null,
+      'late row inline error',
+    )
+    const inlineError = rowOf(mount, lateId).querySelector('[data-ft-shortcut-error="1"]')
+    const labelCol = rowOf(mount, lateId).querySelector('.ft-shortcut-label-col')
+    assert.ok(labelCol)
+    assert.ok(inlineError.parentElement === labelCol, 'error must live in the flexible label column')
+    assert.equal(inlineError.tagName, 'SPAN')
+    assert.equal(inlineError.getAttribute('role'), 'alert')
+    assert.equal(inlineError.textContent, t('en', 'settings.shortcuts.err.reserved', { keys: 'Ctrl+C' }))
+    assert.equal(labelCol.children[0].className, 'ft-shortcut-label')
+    assert.equal(labelCol.children[0].textContent, t('en', 'shortcuts.action.botSwitchN', { n: '9' }))
+    assert.ok(inlineError.closest('[data-ft-shortcut-row]') === rowOf(mount, lateId), 'error belongs to the active row')
+    assert.equal(mount.container.querySelectorAll('[data-ft-shortcut-error="1"]').length, 1)
+    assert.equal(rowOf(mount, 'nav.search').querySelector('[data-ft-shortcut-error="1"]'), null)
+    assert.equal(keyBtnOf(mount, lateId).getAttribute('data-ft-shortcut-recording'), '1')
+    assert.deepEqual(mount.settings().shortcuts ?? {}, {})
+
+    await waitFor(() => scrolledAlert === inlineError, 'nearest scroll on alert')
+    assert.deepEqual(scrollOptions, { block: 'nearest', inline: 'nearest' })
+
+    fireClick(keyBtnOf(mount, lateId))
+    await waitFor(
+      () => mount.container.querySelector('[data-ft-shortcut-error="1"]') == null,
+      'cancelled late-row error removed',
+    )
+    await waitFor(
+      () => keyBtnOf(mount, lateId).getAttribute('data-ft-shortcut-recording') == null,
+      'cancelled late-row recording stopped',
+    )
+    assert.equal(mount.container.querySelectorAll('[data-ft-shortcut-error="1"]').length, 0)
+    assert.deepEqual(mount.settings().shortcuts ?? {}, {})
+  } finally {
+    mount.unmount()
+    if (hadOwnScroll) proto.scrollIntoView = previousScroll
+    else delete proto.scrollIntoView
+  }
+})
+
 await check('render: conflicting combo opens the controlled modal and Replace reassigns + clears prior owner', async () => {
   const mount = await mountFresh()
   try {
