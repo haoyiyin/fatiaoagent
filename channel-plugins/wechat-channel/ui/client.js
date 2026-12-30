@@ -19,7 +19,7 @@
 //
 // Security: the QR is rendered as an inline <svg> built from the matrix the
 // backend returns — never a data: URL and never innerHTML. Bot tokens / auth
-// cookies are never part of any payload this UI receives.
+// auth secrets are never part of any payload this UI receives.
 return (ctx) => {
   const h = React.createElement
   const { slots, host } = ctx || {}
