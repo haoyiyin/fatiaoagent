@@ -308,4 +308,3 @@ export interface MarketPublishResult {
   fileCount: number
   publishedAt: string
 }
-
