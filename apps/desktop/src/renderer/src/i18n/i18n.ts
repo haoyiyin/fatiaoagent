@@ -1737,28 +1737,28 @@ export type MessageKey =
   | 'market.publish.section.package'
   | 'market.publish.section.preview'
   | 'market.publish.section.result'
-  | 'market.publish.connectedAs'
-  | 'market.publish.disconnect'
-  | 'market.publish.disconnecting'
-  | 'market.publish.disconnectError'
-  | 'market.publish.connectBtn'
-  | 'market.publish.connecting'
-  | 'market.publish.authStatusError'
-  | 'market.publish.clientIdLabel'
-  | 'market.publish.clientIdPlaceholder'
-  | 'market.publish.clientIdHint'
-  | 'market.publish.deviceTitle'
-  | 'market.publish.deviceInstruction'
-  | 'market.publish.deviceCopyCode'
+  | 'market.publish.botLabel'
+  | 'market.publish.credentialLabel'
+  | 'market.publish.credentialsError'
+  | 'market.publish.noCredentials'
+  | 'market.publish.vaultHint'
+  | 'market.publish.verifyBtn'
+  | 'market.publish.verifying'
+  | 'market.publish.verifiedAs'
+  | 'market.publish.verifyFailed'
+  | 'market.publish.addTokenBtn'
+  | 'market.publish.addTokenCancel'
+  | 'market.publish.tokenLabel'
+  | 'market.publish.tokenLabelPlaceholder'
+  | 'market.publish.tokenValue'
+  | 'market.publish.tokenValuePlaceholder'
+  | 'market.publish.tokenScopeHint'
+  | 'market.publish.openTokensPage'
+  | 'market.publish.saveTokenBtn'
+  | 'market.publish.savingToken'
+  | 'market.publish.saveTokenError'
+  | 'market.publish.tokenRequired'
   | 'market.publish.copied'
-  | 'market.publish.deviceOpenPage'
-  | 'market.publish.deviceWaiting'
-  | 'market.publish.deviceExpiresIn'
-  | 'market.publish.deviceCancel'
-  | 'market.publish.deviceExpired'
-  | 'market.publish.deviceDenied'
-  | 'market.publish.deviceError'
-  | 'market.publish.devicePollError'
   | 'market.publish.candidatesEmpty'
   | 'market.publish.candidatesError'
   | 'market.publish.lastPublished'
@@ -3451,32 +3451,32 @@ const zh: Record<MessageKey, string> = {
   'market.openExternalFailed': '无法打开外部链接',
   'market.publish.openBtn': '发布到社区',
   'market.publish.title': '发布到社区市场',
-  'market.publish.section.github': 'GitHub 账号',
+  'market.publish.section.github': 'GitHub 凭据',
   'market.publish.section.package': '选择包与元数据',
   'market.publish.section.preview': '脱敏预览与确认',
   'market.publish.section.result': '发布结果',
-  'market.publish.connectedAs': '已连接 @{login}',
-  'market.publish.disconnect': '断开连接',
-  'market.publish.disconnecting': '正在断开…',
-  'market.publish.disconnectError': '断开 GitHub 连接失败',
-  'market.publish.connectBtn': '连接 GitHub',
-  'market.publish.connecting': '正在启动授权…',
-  'market.publish.authStatusError': '读取 GitHub 连接状态失败',
-  'market.publish.clientIdLabel': 'GitHub OAuth 应用 Client ID',
-  'market.publish.clientIdPlaceholder': '例如：Iv1.xxxxxxxxxxxx',
-  'market.publish.clientIdHint': '也可通过环境变量 FATIAO_GITHUB_MARKET_CLIENT_ID 配置。',
-  'market.publish.deviceTitle': '授权 GitHub 设备登录',
-  'market.publish.deviceInstruction': '打开 GitHub 授权页面并输入以下代码：',
-  'market.publish.deviceCopyCode': '复制代码',
+  'market.publish.botLabel': '机器人',
+  'market.publish.credentialLabel': 'GitHub 凭据',
+  'market.publish.credentialsError': '读取 Bot 凭据失败',
+  'market.publish.noCredentials': '当前 Bot 的凭据库中尚未保存 GitHub 令牌。',
+  'market.publish.vaultHint': '令牌会加密保存在 Bot 设置 → 凭据中。',
+  'market.publish.verifyBtn': '验证',
+  'market.publish.verifying': '正在验证…',
+  'market.publish.verifiedAs': '已验证为 @{login}',
+  'market.publish.verifyFailed': 'GitHub 令牌验证失败',
+  'market.publish.addTokenBtn': '添加令牌',
+  'market.publish.addTokenCancel': '取消',
+  'market.publish.tokenLabel': '凭据名称',
+  'market.publish.tokenLabelPlaceholder': '例如：GitHub Token',
+  'market.publish.tokenValue': '个人访问令牌',
+  'market.publish.tokenValuePlaceholder': '粘贴 GitHub 个人访问令牌',
+  'market.publish.tokenScopeHint': '令牌将加密保存到所选 Bot 的凭据库（api.github.com、github.com、Bearer）。经典 PAT 需要 public_repo 权限；细粒度 PAT 需要对公开仓库的 Contents 和 Administration 写权限。',
+  'market.publish.openTokensPage': '在 GitHub 创建令牌',
+  'market.publish.saveTokenBtn': '保存到 Bot 凭据',
+  'market.publish.savingToken': '正在保存…',
+  'market.publish.saveTokenError': '保存 GitHub 令牌到 Bot 凭据失败',
+  'market.publish.tokenRequired': '请先输入 GitHub 个人访问令牌',
   'market.publish.copied': '已复制',
-  'market.publish.deviceOpenPage': '打开 GitHub 授权页面',
-  'market.publish.deviceWaiting': '正在等待授权…',
-  'market.publish.deviceExpiresIn': '代码将在 {time} 后过期',
-  'market.publish.deviceCancel': '取消',
-  'market.publish.deviceExpired': '授权代码已过期，请重试。',
-  'market.publish.deviceDenied': '授权已被拒绝。',
-  'market.publish.deviceError': '启动 GitHub 授权失败',
-  'market.publish.devicePollError': '轮询 GitHub 授权状态失败',
   'market.publish.candidatesEmpty': '暂无可发布的本地包',
   'market.publish.candidatesError': '加载本地包列表失败',
   'market.publish.lastPublished': '上次发布：{repo}',
@@ -5167,32 +5167,32 @@ const en: Record<MessageKey, string> = {
   'market.openExternalFailed': 'Could not open external link',
   'market.publish.openBtn': 'Publish to Community',
   'market.publish.title': 'Publish to Community Market',
-  'market.publish.section.github': 'GitHub Account',
+  'market.publish.section.github': 'GitHub Credentials',
   'market.publish.section.package': 'Package & Metadata',
   'market.publish.section.preview': 'Sanitization Preview & Confirmation',
   'market.publish.section.result': 'Published',
-  'market.publish.connectedAs': 'Connected as @{login}',
-  'market.publish.disconnect': 'Disconnect',
-  'market.publish.disconnecting': 'Disconnecting...',
-  'market.publish.disconnectError': 'Failed to disconnect GitHub',
-  'market.publish.connectBtn': 'Connect GitHub',
-  'market.publish.connecting': 'Starting authorization...',
-  'market.publish.authStatusError': 'Failed to read GitHub connection status',
-  'market.publish.clientIdLabel': 'GitHub OAuth App Client ID',
-  'market.publish.clientIdPlaceholder': 'e.g. Iv1.xxxxxxxxxxxx',
-  'market.publish.clientIdHint': 'Can also be configured via the FATIAO_GITHUB_MARKET_CLIENT_ID environment variable.',
-  'market.publish.deviceTitle': 'Authorize GitHub Device Flow',
-  'market.publish.deviceInstruction': 'Open the GitHub authorization page and enter this code:',
-  'market.publish.deviceCopyCode': 'Copy code',
+  'market.publish.botLabel': 'Bot',
+  'market.publish.credentialLabel': 'GitHub Credential',
+  'market.publish.credentialsError': 'Failed to load Bot Credentials',
+  'market.publish.noCredentials': 'No GitHub token is saved in this bot\'s Credentials vault yet.',
+  'market.publish.vaultHint': 'Tokens are stored encrypted under Bot Settings → Credentials.',
+  'market.publish.verifyBtn': 'Verify',
+  'market.publish.verifying': 'Verifying...',
+  'market.publish.verifiedAs': 'Verified as @{login}',
+  'market.publish.verifyFailed': 'GitHub token verification failed',
+  'market.publish.addTokenBtn': 'Add Token',
+  'market.publish.addTokenCancel': 'Cancel',
+  'market.publish.tokenLabel': 'Credential Label',
+  'market.publish.tokenLabelPlaceholder': 'e.g. GitHub Token',
+  'market.publish.tokenValue': 'Personal Access Token',
+  'market.publish.tokenValuePlaceholder': 'Paste GitHub Personal Access Token',
+  'market.publish.tokenScopeHint': 'The token is stored encrypted in the selected bot\'s Credentials Vault (api.github.com, github.com, Bearer). It needs the public_repo scope for a classic PAT, or Contents and Administration write permissions on public repositories for a fine-grained PAT.',
+  'market.publish.openTokensPage': 'Create token on GitHub',
+  'market.publish.saveTokenBtn': 'Save to Bot Credentials',
+  'market.publish.savingToken': 'Saving...',
+  'market.publish.saveTokenError': 'Failed to save GitHub token to Bot Credentials',
+  'market.publish.tokenRequired': 'Enter a GitHub Personal Access Token first',
   'market.publish.copied': 'Copied',
-  'market.publish.deviceOpenPage': 'Open GitHub Authorization Page',
-  'market.publish.deviceWaiting': 'Waiting for authorization...',
-  'market.publish.deviceExpiresIn': 'Code expires in {time}',
-  'market.publish.deviceCancel': 'Cancel',
-  'market.publish.deviceExpired': 'The authorization code expired. Please try again.',
-  'market.publish.deviceDenied': 'Authorization was denied.',
-  'market.publish.deviceError': 'Failed to start GitHub authorization',
-  'market.publish.devicePollError': 'Failed to poll GitHub authorization',
   'market.publish.candidatesEmpty': 'No local packages available to publish',
   'market.publish.candidatesError': 'Failed to load local packages',
   'market.publish.lastPublished': 'Last published: {repo}',

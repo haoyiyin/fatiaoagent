@@ -201,30 +201,34 @@ export function repoUrl(repo: string | undefined): string | undefined {
   return `https://github.com/${raw.replace(/^\/+/, '')}`
 }
 
-// ── Route A publishing (GitHub Device Flow + publish modal) ───────────────────
+// ── Route A publishing (per-bot Credentials Vault + publish modal) ───────────
 
-export interface MarketGitHubAuthStatus {
-  connected: boolean
+export type MarketGitHubCredentialChoice = {
+  botId: string
+  botName: string
+  credentialId: string
+  label: string
+  allowedDomains: string[]
+  authScheme: 'bearer'
+  updatedAt: number
+}
+
+export type MarketGitHubBotSummary = {
+  id: string
+  name: string
+}
+
+export type MarketGitHubCredentialsResponse = {
+  bots: MarketGitHubBotSummary[]
+  credentials: MarketGitHubCredentialChoice[]
+}
+
+export type MarketGitHubVerifyResult = {
+  valid: boolean
   login?: string
   name?: string
   avatarUrl?: string
-  scope?: string
-  clientIdConfigured: boolean
-  effectiveClientId?: string
-}
-
-export interface MarketGitHubDeviceStart {
-  deviceCode: string
-  userCode: string
-  verificationUri: string
-  expiresIn: number
-  interval: number
-}
-
-export interface MarketGitHubDevicePoll {
-  status: 'pending' | 'slow_down' | 'authorized' | 'expired' | 'denied'
-  interval?: number
-  auth?: MarketGitHubAuthStatus
+  scopes?: string[]
   message?: string
 }
 
@@ -286,6 +290,8 @@ export interface MarketPublishPreview {
 }
 
 export interface MarketPublishArgs {
+  botId: string
+  credentialId: string
   kind: MarketKind
   slug: string
   repoName: string
