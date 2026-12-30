@@ -183,28 +183,36 @@ export type MarketReadmeResponse = {
 
 // ── Route A: user publishing to GitHub Community Market ─────────────────────
 
-export type MarketGitHubAuthStatus = {
-  connected: boolean
+// Community Market publishing authenticates through the bot's own vault entry:
+// one `api_key` + `bearer` credential scoped to the GitHub hosts. Nothing here
+// ever carries a token — only ids, labels and a human-readable choice list.
+
+export type MarketGitHubCredentialChoice = {
+  botId: string
+  botName: string
+  credentialId: string
+  label: string
+  allowedDomains: string[]
+  authScheme: 'bearer'
+  updatedAt: number
+}
+
+export type MarketGitHubBotSummary = {
+  id: string
+  name: string
+}
+
+export type MarketGitHubCredentialsResponse = {
+  bots: MarketGitHubBotSummary[]
+  credentials: MarketGitHubCredentialChoice[]
+}
+
+export type MarketGitHubVerifyResult = {
+  valid: boolean
   login?: string
   name?: string
   avatarUrl?: string
-  scope?: string
-  clientIdConfigured: boolean
-  effectiveClientId?: string
-}
-
-export type MarketGitHubDeviceStart = {
-  deviceCode: string
-  userCode: string
-  verificationUri: string
-  expiresIn: number
-  interval: number
-}
-
-export type MarketGitHubDevicePoll = {
-  status: 'pending' | 'slow_down' | 'authorized' | 'expired' | 'denied'
-  interval?: number
-  auth?: MarketGitHubAuthStatus
+  scopes?: string[]
   message?: string
 }
 
@@ -266,6 +274,10 @@ export type MarketPublishPreview = {
 }
 
 export type MarketPublishArgs = {
+  /** Bot whose Credentials vault owns the GitHub token. */
+  botId: string
+  /** Credential id inside that bot's vault. */
+  credentialId: string
   kind: MarketKind
   slug: string
   repoName: string

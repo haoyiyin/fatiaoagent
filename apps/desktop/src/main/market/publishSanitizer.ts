@@ -47,7 +47,6 @@ import { getBot, listBots } from '../bots/store'
 import { assertSafeBotId } from '../bots/types'
 import { redactSecretText } from '../bots/botTools'
 import { redactSecrets } from '../agent/traceEvents'
-import { getGitHubAuthStatus } from './githubAuth'
 import type {
   MarketKind,
   MarketPublishCandidate,
@@ -1110,12 +1109,10 @@ export function stageAndScanForPublish(
         ? args.repoName.trim()
         : undefined
     if (requestedRepo) {
-      try {
-        const auth = getGitHubAuthStatus(dataRoot)
-        targetRepo = auth.login ? `${auth.login}/${requestedRepo}` : requestedRepo
-      } catch {
-        targetRepo = requestedRepo
-      }
+      // No owner prefix here: the publishing account is resolved from the bot's
+      // vault credential at publish time (`githubPublish.ts`), and preview must
+      // stay a purely local operation with zero network access.
+      targetRepo = requestedRepo
     }
 
     const readmePreviewPath = join(stagedDir, 'README.md')

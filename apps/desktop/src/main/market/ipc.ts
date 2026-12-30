@@ -11,12 +11,7 @@ import {
   uninstallMarketItem,
 } from './installer'
 import { inspectGitHubRepo } from './directRepo'
-import {
-  disconnectGitHubAuth,
-  getGitHubAuthStatus,
-  pollGitHubDeviceFlow,
-  startGitHubDeviceFlow,
-} from './githubAuth'
+import { listMarketGitHubCredentials, verifyBotGitHubCredential } from './githubCredentials'
 import { listPublishCandidates, stageAndScanForPublish } from './publishSanitizer'
 import { publishToGitHub } from './githubPublish'
 import type { MarketPublishArgs, MarketPublishPreviewArgs } from './types'
@@ -153,16 +148,16 @@ const OpenExternalSchema = z.object({
   url: z.string().min(1).max(4096),
 })
 
-const GitHubDeviceStartSchema = z
+const GitHubCredentialsSchema = z
   .object({
-    clientId: z.string().min(1).max(128).optional(),
+    botId: z.string().min(1).max(64).optional(),
   })
   .strict()
 
-const GitHubDevicePollSchema = z
+const VerifyGitHubCredentialSchema = z
   .object({
-    deviceCode: z.string().min(1).max(512),
-    clientId: z.string().min(1).max(128).optional(),
+    botId: z.string().min(1).max(64),
+    credentialId: z.string().min(1).max(128),
   })
   .strict()
 
@@ -185,6 +180,8 @@ const PreviewPublishSchema = z
 
 const PublishSchema = z
   .object({
+    botId: z.string().min(1).max(64),
+    credentialId: z.string().min(1).max(128),
     kind: KindSchema,
     slug: z.string().min(1).max(128),
     repoName: z.string().min(1).max(100),
@@ -347,10 +344,12 @@ export function registerMarketIpc(
     return success(null)
   })
 
-  ipcMain.handle('market:githubAuthStatus', async (e): Promise<Result<unknown>> => {
+  ipcMain.handle('market:githubCredentials', async (e, params: unknown): Promise<Result<unknown>> => {
     if (untrusted(e)) return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
     try {
-      return success(getGitHubAuthStatus(dataRoot))
+      const parsed = GitHubCredentialsSchema.safeParse(params ?? {})
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      return success(listMarketGitHubCredentials(dataRoot, parsed.data))
     } catch (err) {
       return failure(
         err instanceof Error ? err.message : String(err),
@@ -359,46 +358,14 @@ export function registerMarketIpc(
     }
   })
 
-  ipcMain.handle('market:githubDeviceStart', async (e, params: unknown): Promise<Result<unknown>> => {
+  ipcMain.handle('market:verifyGitHubCredential', async (e, params: unknown): Promise<Result<unknown>> => {
     if (untrusted(e)) return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
     try {
-      const parsed = GitHubDeviceStartSchema.safeParse(params ?? {})
+      const parsed = VerifyGitHubCredentialSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       return success(
-        await startGitHubDeviceFlow(dataRoot, parsed.data.clientId ? { clientId: parsed.data.clientId } : {}),
+        await verifyBotGitHubCredential(dataRoot, parsed.data.botId, parsed.data.credentialId),
       )
-    } catch (err) {
-      return failure(
-        err instanceof Error ? err.message : String(err),
-        err instanceof MarketError ? err.fatiaoCode : (err as { fatiaoCode?: string })?.fatiaoCode,
-      )
-    }
-  })
-
-  ipcMain.handle('market:githubDevicePoll', async (e, params: unknown): Promise<Result<unknown>> => {
-    if (untrusted(e)) return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
-    try {
-      const parsed = GitHubDevicePollSchema.safeParse(params)
-      if (!parsed.success) return failure(formatZodError(parsed.error))
-      return success(
-        await pollGitHubDeviceFlow(dataRoot, {
-          deviceCode: parsed.data.deviceCode,
-          ...(parsed.data.clientId ? { clientId: parsed.data.clientId } : {}),
-        }),
-      )
-    } catch (err) {
-      return failure(
-        err instanceof Error ? err.message : String(err),
-        err instanceof MarketError ? err.fatiaoCode : (err as { fatiaoCode?: string })?.fatiaoCode,
-      )
-    }
-  })
-
-  ipcMain.handle('market:githubDisconnect', async (e): Promise<Result<unknown>> => {
-    if (untrusted(e)) return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
-    try {
-      disconnectGitHubAuth(dataRoot)
-      return success(getGitHubAuthStatus(dataRoot))
     } catch (err) {
       return failure(
         err instanceof Error ? err.message : String(err),

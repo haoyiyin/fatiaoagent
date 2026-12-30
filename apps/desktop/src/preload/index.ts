@@ -639,14 +639,12 @@ const api = {
   }): Promise<unknown> => ipcRenderer.invoke('workshop:upload', args),
   workshopOpenExternal: (payload: { url: string }): Promise<unknown> =>
     ipcRenderer.invoke('workshop:openExternal', payload),
-  // Route A Community Market publishing (GitHub Device Flow + sanitized upload).
+  // Route A Community Market publishing (per-bot vault credential + sanitized upload).
   market: {
-    githubAuthStatus: (): Promise<unknown> => ipcRenderer.invoke('market:githubAuthStatus'),
-    githubDeviceStart: (args?: { clientId?: string }): Promise<unknown> =>
-      ipcRenderer.invoke('market:githubDeviceStart', args),
-    githubDevicePoll: (args: { deviceCode: string; clientId?: string }): Promise<unknown> =>
-      ipcRenderer.invoke('market:githubDevicePoll', args),
-    githubDisconnect: (): Promise<unknown> => ipcRenderer.invoke('market:githubDisconnect'),
+    githubCredentials: (args?: { botId?: string }): Promise<unknown> =>
+      ipcRenderer.invoke('market:githubCredentials', args),
+    verifyGitHubCredential: (args: { botId: string; credentialId: string }): Promise<unknown> =>
+      ipcRenderer.invoke('market:verifyGitHubCredential', args),
     publishCandidates: (args: { kind: 'skill' | 'plugin' | 'bot' }): Promise<unknown> =>
       ipcRenderer.invoke('market:publishCandidates', args),
     previewPublish: (args: {
@@ -658,6 +656,8 @@ const api = {
       generateReadme?: boolean
     }): Promise<unknown> => ipcRenderer.invoke('market:previewPublish', args),
     publish: (args: {
+      botId: string
+      credentialId: string
       kind: 'skill' | 'plugin' | 'bot'
       slug: string
       repoName: string

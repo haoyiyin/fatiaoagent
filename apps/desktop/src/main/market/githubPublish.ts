@@ -8,10 +8,8 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { MarketError } from './installer'
-import {
-  getGitHubAccessToken,
-  getGitHubAuthStatus,
-} from './githubAuth'
+import { fetchGitHubViewer, resolveBotGitHubToken } from './githubCredentials'
+import { redactSecrets } from '../bots/credentials/redact'
 import {
   stageAndScanForPublish,
   writeMarketPublishedRecord,
@@ -127,15 +125,38 @@ export async function publishToGitHub(
   }
   const repoName = validatePublishRepoName(args.repoName)
 
-  const token = getGitHubAccessToken(dataRoot)
-  const auth = getGitHubAuthStatus(dataRoot)
-  const owner = auth.login?.trim()
-  if (!token || !auth.connected || !owner) {
+  // The token comes from the bot's own encrypted vault. Resolution is local only:
+  // nothing reaches the network until the package has been re-staged, re-scanned
+  // and the confirm hash still matches (see the fail-closed block below).
+  const resolved = resolveBotGitHubToken(
+    dataRoot,
+    String(args.botId ?? ''),
+    String(args.credentialId ?? ''),
+  )
+  const token = resolved.token
+
+  try {
+    return await publishWithToken(dataRoot, args, repoName, token, opts)
+  } catch (err) {
+    // A network/HTTP failure can echo request headers; never let the bearer leak.
+    if (err instanceof MarketError) {
+      throw new MarketError(err.fatiaoCode, redactSecrets(err.message, [token]))
+    }
     throw new MarketError(
-      'E_MARKET_GITHUB_NOT_CONNECTED',
-      'GitHub account is not connected. Connect GitHub before publishing.',
+      'E_MARKET_GITHUB_NETWORK',
+      redactSecrets(err instanceof Error ? err.message : String(err), [token]),
     )
   }
+}
+
+async function publishWithToken(
+  dataRoot: string,
+  args: MarketPublishArgs,
+  repoName: string,
+  token: string,
+  opts: GitHubPublishOptions,
+): Promise<MarketPublishResult> {
+  const confirmHash = String(args.confirmHash ?? '')
 
   const fetchImpl = opts.fetch ?? fetch
   const apiBase = (opts.apiBaseUrl ?? DEFAULT_GITHUB_API_BASE_URL).replace(/\/+$/, '')
@@ -184,8 +205,8 @@ export async function publishToGitHub(
     }
   }
 
-  const ownerPath = encodePathPart(owner)
-  const repoPath = `/repos/${ownerPath}/${encodePathPart(repoName)}`
+  const repoPathFor = (ownerLogin: string): string =>
+    `/repos/${encodePathPart(ownerLogin)}/${encodePathPart(repoName)}`
 
   let staged: ReturnType<typeof stageAndScanForPublish> | null = null
   try {
@@ -212,6 +233,12 @@ export async function publishToGitHub(
         '打包内容在确认后发生变化，请重新预览确认',
       )
     }
+
+    // First network call: resolve the publishing account from the vault token.
+    // Nothing above this line touched the network.
+    const viewer = await fetchGitHubViewer(token, { fetch: fetchImpl, apiBaseUrl: apiBase })
+    const owner = viewer.login
+    const repoPath = repoPathFor(owner)
 
     // 1. Ensure the public repository exists (create on 404, verify ownership/privacy on 200).
     let createdRepo = false
