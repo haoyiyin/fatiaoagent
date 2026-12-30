@@ -43,7 +43,6 @@ const builtinAvatars = await load('builtinAvatars.ts')
 const sessions = await load('../session/store.ts')
 const paths = await load('../session/paths.ts')
 const approval = await load('../agent/toolApproval.ts')
-const manager = await load('channels/manager.ts')
 
 let failures = 0
 let passed = 0
@@ -90,70 +89,6 @@ botTools.setBotToolPorts({
   cron: automation.createHostBotCronPort(),
 })
 
-// ── the REAL channel manager, on a fake adapter that reports secrets ────────
-const CHANNEL_SECRET = 'SECRET-TG-TOKEN-VALUE'
-const fakeTelegram = {
-  id: 'telegram',
-  label: { zh: 'Telegram', en: 'Telegram' },
-  caps: { multiAccount: true, botsAdd: true },
-  createRuntime: () => ({
-    async start() {},
-    async stop() {},
-    status: () => ({
-      enabled: true,
-      bots: [
-        {
-          id: 'acc1',
-          label: 'seeded',
-          enabled: true,
-          connected: true,
-          startedAt: 1,
-          queue: 0,
-          state: 'connected',
-          brand: 'telegram',
-          agentId: 'acc1',
-          // The whole point: live status carries the credentials, and the tool
-          // must never echo one.
-          token: CHANNEL_SECRET,
-          cookie: 'COOKIE-VALUE',
-          apiKey: 'sk-CHANNEL-KEY-VALUE',
-          secret: 'S3CR3T-VALUE',
-        },
-      ],
-    }),
-  }),
-}
-await manager.initChannelManager({
-  dataRoot,
-  channelsDir: join(HERE, '__no_channel_tree__'),
-  staticChannels: { telegram: fakeTelegram },
-  ports: {
-    ensureSession: async () => ({ sessionId: 'chan_session', absolutePath: join(dataRoot, 'sessions', 'chan_session') }),
-    runAgent: async () => ({ ok: true }),
-    cancelAgent: async () => {},
-    setSessionTitle: async () => {},
-  },
-  log: () => {},
-  warn: () => {},
-})
-await manager.setGatewayEnabled(false)
-
-function seedChannelAccount(botId, accountId = 'acc1', secret = CHANNEL_SECRET) {
-  const channelsRoot = join(dataRoot, 'bots', 'channels')
-  mkdirSync(join(channelsRoot, 'telegram', 'accounts', accountId), { recursive: true })
-  writeFileSync(
-    join(channelsRoot, 'telegram', 'bots.json'),
-    JSON.stringify({
-      version: 1,
-      nextNum: 1,
-      bots: [{ id: accountId, label: 'seeded', enabled: false, createdAt: Date.now(), botId }],
-    }),
-    'utf8',
-  )
-  writeFileSync(join(channelsRoot, 'telegram', 'accounts', accountId, 'config.json'), JSON.stringify({ token: secret }), 'utf8')
-  return join(channelsRoot, 'telegram', 'accounts', accountId)
-}
-
 const call = (name, args, ctx) => botTools.invokeBotTool(name, args, { dataRoot, callerBotId: 'botA', ...ctx })
 const ok = (res) => {
   assert.equal(res.ok, true, `expected ok, got ${JSON.stringify(res)}`)
@@ -170,7 +105,7 @@ const auditRows = (filter) => botTools.readBotAuditEntries(dataRoot, filter)
 // A. the tool surface + profile reads/writes
 // ════════════════════════════════════════════════════════════════════════════
 
-await check('A1 the ten tools are registered under the names the brief names', () => {
+await check('A1 the nine tools are registered under the names the brief names', () => {
   assert.deepEqual(botTools.BOT_TOOL_NAMES, [
     'bot.list',
     'bot.get',
@@ -180,13 +115,12 @@ await check('A1 the ten tools are registered under the names the brief names', (
     'bot.skills',
     'bot.memory',
     'bot.cron',
-    'bot.channels',
     'bot.sessions',
   ])
   // pi exposes dots as underscores (same rule as `a2a.list_bots` → `a2a_list_bots`).
   assert.deepEqual(
     botTools.BOT_TOOLS.map((def) => def.name.replace(/\./g, '_')),
-    ['bot_list', 'bot_get', 'bot_create', 'bot_update', 'bot_delete', 'bot_skills', 'bot_memory', 'bot_cron', 'bot_channels', 'bot_sessions'],
+    ['bot_list', 'bot_get', 'bot_create', 'bot_update', 'bot_delete', 'bot_skills', 'bot_memory', 'bot_cron', 'bot_sessions'],
   )
 })
 
@@ -375,25 +309,23 @@ await check('C3 a denied approval is an audited refusal, and the data is untouch
   assert.equal(row.errorCode, 'E_BOT_APPROVAL_DENIED')
 })
 
-await check('C4 every destructive action is gated: memory clear, channel unbind, session sweep', async () => {
+await check('C4 every write-side bot tool self-guards its destructive path', async () => {
   const bot = botStore.createBot(dataRoot, { name: 'Gated' })
-  seedChannelAccount(bot.id)
-  await manager.bindBotChannel({ botId: bot.id, channel: 'telegram', accountId: 'acc1' })
   gateVerdict = 'deny'
   for (const [name, args] of [
     ['bot.memory', { botId: bot.id, action: 'clear' }],
-    ['bot.channels', { botId: bot.id, action: 'unbind' }],
     ['bot.sessions', { botId: bot.id, action: 'clear_inactive_sessions', olderThanDays: 30 }],
   ]) {
     err(await call(name, args, { attended: true }), 'E_BOT_APPROVAL_DENIED')
   }
-  // #276 — `group_delete` left the destructive set with group chat; the sweep that
-  // replaced it in this list must still be gated.
+  // #276 — `bot.channels` was removed with the host channel gateway (Lane 1A);
+  // channel packs own their own destructive actions now.
+  assert.equal(botTools.BOT_TOOL_NAMES.includes('bot.channels'), false)
   assert.deepEqual(
-    [...botTools.DESTRUCTIVE_BOT_ACTIONS],
-    ['bot.delete', 'bot.memory.clear', 'bot.channels.unbind', 'bot.sessions.clear_inactive_sessions'],
+    [...botTools.DESTRUCTIVE_BOT_ACTIONS].sort(),
+    ['bot.delete', 'bot.memory.clear', 'bot.sessions.clear_inactive_sessions'],
   )
-  assert.equal(manager.channelBindingForBot(bot.id) !== null, true, 'a denied unbind dropped the binding')
+  assert.equal(typeof botTools.stripSecrets, 'function', 'the secret boundary must survive')
 })
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -551,40 +483,15 @@ await check('E6 bot.cron drives the real automation job store, scoped to the tar
   assert.deepEqual(ok(await call('bot.cron', { botId: botA.id, action: 'list' })).jobs, [])
 })
 
-await check('E7 bot.channels status is secret-free; unbind is gated and purges the credentials', async () => {
+await check('E7 the retired bot.channels tool is gone; bot.list no longer reports channels', async () => {
   botTools.__resetBotToolState()
   const bot = botStore.createBot(dataRoot, { name: 'ChanA' })
-  const credDir = seedChannelAccount(bot.id)
-  await manager.bindBotChannel({ botId: bot.id, channel: 'telegram', accountId: 'acc1' })
-
-  const status = ok(await call('bot.channels', { botId: bot.id, action: 'status' })).channel
-  assert.equal(status.bound, true)
-  assert.equal(status.channel, 'telegram')
-  assert.equal(status.accountId, 'acc1')
-  assert.equal(status.accounts.length, 1)
-  assert.equal(status.accounts[0].id, 'acc1')
-  assert.equal(status.accounts[0].connected, true)
-  const raw = JSON.stringify(status)
-  for (const secret of [CHANNEL_SECRET, 'COOKIE-VALUE', 'sk-CHANNEL-KEY-VALUE', 'S3CR3T-VALUE']) {
-    assert.equal(raw.includes(secret), false, `bot_channels leaked ${secret}`)
-  }
-  for (const key of ['token', 'cookie', 'apiKey', 'secret']) {
-    assert.equal(raw.includes(key), false, `bot_channels leaked the field ${key}`)
-  }
-
-  gateVerdict = 'deny'
-  err(await call('bot.channels', { botId: bot.id, action: 'unbind' }, { attended: true }), 'E_BOT_APPROVAL_DENIED')
-  assert.ok(manager.channelBindingForBot(bot.id), 'a denied unbind dropped the binding')
-  assert.ok(existsSync(credDir), 'a denied unbind purged the credentials')
-  // Unattended is refused before the prompt, too.
-  err(await call('bot.channels', { botId: bot.id, action: 'unbind' }, { runId: 'run-nowhere' }), 'E_BOT_APPROVAL_UNATTENDED')
-  assert.ok(existsSync(credDir), 'an unattended unbind purged the credentials')
-
-  gateVerdict = 'allow'
-  const unbound = ok(await call('bot.channels', { botId: bot.id, action: 'unbind' }, { attended: true }))
-  assert.equal(unbound.unbind.accountId, 'acc1')
-  assert.equal(manager.channelBindingForBot(bot.id), null)
-  assert.equal(existsSync(credDir), false, 'an approved unbind must purge the credentials')
+  err(await call('bot.channels', { botId: bot.id, action: 'status' }), 'E_BOT_ACTION_UNKNOWN')
+  const list = ok(await call('bot.list', {})).bots
+  const row = list.find((entry) => entry.id === bot.id)
+  assert.ok(row, 'the new bot must be listed')
+  assert.equal(Object.prototype.hasOwnProperty.call(row, 'channels'), false)
+  assert.equal(JSON.stringify(list).includes('CHANNEL_SECRET'), false)
 })
 
 await check('E8 bot.sessions create_session writes a real session dir for THAT bot', async () => {

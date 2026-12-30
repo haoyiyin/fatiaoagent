@@ -171,24 +171,17 @@ export async function stopCronJobs(botId: string): Promise<void> {
 }
 
 /**
- * Step 5 — stop and detach the bot's external channels (#251).
+ * Step 5 — tell channel plugins the bot is gone (#251 / Lane 1A).
  *
- * The channel gateway is host code now (`bots/channels/manager.ts`), so this hook
- * is the cascade's only entry point into it: it stops the bot's pollers and
- * PURGES the channel credentials that were stored for it. A deleted bot must not
- * leave a working Telegram token behind.
- *
- * Loaded lazily because the manager pulls five channel adapters (and their
- * `node:http` / websocket transports) and the cascade must stay cheap; nothing
- * here may fail a deletion, so every outcome other than success is logged.
+ * External IM channels are standalone packs now: the host does not own their
+ * transports or credentials. It only broadcasts `bot-deleted` so every loaded
+ * channel pack stops that bot's pollers and purges the accounts it kept for it.
+ * Best-effort: a missing listener or a throwing pack must never fail a delete.
  */
 export async function disconnectChannels(botId: string): Promise<void> {
   try {
-    const { disconnectBotChannels } = await import('./channels/manager')
-    const tornDown = await disconnectBotChannels(botId)
-    if (tornDown.length > 0) {
-      console.log('[bots] disconnected', botId, 'from', tornDown.join(', '))
-    }
+    const { emitHostLifecycle } = await import('../plugins/hostBridge')
+    await emitHostLifecycle({ type: 'bot-deleted', botId })
   } catch (error) {
     console.error('[bots] channel teardown failed', botId, error)
   }

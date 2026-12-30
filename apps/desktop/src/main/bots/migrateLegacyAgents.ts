@@ -49,21 +49,125 @@
 //
 // Electron-free: the plain-node selfcheck drives this module directly.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { botMemoryDir, botSkillsDir, createBot, listBots, BOTS_DIR_NAME } from './store'
 import { assertSafeBotId, BOT_NAME_MAX_CHARS, BOT_SOUL_MAX_CHARS } from './types'
 
-// See `manager.ts`: the channel modules are plain-JS ports of the retired pack and
-// intentionally untyped at this boundary. `channelStoreFile`/`writeBotShell` are
-// re-used instead of rebuilding the `<channel>/bots.json` path a second time.
-/* eslint-disable @typescript-eslint/no-explicit-any */
-import * as channelsetModule from './channels/channelset.js'
-import * as bindingsModule from './channels/bindings.js'
+// The host channel manager was removed in Lane 1A (external IM channels are
+// standalone packs). The migration still ADOPTS legacy bindings/credentials
+// into `<dataRoot>/bots/<channel>/...`, so it keeps the tiny file helpers here
+// instead of importing the retired channel implementation.
 
-const { channelStoreFile, writeBotShell }: any = channelsetModule
-const { isSafeAccountId, readBindings, writeBindings }: any = bindingsModule
+const ACCOUNT_ID_MAX = 128
+
+/** A channel account id: no separators, no NUL, no `..` — it becomes a path segment. */
+function isSafeAccountId(value: unknown): boolean {
+  const id = typeof value === 'string' ? value : ''
+  if (id === '' || id.length > ACCOUNT_ID_MAX) return false
+  if (id !== id.trim()) return false
+  if (id.includes('..') || /[/\\\0]/.test(id)) return false
+  if (id === '.' || id === '..') return false
+  return true
+}
+
+const SAFE_BOT_ID = /^[A-Za-z0-9_-]{1,64}$/
+const SAFE_CHANNEL = /^[a-z0-9]+(-[a-z0-9]+)*$/
+
+function isSafeBinding(row: {
+  botId: string
+  channel: string
+  accountId: string
+}): boolean {
+  return (
+    SAFE_BOT_ID.test(row.botId) &&
+    SAFE_CHANNEL.test(row.channel) &&
+    isSafeAccountId(row.accountId)
+  )
+}
+
+function collapseBindings(
+  list: unknown,
+): Array<{ botId: string; channel: string; accountId: string }> {
+  const out: Array<{ botId: string; channel: string; accountId: string }> = []
+  const seenAccount = new Set<string>()
+  const seenBot = new Set<string>()
+  for (const entry of Array.isArray(list) ? list : []) {
+    const raw = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>
+    const row = {
+      botId: str(raw.botId),
+      channel: str(raw.channel),
+      accountId: str(raw.accountId),
+    }
+    if (!isSafeBinding(row)) continue
+    const accountKey = `${row.channel}::${row.accountId}`
+    if (seenAccount.has(accountKey) || seenBot.has(row.botId)) continue
+    seenAccount.add(accountKey)
+    seenBot.add(row.botId)
+    out.push(row)
+  }
+  return out
+}
+
+function readBindings(
+  channelsRoot: string,
+): Array<{ botId: string; channel: string; accountId: string }> {
+  const file = join(String(channelsRoot), 'bindings.json')
+  try {
+    const raw = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as unknown) : null
+    const doc = raw as { bindings?: unknown } | null
+    return collapseBindings(doc?.bindings)
+  } catch {
+    return []
+  }
+}
+
+function writeBindings(
+  channelsRoot: string,
+  bindings: unknown,
+): Array<{ botId: string; channel: string; accountId: string }> {
+  const file = join(String(channelsRoot), 'bindings.json')
+  mkdirSync(dirname(file), { recursive: true })
+  const out = collapseBindings(bindings)
+  const tmp = `${file}.${process.pid}.tmp`
+  writeFileSync(tmp, JSON.stringify({ version: 1, bindings: out }, null, 2), 'utf8')
+  renameSync(tmp, file)
+  return out
+}
+
+function channelStoreFile(channelsRoot: string, channel: string): string {
+  return join(String(channelsRoot), String(channel), 'bots.json')
+}
+
+/** Writes/patches ONE account record straight into the channel's store. */
+function writeBotShell(channelsRoot: string, channel: string, shell: unknown): void {
+  const file = channelStoreFile(channelsRoot, channel)
+  let raw: unknown = null
+  try {
+    raw = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as unknown) : null
+  } catch {
+    raw = null
+  }
+  const doc = raw as { bots?: unknown[]; nextNum?: unknown } | unknown[] | null
+  const list = Array.isArray(doc)
+    ? doc.slice()
+    : Array.isArray(doc?.bots)
+      ? (doc as { bots: unknown[] }).bots.slice()
+      : []
+  const id = str((shell as Record<string, unknown> | null)?.id)
+  const idx = list.findIndex((b) => str((b as Record<string, unknown> | null)?.id) === id)
+  if (idx >= 0) list[idx] = { ...(list[idx] as Record<string, unknown>), ...(shell as Record<string, unknown>) }
+  else list.push(shell)
+  const nextNum = Math.max(
+    Math.trunc(Number((doc as { nextNum?: unknown } | null)?.nextNum)) || 0,
+    list.length,
+  )
+  mkdirSync(dirname(file), { recursive: true })
+  const tmp = `${file}.${process.pid}.tmp`
+  writeFileSync(tmp, JSON.stringify({ version: 1, nextNum, bots: list }, null, 2), 'utf8')
+  renameSync(tmp, file)
+}
 
 export const LEGACY_MIGRATION_MARKER = '.legacy-agents-migrated.json'
 export const LEGACY_MIGRATION_VERSION = 1

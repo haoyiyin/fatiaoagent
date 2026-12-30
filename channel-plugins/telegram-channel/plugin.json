@@ -1,0 +1,16 @@
+{
+  "id": "telegram-channel",
+  "name": "Telegram 渠道",
+  "nameEn": "Telegram Channel",
+  "description": "Telegram 渠道插件：用 @BotFather 的 Bot Token 连接 Telegram，支持一个 Fatiao Bot 绑定多个 Telegram 机器人、多 Bot 分配、内联按钮审批、白名单策略与出站文件发送。",
+  "descriptionEn": "Telegram channel plugin: connect with a Bot Token from @BotFather, bind multiple Telegram bots per Fatiao bot and across bots, with inline approval buttons, allowlists and outbound file sending.",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": [
+    "ui",
+    "i18n"
+  ],
+  "permissions": [
+    "net.https"
+  ]
+}

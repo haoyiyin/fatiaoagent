@@ -313,6 +313,26 @@ export function isPluginEnabledForAnyBot(dataRoot: string, slug: string): boolea
   return false
 }
 
+/**
+ * Is `slug` enabled for ONE bot? The per-bot switch is simply the absence of the
+ * slug in that bot's disabled list (same source `getPlugin(dataRoot, slug, bot)`
+ * reads). Channel packs reach this through `botsList` / `botGet`.
+ */
+export function isPluginEnabledForBot(
+  dataRoot: string,
+  slug: string,
+  botId: string = DEFAULT_BOT_ID,
+): boolean {
+  if (!isSafeSlug(slug)) return false
+  let id: string
+  try {
+    id = assertSafeBotId(botId)
+  } catch {
+    return false
+  }
+  return !readDisabled(dataRoot, id).has(slug)
+}
+
 function writeDisabled(dataRoot: string, set: Set<string>, botId: string = DEFAULT_BOT_ID): void {
   if (botId !== DEFAULT_BOT_ID) {
     const map = readDisabledBots(dataRoot)
@@ -1840,11 +1860,19 @@ export function setPluginEnabled(
       await rt.loadPackBackend(join(pluginsRoot(dataRoot), row.slug), row.slug, dataRoot)
       if (!enabledForThisBotNow()) return
       await emitHostLifecycle({ type: 'plugin-enabled', slug: row.slug })
+      // A channel pack needs to start THIS bot's accounts even when its backend
+      // was already loaded for another bot (enabling bot B is not a reload).
+      await emitHostLifecycle({ type: 'bot-plugin-changed', slug: row.slug, botId: id, enabled })
     })
   } else {
     enqueuePluginTransition(row.slug, transitionKey, async () => {
       if (enabledForThisBotNow()) return // re-enabled on this bot while queued; the newer transition owns it
-      if (anyBotEnabledNow()) return // another bot still has it on — keep the backend alive
+      if (anyBotEnabledNow()) {
+        // Another bot still has the pack on: the backend stays loaded, so tell
+        // the pack to pause just this bot's channel accounts.
+        await emitHostLifecycle({ type: 'bot-plugin-changed', slug: row.slug, botId: id, enabled })
+        return
+      }
       const rt = await import('./pluginRuntime')
       await emitHostLifecycle({ type: 'plugin-disabled', slug: row.slug })
       await rt.disposePackBackend(row.slug)

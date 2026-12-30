@@ -272,24 +272,24 @@ jobs:
               -H 'content-type: application/json' \
               --data "{\"channel\":\"$1\",\"args\":[]}"
           }
-          channels_json="$(rpc channels:catalog)"
+          plugins_json="$(rpc plugins:list)"
           skills_json="$(rpc skills:list)"
-          "${compose[@]}" exec -T -e CHANNELS_JSON="$channels_json" -e SKILLS_JSON="$skills_json" fatiao-agent node -e '
+          "${compose[@]}" exec -T -e PLUGINS_JSON="$plugins_json" -e SKILLS_JSON="$skills_json" fatiao-agent node -e '
             const parse = (name, raw) => {
               try { return JSON.parse(raw) } catch (err) { throw new Error(`${name} not JSON: ${err.message}`) }
             }
-            const channels = parse("channels:catalog", process.env.CHANNELS_JSON)
-            const rows = channels?.result?.value ?? channels?.result
-            if (!Array.isArray(rows)) throw new Error("channels:catalog result is not an array")
-            const names = rows.map((r) => (typeof r === "string" ? r : r?.channel))
-            for (const wanted of ["qq", "telegram", "wechat"]) {
-              if (!names.includes(wanted)) throw new Error(`channels:catalog missing ${wanted}: ${JSON.stringify(names)}`)
+            const plugins = parse("plugins:list", process.env.PLUGINS_JSON)
+            const rows = plugins?.result?.value ?? plugins?.result
+            if (plugins.ok !== true || !Array.isArray(rows)) throw new Error("plugins:list result is not an array: " + process.env.PLUGINS_JSON.slice(0, 300))
+            const ids = rows.map((r) => (typeof r === "string" ? r : (r?.id ?? r?.slug)))
+            for (const removed of ["qq-channel", "telegram-channel", "wechat-channel"]) {
+              if (ids.includes(removed)) throw new Error(`fresh image must not pre-bundle ${removed}: ${JSON.stringify(ids)}`)
             }
             const skills = parse("skills:list", process.env.SKILLS_JSON)
             if (skills.ok !== true || skills.result?.ok !== true) {
               throw new Error("skills:list did not return ok:true: " + process.env.SKILLS_JSON.slice(0, 300))
             }
-            console.log("RPC OK: channels", names.join(","))
+            console.log("RPC OK: plugins", ids.join(","))
           '
           "${compose[@]}" exec -T fatiao-agent uname -m
           "${compose[@]}" exec -T fatiao-agent /usr/bin/chromium --version

@@ -1,7 +1,7 @@
 /**
  * #252 — Column 2: the context-switched 224px sidebar.
  *
- * ONE column, ONE mode: the active bot's header (name + channel badge), a search
+ * ONE column, ONE mode: the active bot's header (name), a search
  * field scoped to this bot, and this bot's sessions. There is no groups mode —
  * #276 removed group chat.
  *
@@ -32,10 +32,6 @@ import {
   DeleteOutlined,
   EditOutlined,
   MoreOutlined,
-  WechatOutlined,
-  QqOutlined,
-  SendOutlined,
-  MessageOutlined,
   CloudUploadOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
@@ -277,82 +273,6 @@ export default function LeftSidebar({
   const { settings } = useSettings()
   const { locale } = settings
   const botId = store.activeBotId ?? DEFAULT_BOT_ID
-
-  // ── Channel badge (this bot's external binding, #251) ──
-  const [channelBadge, setChannelBadge] = useState<{
-    channel: string
-    label: string
-    connected: boolean
-  } | null>(null)
-  useEffect(() => {
-    let alive = true
-    let seq = 0
-    const loadBadge = (): void => {
-      const mine = ++seq
-      void window.api.channels
-        .statusForBot(botId)
-        .then((raw) => {
-          if (!alive || mine !== seq) return
-          const ok = raw && typeof raw === 'object' && (raw as { ok?: unknown }).ok === true
-          const value = (raw as {
-            value?: {
-              bound?: boolean
-              channel?: string
-              connected?: boolean
-              label?: { zh?: string; en?: string }
-              accounts?: Array<Record<string, unknown>>
-            }
-          })?.value
-          if (!ok || !value?.bound) {
-            setChannelBadge(null)
-            return
-          }
-          // A bound shell with no credentials/account yet (user just clicked
-          // "Bind") must not paint the sidebar as a configured channel.
-          if (
-            value.connected !== true &&
-            Array.isArray(value.accounts) &&
-            value.accounts.length > 0
-          ) {
-            const configured = value.accounts.some((rawAccount) => {
-              if (!rawAccount || typeof rawAccount !== 'object') return false
-              const acc = rawAccount as Record<string, unknown>
-              if (acc.connected === true) return true
-              if (acc.hasToken === true || acc.hasSecret === true || acc.hasAccount === true) return true
-              for (const field of ['appIdHint', 'tokenHint', 'username', 'maskedAccount', 'phone']) {
-                const v = acc[field]
-                if (typeof v === 'string' && v.trim() !== '') return true
-              }
-              const appId = typeof acc.appId === 'string' ? acc.appId.trim() : ''
-              return appId !== '' && !/^[*•·]+$/.test(appId)
-            })
-            if (!configured) {
-              setChannelBadge(null)
-              return
-            }
-          }
-          const channel = typeof value.channel === 'string' ? value.channel : ''
-          const name =
-            ((locale === 'zh' || locale === 'zh-hant') ? value.label?.zh : value.label?.en) ??
-            value.label?.en ??
-            channel
-          setChannelBadge({ channel, label: name, connected: value.connected === true })
-        })
-        .catch(() => {
-          if (alive && mine === seq) setChannelBadge(null)
-        })
-    }
-    setChannelBadge(null)
-    loadBadge()
-    const unsub = window.api.channels.onChanged?.(() => {
-      loadBadge()
-    })
-    return () => {
-      alive = false
-      seq++
-      if (typeof unsub === 'function') unsub()
-    }
-  }, [botId, locale])
 
   // #281 — group sessions by project folder. The grouped result includes mainChat,
   // project groups sorted by label+path, and a Default group last.
@@ -915,28 +835,6 @@ export default function LeftSidebar({
         >
           <Text strong ellipsis className="ft-sidebar-bot-name">
             {bot?.name ?? t(locale, 'nav.mainChat')}
-          </Text>
-          <Text type="secondary" ellipsis className="ft-sidebar-bot-badge">
-            {channelBadge ? (
-              <>
-                {channelBadge.channel === 'wechat' ? (
-                  <WechatOutlined />
-                ) : channelBadge.channel === 'qq' ? (
-                  <QqOutlined />
-                ) : channelBadge.channel === 'telegram' ? (
-                  <SendOutlined />
-                ) : (
-                  <MessageOutlined />
-                )}{' '}
-                {channelBadge.label}
-                <span
-                  aria-hidden="true"
-                  className={`ft-sidebar-channel-dot${channelBadge.connected ? ' is-connected' : ''}`}
-                />
-              </>
-            ) : (
-              t(locale, 'nav.botNoChannel')
-            )}
           </Text>
           {proactiveUnread && (
             <span

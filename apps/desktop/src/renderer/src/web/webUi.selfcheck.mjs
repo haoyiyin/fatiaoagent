@@ -220,7 +220,6 @@ await check('(2b) transformed preload executes and exposes the window.api surfac
     ['browser', 'create'],
     ['desktopView', 'connect'],
     ['workspace', 'open'],
-    ['channels', 'status'],
     ['a2a', 'invoke'],
   ]) {
     assert.ok(api[group] && typeof api[group] === 'object', `window.api.${group} missing`)

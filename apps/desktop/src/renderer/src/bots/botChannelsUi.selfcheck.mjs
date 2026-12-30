@@ -1,23 +1,24 @@
 #!/usr/bin/env node
-// Why: Bot Config ▸ Channels used to be a bind-only stub that could label an
-// unconfigured shell as Connected. This gate pins the honest status classifier,
-// inline-SVG QR builder (4-module white quiet zone), the real service wiring for
-// all three shipped channels (QR pairing, adoption, keepDraft cancellation), the
-// LeftSidebar channel icon/refresh/dot contract, and full 9-locale copy parity.
+// Why: the host Bot Config 「渠道」 surface and the sidebar channel status badge
+// were removed now that QQ / Telegram / WeChat ship as independent marketplace
+// plugins. This gate pins the whole removal across renderer source and typings:
+//   1. BotChannelsPanel.tsx does not exist
+//   2. no 'channels' tab entry in the config model or BotConfigView
+//   3. LeftSidebar has no api.channels polling or channel status badge
+//   4. PluginsPanel forwards botId to PluginConfigPage
+//   5. PluginConfigPage forwards owner={botId ? { botId } : undefined} to the
+//      plugin.config slot and SlotOutlet spreads owner onto the component
+//   6. env.d.ts has no legacy channels host IPC block or channel view types
 //
 // Run: node --import tsx apps/desktop/src/renderer/src/bots/botChannelsUi.selfcheck.mjs
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import React from 'react'
-globalThis.React = React
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const RENDERER = join(HERE, '..')
 const read = (...parts) => readFileSync(join(RENDERER, ...parts), 'utf8')
-
-const { classifyChannelStatus, buildQrSvgPath } = await import('./BotChannelsPanel.tsx')
 
 let passed = 0
 let failed = 0
@@ -32,381 +33,74 @@ function check(name, fn) {
   }
 }
 
-// ── pure status classification: all 6 honest states ─────────────────────────
-check('classifyChannelStatus: account.connected === true → connected', () => {
-  assert.equal(
-    classifyChannelStatus({ bound: true }, { connected: true, enabled: true, state: 'online' }, null),
-    'connected',
-  )
-})
-check('classifyChannelStatus: waiting-qr / waiting-link / active local QR → waiting_qr', () => {
-  assert.equal(
-    classifyChannelStatus({ bound: true }, { connected: false, state: 'waiting-qr' }, null),
-    'waiting_qr',
-  )
-  assert.equal(
-    classifyChannelStatus({ bound: true }, { connected: false, state: 'waiting-link' }, null),
-    'waiting_qr',
-  )
-  assert.equal(
-    classifyChannelStatus({ bound: true }, { connected: false, state: 'idle' }, { qr: { size: 1, rows: ['1'] } }),
-    'waiting_qr',
-  )
-})
-check('classifyChannelStatus: connecting / starting / reconnecting → connecting', () => {
-  for (const state of ['connecting', 'starting', 'reconnecting']) {
-    assert.equal(
-      classifyChannelStatus({ bound: true }, { connected: false, state }, null),
-      'connecting',
-      state,
-    )
-  }
-})
-check('classifyChannelStatus: error / expired / configured lastError → error', () => {
-  assert.equal(
-    classifyChannelStatus({ bound: true }, { connected: false, state: 'error' }, null),
-    'error',
-  )
-  assert.equal(
-    classifyChannelStatus({ bound: true }, { connected: false, state: 'expired' }, null),
-    'error',
-  )
-  assert.equal(
-    classifyChannelStatus(
-      { bound: true },
-      { connected: false, state: 'disabled', enabled: true, hasToken: true, lastError: 'boom' },
-      null,
-    ),
-    'error',
-  )
-  // A lastError on an UNCONFIGURED shell must not masquerade as a configured error.
-  assert.equal(
-    classifyChannelStatus(
-      { bound: true },
-      { connected: false, state: 'disabled', enabled: false, hasToken: false, lastError: 'stale' },
-      null,
-    ),
-    'setup_required',
-  )
-})
-check('classifyChannelStatus: configured + enabled === false → paused', () => {
-  assert.equal(
-    classifyChannelStatus(
-      { bound: true },
-      { connected: false, state: 'disabled', enabled: false, hasSecret: true },
-      null,
-    ),
-    'paused',
-  )
-  assert.equal(
-    classifyChannelStatus(
-      { bound: true },
-      { connected: false, state: 'disabled', enabled: false, appIdHint: 'cli_…1234' },
-      null,
-    ),
-    'paused',
-  )
-})
-check('classifyChannelStatus: unconfigured bound shell → setup_required, never connected', () => {
-  const status = classifyChannelStatus(
-    { bound: true, enabled: false, connected: false },
-    {
-      id: 'bot-a',
-      connected: false,
-      enabled: false,
-      state: 'disabled',
-      hasToken: false,
-      hasSecret: false,
-      hasAccount: false,
-      appIdHint: '',
-      tokenHint: '',
-      username: '',
-      maskedAccount: '',
-      phone: '',
-    },
-    null,
-  )
-  assert.equal(status, 'setup_required')
-  assert.notEqual(status, 'connected')
-})
-check('classifyChannelStatus: unconfigured QQ shell with masked appId placeholder → setup_required, not paused', () => {
-  const status = classifyChannelStatus(
-    { bound: true, enabled: false, connected: false },
-    {
-      id: 'bot-qq',
-      connected: false,
-      enabled: false,
-      state: 'disabled',
-      appId: '••••',
-      appIdHint: '',
-      hasSecret: false,
-    },
-    null,
-  )
-  assert.equal(status, 'setup_required')
-  assert.notEqual(status, 'paused')
-  // Masked placeholders with other glyphs must also never count as credentials.
-  assert.equal(
-    classifyChannelStatus(
-      { bound: true },
-      { connected: false, enabled: false, state: 'disabled', appId: '****', appIdHint: '', hasSecret: false },
-      null,
-    ),
-    'setup_required',
-  )
-})
-
-// ── pure QR builder: inline SVG path + 4-module quiet zone ───────────────────
-check('buildQrSvgPath: valid matrix produces offset path and 4-module quiet-zone viewBox', () => {
-  const shape = buildQrSvgPath({ size: 2, rows: ['10', '01'] })
-  assert.ok(shape, 'valid matrix must return a shape')
-  assert.equal(shape.viewBox, '0 0 10 10')
-  assert.equal(shape.path, 'M4 4h1v1h-1zM5 5h1v1h-1z')
-})
-check('buildQrSvgPath: null / invalid matrices return null', () => {
-  assert.equal(buildQrSvgPath(null), null)
-  assert.equal(buildQrSvgPath(undefined), null)
-  assert.equal(buildQrSvgPath({ size: 0, rows: [] }), null)
-  assert.equal(buildQrSvgPath({ size: 2, rows: ['10'] }), null)
-  assert.equal(buildQrSvgPath({ size: 2, rows: ['10', '2x'] }), null)
-  assert.equal(buildQrSvgPath({ size: 2, rows: ['1', '01'] }), null)
-})
-
-// ── static wiring: panel + LeftSidebar + BotConfigView ──────────────────────
-const panelSrc = read('bots', 'BotChannelsPanel.tsx')
-const sidebarSrc = read('layout', 'LeftSidebar.tsx')
 const configSrc = read('bots', 'BotConfigView.tsx')
-const i18nSrc = read('i18n', 'i18n.ts')
+const modelSrc = read('bots', 'botConfigModel.ts')
+const sidebarSrc = read('layout', 'LeftSidebar.tsx')
+const pluginsPanelSrc = read('plugins', 'PluginsPanel.tsx')
+const pluginConfigSrc = read('plugins', 'PluginConfigPage.tsx')
+const envSrc = read('env.d.ts')
+const slotRendererSrc = read('slots', 'createSlotRenderer.tsx')
 
-check('BotConfigView imports and mounts BotChannelsPanel (stub removed)', () => {
-  assert.match(configSrc, /import\s*\{\s*BotChannelsPanel\s*\}\s*from\s*'\.\/BotChannelsPanel'/)
-  assert.match(configSrc, /<BotChannelsPanel\s+botId=\{botId\}\s+locale=\{locale\}\s*\/>/)
-  assert.doesNotMatch(configSrc, /function\s+BotChannelsPanel\s*\(/)
+check('1 BotChannelsPanel.tsx is deleted', () => {
+  assert.equal(existsSync(join(HERE, 'BotChannelsPanel.tsx')), false, 'BotChannelsPanel.tsx is back')
 })
 
-check('BotChannelsPanel calls channels.service for all three shipped channels', () => {
-  assert.match(panelSrc, /window\.api\.channels\.service\(/)
-  for (const channel of ['qq', 'wechat', 'telegram']) {
-    assert.ok(panelSrc.includes(`'${channel}'`), `channel ${channel} missing`)
-  }
-  const required = [
-    ['qq pairStart', /runService<[^>]*>\('qq',\s*'pairStart'/],
-    ['qq pairPoll', /runService<[^>]*>\('qq',\s*'pairPoll'/],
-    ['qq pairCancel', /runService\('qq',\s*'pairCancel'/],
-    ['qq openPlatform', /runService\('qq',\s*'openPlatform'/],
-    ['qq botsUpdate', /runService\('qq',\s*'botsUpdate'/],
-    ['wechat loginStart', /runService<[^>]*>\('wechat',\s*'loginStart'/],
-    ['wechat status', /runService<[^>]*>\('wechat',\s*'status'/],
-    ['wechat pairingResult', /runService<[^>]*>\('wechat',\s*'pairingResult'/],
-    ['wechat pairCancel', /runService\('wechat',\s*'pairCancel'/],
-    ['wechat openLoginUrl', /runService\('wechat',\s*'openLoginUrl'/],
-    ['wechat logout', /runService\('wechat',\s*'logout'/],
-    ['wechat globalGet', /runService<[^>]*>\('wechat',\s*'globalGet'/],
-    ['wechat globalSet', /runService\('wechat',\s*'globalSet'/],
-    ['telegram openBotFather', /runService\('telegram',\s*'openBotFather'/],
-    ['telegram botsVerify', /runService<[^>]*>\(\s*'telegram',\s*'botsVerify'/],
-    ['telegram botsUpdate', /runService\('telegram',\s*'botsUpdate'/],
-  ]
-  for (const [label, re] of required) assert.match(panelSrc, re, `missing ${label}`)
+check("2 Bot Config model and view register no 'channels' tab", () => {
+  assert.doesNotMatch(modelSrc, /'channels'/, "botConfigModel still references 'channels'")
+  assert.doesNotMatch(configSrc, /BotChannelsPanel/, 'BotConfigView still imports/mounts BotChannelsPanel')
+  assert.doesNotMatch(configSrc, /tab === 'channels'/, "BotConfigView still renders the 'channels' branch")
+  // positive side: the Plugins tab keeps forwarding botId to PluginsPanel
+  assert.match(configSrc, /<PluginsPanel\s+botId=\{botId\}\s+onCreate=\{onCreatePlugin\}\s*\/>/)
 })
 
-check('pairCancel passes keepDraft: true for wechat', () => {
-  const hits = panelSrc.match(/pairCancel'[\s\S]{0,120}?keepDraft:\s*true/g) || []
-  assert.ok(hits.length >= 1, `expected wechat keepDraft cancel, found ${hits.length}`)
-  assert.match(panelSrc, /'wechat',\s*'pairCancel',\s*\{\s*botId:\s*accountId,\s*keepDraft:\s*true\s*\}/)
+check('3 LeftSidebar drops channel badge state, polling and subscription', () => {
+  assert.doesNotMatch(sidebarSrc, /api\.channels/, 'LeftSidebar still calls window.api.channels')
+  assert.doesNotMatch(sidebarSrc, /channelBadge/, 'channelBadge state/render still present')
+  assert.doesNotMatch(sidebarSrc, /statusForBot/, 'statusForBot polling still present')
+  assert.doesNotMatch(sidebarSrc, /ft-sidebar-channel-dot/, 'channel status dot class still present')
+  assert.doesNotMatch(sidebarSrc, /WechatOutlined|QqOutlined|SendOutlined|MessageOutlined/, 'channel icon imports remain')
+  assert.doesNotMatch(sidebarSrc, /nav\.botNoChannel/, 'sidebar still paints the no-channel badge copy')
+  // positive side: the rest of the sidebar survived
+  assert.match(sidebarSrc, /ft-sidebar-brand/)
+  assert.match(sidebarSrc, /groupByProject/)
+  assert.match(sidebarSrc, /ft-sidebar-nav/)
 })
 
-check('adopted pairings re-bind through channels.bind for wechat', () => {
-  assert.match(panelSrc, /adopted\s*===\s*true/)
-  assert.match(panelSrc, /window\.api\.channels\.bind\(\{\s*botId,\s*channel:\s*'wechat',\s*accountId:\s*adoptedId\s*\}\)/)
-})
-
-check('panel subscribes to channels.onChanged and unbind stops polling first', () => {
-  assert.match(panelSrc, /window\.api\.channels\.onChanged\?\.\(/)
-  const at = panelSrc.indexOf('const unbind = async')
-  const block = panelSrc.slice(at, at + 900)
-  assert.ok(block.indexOf('stopPollingRef.current?.()') >= 0, 'unbind must stop local polling')
-  assert.ok(
-    block.indexOf('stopPollingRef.current?.()') < block.indexOf('window.api.channels.unbind(botId)'),
-    'stop polling must run before unbind',
+check('4 PluginsPanel forwards botId into PluginConfigPage', () => {
+  assert.match(
+    pluginsPanelSrc,
+    /<PluginConfigPage\s+pluginId=\{selectedId\}\s+botId=\{botId\}\s+onBack=\{\(\)\s*=>\s*setSelectedId\(null\)\}\s*\/>/,
   )
 })
 
-check('QR is rendered as inline SVG with white quiet zone and black modules', () => {
-  assert.match(panelSrc, /<svg\b/)
-  assert.ok(panelSrc.includes('fill="#ffffff"'), 'white quiet-zone rect missing')
-  assert.ok(panelSrc.includes('fill="#000000"'), 'black modules missing')
-  assert.ok(panelSrc.includes('shapeRendering="crispEdges"'), 'crisp edges missing')
-  assert.ok(!panelSrc.includes('data:image/svg+xml'), 'never use a data URL SVG')
-  assert.ok(!panelSrc.includes('dangerouslySetInnerHTML'), 'never use innerHTML')
+check('5 PluginConfigPage forwards botId as plugin.config slot owner', () => {
+  assert.match(pluginConfigSrc, /botId\?: string/, 'optional botId prop missing')
+  assert.match(
+    pluginConfigSrc,
+    /<HostSlotOutlet[\s\S]{0,180}?name="plugin\.config"[\s\S]{0,180}?owner=\{botId \? \{ botId \} : undefined\}[\s\S]{0,120}?opts=\{\{ filterId: detail\.slug \}\}/,
+  )
+  // `owner` is spread verbatim onto the rendered slot component.
+  assert.match(slotRendererSrc, /\.\.\.owner,/)
+  assert.match(slotRendererSrc, /createElement\(Cmp,\s*\{/)
 })
 
-check('secret inputs use Input.Password and local secret state is cleared after save', () => {
-  assert.ok(panelSrc.includes('<Input.Password'), 'password input missing')
-  const secretSaveBlocks = [...panelSrc.matchAll(/setAppSecret\(''\)/g)]
-  assert.ok(secretSaveBlocks.length >= 1, 'qq must clear appSecret after save')
-  assert.match(panelSrc, /setToken\(''\)/)
-})
-
-check('channels:changed listeners never drop updates by comparing ev.botId to botId', () => {
-  // channels:service broadcasts the channel accountId (e.g. w2, b1) in payload.botId,
-  // which differs from the host botId (default or bot-<uuid>) — filtering would drop
-  // live service updates. Both listeners must reload unconditionally.
-  assert.doesNotMatch(panelSrc, /ev\??\.botId\s*&&\s*ev\.botId\s*!==\s*botId/)
-  assert.doesNotMatch(sidebarSrc, /ev\??\.botId\s*&&\s*ev\.botId\s*!==\s*botId/)
-  assert.match(panelSrc, /window\.api\.channels\.onChanged\?\.\([^)]*\)\s*=>\s*\{\s*void load\(true\)/)
-  assert.match(sidebarSrc, /window\.api\.channels\.onChanged\?\.\([^)]*\)\s*=>\s*\{\s*loadBadge\(\)/)
-})
-
-check('WechatConfig reads absolute expiresAt from loginStart and detects non-adopted scan confirmation', () => {
-  assert.match(panelSrc, /interface WechatLoginStart\s*\{[^}]*expiresAt\?:\s*number/)
-  assert.match(panelSrc, /Number\(res\.value\?\.expiresAt\)\s*\|\|/)
-  assert.match(panelSrc, /row\?\.connected === true && !qrSnap/)
-  assert.match(panelSrc, /lower\(pairValue\?\.status\) === 'confirmed' \|\| \(row\?\.connected === true && !qrSnap\)/)
-})
-
-check('Feishu / Lark channel UI is fully removed from BotChannelsPanel', () => {
-  assert.equal(panelSrc.includes('FeishuConfig'), false, 'FeishuConfig must be removed')
-  assert.equal(panelSrc.includes('bot.channels.setup.feishu'), false, 'setup.feishu copy must not be referenced')
-  assert.equal(panelSrc.includes('bot.channels.brand.feishu'), false, 'brand.feishu copy must not be referenced')
-  assert.equal(panelSrc.includes('bot.channels.brand.lark'), false, 'brand.lark copy must not be referenced')
-  assert.equal(panelSrc.includes('bot.channels.eventGuide'), false, 'eventGuide copy must not be rendered')
-  assert.equal(panelSrc.includes("openConsole('subscribe')"), false, 'subscribe console entry must be gone')
-  assert.equal(panelSrc.includes("'feishu'"), false, 'no feishu service wiring')
-})
-
-check('Signal channel UI is fully removed from BotChannelsPanel', () => {
-  for (const needle of [
-    'SignalConfig',
-    'SignalStatusValue',
-    'SignalPairingResult',
-    'SignalRuntimeLike',
-    'extractSignalQr',
-    'bot.channels.setup.signal',
-    'bot.channels.unsupportedRuntime',
-    'bot.channels.runtimeMissing',
-    'bot.channels.installRuntime',
-    'bot.channels.runtimeProgress',
-    'bot.channels.runtimeReady',
-    'bot.channels.scanToLink',
-    'bot.channels.adopted',
-    "'signal'",
-    'runtimeInstall',
+check('6 env.d.ts has no legacy channels host IPC block or channel view types', () => {
+  assert.doesNotMatch(envSrc, /\bchannels\s*:\s*\{/, 'Window.api.channels block still present')
+  for (const typeName of [
+    'ChannelStatusView',
+    'ChannelAccountView',
+    'ChannelCatalogRow',
+    'ChannelBindingRow',
+    'ChannelsStatusSnapshot',
+    'ChannelBotStatus',
+    'ChannelChangedEvent',
+    'ChannelOnboardingView',
   ]) {
-    assert.equal(panelSrc.includes(needle), false, `${needle} must be removed from BotChannelsPanel`)
+    assert.equal(envSrc.includes(typeName), false, `${typeName} still declared in env.d.ts`)
   }
-})
-
-check('unconfigured setup shows neutral Cancel; Unbind only exists when configured', () => {
-  const renderBoundAt = panelSrc.indexOf('const renderBound =')
-  const renderBoundEnd = panelSrc.indexOf('\n  return (\n', renderBoundAt)
-  assert.ok(renderBoundAt >= 0 && renderBoundEnd > renderBoundAt, 'renderBound block must be locatable')
-  const boundBlock = panelSrc.slice(renderBoundAt, renderBoundEnd)
-  const configuredAt = boundBlock.indexOf('{configured ? (')
-  const unbindAt = boundBlock.indexOf("t(locale, 'bot.channels.unbind')")
-  const cancelAt = boundBlock.indexOf("t(locale, 'common.cancel')")
-  assert.ok(configuredAt >= 0, 'header actions must branch on configured')
-  assert.ok(unbindAt > configuredAt, 'danger Unbind must render only in the configured branch')
-  assert.ok(cancelAt > configuredAt, 'neutral Cancel must render in the unconfigured branch')
-})
-
-check('config panel auto-collapses after bound + configured with an explicit toggle', () => {
-  assert.ok(panelSrc.includes('configExpanded'), 'configExpanded state missing')
-  assert.ok(panelSrc.includes('setConfigExpanded(false)'), 'auto-collapse must set configExpanded false')
-  assert.ok(panelSrc.includes("'bot.channels.expandConfig'"), 'expand label key missing')
-  assert.ok(panelSrc.includes("'bot.channels.collapseConfig'"), 'collapse label key missing')
-  assert.ok(panelSrc.includes('onPairedComplete'), 'pairing completion callback missing')
-  assert.ok(panelSrc.includes('changeSeq'), 'channels:changed changeSeq plumbing missing')
-})
-
-check('QR polls at 800ms and reacts immediately to channels:changed push updates', () => {
-  const poll800 = panelSrc.match(/flow\.every\([^\n]*,\s*800\)/g) || []
-  assert.ok(poll800.length >= 2, `expected 2 active QR 800ms polls, found ${poll800.length}`)
-  assert.equal(
-    /flow\.every\([^\n]*poll(?:Pair|Pairing)\([^\n]*,\s*(?:1500|2000)\)/.test(panelSrc),
-    false,
-    'legacy slow QR poll interval must be gone',
-  )
-  const changeReactions = panelSrc.match(/if \(changeSeq && changeSeq > 0 && pair\.active\)/g) || []
-  assert.ok(changeReactions.length >= 2, `expected 2 changeSeq push reactions, found ${changeReactions.length}`)
-  assert.match(panelSrc, /setChangeSeq\(\(n\) => n \+ 1\)/, 'onChanged subscription must bump changeSeq')
-})
-
-check('LeftSidebar suppresses badge for unconfigured bound shells', () => {
-  assert.ok(
-    sidebarSrc.includes('Array.isArray(value.accounts)'),
-    'sidebar badge must inspect statusForBot accounts before painting',
-  )
-  assert.ok(
-    sidebarSrc.includes('if (!configured)'),
-    'sidebar badge must clear when no account is configured yet',
-  )
-})
-
-check('new channel config keys exist in all 9 locales without lowercase brand', () => {
-  for (const key of ['bot.channels.expandConfig', 'bot.channels.collapseConfig', 'bot.channels.paired']) {
-    assert.ok(i18nSrc.includes(`| '${key}'`), `union missing ${key}`)
-    assert.ok(i18nSrc.split(`'${key}'`).length - 1 >= 3, `${key}: expected union + zh + en`)
-    for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
-      const dict = JSON.parse(read('i18n', 'locales', `${code}.json`))
-      assert.ok(typeof dict[key] === 'string' && dict[key].length > 0, `${code} missing ${key}`)
-      assert.ok(!dict[key].includes('fatiao'), `${code} ${key} uses lowercase fatiao`)
-    }
-  }
-})
-
-check('LeftSidebar subscribes to channels.onChanged and maps icons per channel', () => {
-  assert.match(sidebarSrc, /window\.api\.channels\.onChanged\?\.\(/)
-  assert.ok(sidebarSrc.includes('WechatOutlined'), 'WechatOutlined missing')
-  assert.ok(sidebarSrc.includes('QqOutlined'), 'QqOutlined missing')
-  assert.ok(sidebarSrc.includes('SendOutlined'), 'SendOutlined missing')
-  assert.ok(sidebarSrc.includes('MessageOutlined'), 'MessageOutlined missing')
-  assert.match(sidebarSrc, /channelBadge\.channel === 'wechat'/)
-  assert.match(sidebarSrc, /channelBadge\.channel === 'qq'/)
-  assert.match(sidebarSrc, /channelBadge\.channel === 'telegram'/)
-  assert.match(sidebarSrc, /connected:\s*value\.connected === true/)
-  assert.ok(sidebarSrc.includes('ft-sidebar-channel-dot'), 'status dot class missing')
-  assert.ok(sidebarSrc.includes('is-connected'), 'connected dot class missing')
-  assert.ok(!sidebarSrc.includes('<WechatOutlined /> {channelLabel}'), 'hardcoded WeChat badge must stay gone')
-})
-
-// ── 9-locale parity for every key the panel uses ────────────────────────────
-const usedKeys = new Set([...panelSrc.matchAll(/'(bot\.channels\.[A-Za-z0-9_.]+)'/g)].map((m) => m[1]))
-for (const k of [
-  'bot.channels.status.connected', 'bot.channels.status.waiting_qr',
-  'bot.channels.status.connecting', 'bot.channels.status.error', 'bot.channels.status.paused',
-  'bot.channels.status.setup_required', 'bot.channels.setup.qq',
-  'bot.channels.setup.wechat', 'bot.channels.setup.telegram',
-]) usedKeys.add(k)
-assert.ok(usedKeys.size > 50, `expected many channel keys, found ${usedKeys.size}`)
-
-check('every used key exists in MessageKey union, zh and en', () => {
-  for (const key of usedKeys) {
-    assert.ok(i18nSrc.includes(`| '${key}'`), `union missing ${key}`)
-    const hits = i18nSrc.split(`'${key}'`).length - 1
-    assert.ok(hits >= 3, `${key}: expected union + zh + en, found ${hits}`)
-  }
-})
-check('all 7 shipped locale packs translate every used channel key', () => {
-  for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
-    const dict = JSON.parse(read('i18n', 'locales', `${code}.json`))
-    for (const key of usedKeys) {
-      assert.ok(typeof dict[key] === 'string' && dict[key].length > 0, `${code} missing ${key}`)
-      assert.ok(!dict[key].includes('fatiao'), `${code} ${key} uses lowercase fatiao`)
-    }
-  }
-})
-check('all 6 original bot.channels.* keys survived', () => {
-  for (const key of [
-    'bot.channels.empty', 'bot.channels.bind', 'bot.channels.bound',
-    'bot.channels.bindFailed', 'bot.channels.unbind', 'bot.channels.unbound',
-  ]) {
-    assert.ok(i18nSrc.includes(`| '${key}'`), `union missing ${key}`)
-    for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
-      const dict = JSON.parse(read('i18n', 'locales', `${code}.json`))
-      assert.ok(typeof dict[key] === 'string' && dict[key].length > 0, `${code} missing ${key}`)
-    }
-  }
+  // positive side: sibling host API groups survived
+  assert.match(envSrc, /bots:\s*\{/)
+  assert.match(envSrc, /a2a:\s*\{/)
 })
 
 console.log(`\nbots/botChannelsUi.selfcheck: ${passed} passed, ${failed} failed`)

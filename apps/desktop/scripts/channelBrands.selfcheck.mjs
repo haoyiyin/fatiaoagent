@@ -1,19 +1,19 @@
 #!/usr/bin/env node
-// channelBrands.selfcheck — shipped channel catalog lock after removing Feishu/Lark.
+// channelBrands.selfcheck — the channel catalog boundary after Lane 1A.
 //
-// The host ships exactly three channel adapters now (`qq`, `telegram`, `wechat`).
-// The Feishu/Lark twin and the Signal adapter are gone. This file locks:
+// External IM channels (QQ / Telegram / WeChat / Feishu / Signal …) are plugin
+// packs now. The host exposes a protocol-agnostic bridge only, so this lock pins:
 //
-//   (a) the old standalone pack directories AND the removed `feishu/` adapter
-//       directory no longer exist;
+//   (a) no channel pack and no removed adapter (feishu / signal) ships in the
+//       desktop resources or the channel bridge directory;
 //   (b) no Feishu/Lark service host or `lark-channel` reference survives in
 //       source / scripts / resources (this file excepted);
-//   (c) staticChannels / manager / sessiontitle / CONTRACT no longer carry
-//       feishu/lark entries;
-//   (d) registry discovery finds exactly the three adapters, id === directory;
-//   (e) session ids come from one producer (`sessionmap-core.js`,
-//       `plugin_sess_bot_`) and every room key embeds the channel, so two
-//       channels never collide.
+//   (c) the channel bridge carries no per-brand code — it validates a short
+//       channel id and nothing else;
+//   (d) the retired host channel tree (registry / manager / staticChannels /
+//       sessionmap) is gone, including its session-id producer;
+//   (e) channel ids cannot collide by accident: the bridge rejects duplicates
+//       from another pack.
 //
 // Run: node --import tsx apps/desktop/scripts/channelBrands.selfcheck.mjs
 
@@ -25,11 +25,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = join(HERE, '..', '..', '..')
 const PACKS_DIR = join(REPO, 'apps', 'desktop', 'resources', 'plugins')
-// #251: the `agents` pack is gone; its adapters are host code. Same guards, new home.
 const PACK = join(REPO, 'apps', 'desktop', 'src', 'main', 'bots', 'channels')
 const SELF = fileURLToPath(import.meta.url)
-const CHANNEL_IDS = ['qq', 'telegram', 'wechat']
-
 const OLD_PACKS = ['wechat-channel', 'telegram-channel', 'qq-channel', 'feishu-channel', 'signal-channel', 'lark-channel']
 
 let passed = 0
@@ -42,17 +39,15 @@ function ok(cond, name) {
     fails.push(name)
   }
 }
-
-const read = (rel) => {
+const read = (abs) => {
   try {
-    return readFileSync(join(PACK, rel), 'utf8')
+    return readFileSync(abs, 'utf8')
   } catch {
     return ''
   }
 }
 const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
 
-/** Files under a root with the given extensions, skipping node_modules/out/dist. */
 function walk(dir, exts, out = []) {
   let entries
   try {
@@ -75,13 +70,19 @@ function walk(dir, exts, out = []) {
   return out
 }
 
-// ── (a) the old packs + the removed feishu adapter are gone ────────────────
+// ── (a) no channel pack or removed adapter is bundled ──────────────────────
 
 for (const slug of OLD_PACKS) {
-  ok(!statSync(join(PACKS_DIR, slug), { throwIfNoEntry: false }), `no ${slug} directory in resources/plugins`)
+  ok(!existsSync(join(PACKS_DIR, slug)), `no ${slug} directory in resources/plugins`)
 }
-ok(!existsSync(join(PACK, 'feishu')), 'the removed feishu adapter directory must not exist')
-ok(!existsSync(join(PACK, 'signal')), 'the removed signal adapter directory must not exist')
+for (const dir of ['qq', 'telegram', 'wechat', 'feishu', 'signal', 'shared']) {
+  ok(!existsSync(join(PACK, dir)), `the host must not bundle a ${dir}/ channel adapter`)
+}
+for (const file of ['registry.js', 'manager.ts', 'staticChannels.ts', 'sessionmap-core.js', 'sessiontitle.js', 'channelCopy.js', 'CONTRACT.md']) {
+  ok(!existsSync(join(PACK, file)), `retired host channel file ${file} must stay deleted`)
+}
+
+// ── (b) no deleted twin references survive ─────────────────────────────────
 
 {
   const roots = [
@@ -96,95 +97,61 @@ ok(!existsSync(join(PACK, 'signal')), 'the removed signal adapter directory must
   for (const root of roots) {
     for (const file of walk(root, ['.js', '.mjs', '.cjs', '.ts', '.tsx', '.json'])) {
       if (file === SELF) continue // this lock names the deleted twin on purpose
-      let text
-      try {
-        text = readFileSync(file, 'utf8')
-      } catch {
-        continue
-      }
-      if (text.includes('lark-channel')) offenders.push(file.replace(REPO + '/', ''))
+      if (read(file).includes('lark-channel')) offenders.push(file.slice(REPO.length + 1))
     }
   }
   ok(offenders.length === 0, `references to the deleted twin survive:\n    ${offenders.join('\n    ')}`)
 }
 
-// ── (b) no Feishu/Lark service hosts survive ───────────────────────────────
+// ── (c) no Feishu/Lark service host in the bridge ──────────────────────────
 
 {
   const HOSTS = [/open\.feishu\.cn/, /open\.larksuite\.com/, /accounts\.feishu\.cn/, /accounts\.larksuite\.com/]
   const offenders = []
-  for (const file of walk(PACK, ['.js'])) {
-    const rel = file.slice(PACK.length + 1)
-    if (rel.endsWith('.selfcheck.mjs')) continue
-    const src = stripComments(readFileSync(file, 'utf8'))
+  for (const file of walk(PACK, ['.js', '.ts', '.mjs'])) {
+    if (file.endsWith('.selfcheck.mjs')) continue
+    const src = stripComments(read(file))
     for (const re of HOSTS) {
-      if (re.test(src)) offenders.push(`${rel} (${re})`)
+      if (re.test(src)) offenders.push(`${file.slice(PACK.length + 1)} (${re})`)
     }
   }
   ok(offenders.length === 0, `Feishu/Lark service hosts must be gone:\n    ${offenders.join('\n    ')}`)
+  const bridge = stripComments(read(join(REPO, 'apps', 'desktop', 'src', 'main', 'plugins', 'hostBridge.ts')))
+  ok(/CHANNEL_ID_RE = \/\^\[a-z0-9\]\[a-z0-9_-\]\{0,31\}\$\//.test(bridge), 'the bridge accepts only a short channel id')
+  ok(!/qq|telegram|wechat|feishu|lark/i.test(bridge.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')), 'the bridge carries no per-brand code')
 }
 
-// ── (c) static lists / labels / contract carry only the three channels ──────
+// ── (d) the retired session-id producer is gone ────────────────────────────
 
 {
-  for (const rel of ['staticChannels.ts', 'manager.ts', 'sessiontitle.js', 'channelset.js', 'CONTRACT.md']) {
-    const src = read(rel)
-    ok(src !== '', `${rel} must exist`)
-    ok(!/feishu|\blark\b/i.test(src), `${rel} must not mention feishu/lark`)
-  }
-  const statics = read('staticChannels.ts')
-  for (const id of CHANNEL_IDS) {
-    ok(new RegExp(`from '\\./${id}/index\\.js'`).test(statics), `staticChannels.ts imports ./${id}/index.js`)
-  }
-  ok(!/\.\/feishu\/index\.js/.test(statics), 'staticChannels.ts must not import the removed feishu adapter')
-}
-
-// ── (d) registry discovery finds exactly the three adapters ─────────────────
-
-{
-  const { discoverChannels } = await import(pathToFileURL(join(PACK, 'registry.js')).href)
-  const modules = await discoverChannels(PACK, { log: () => {} })
-  ok(
-    JSON.stringify([...modules.keys()].sort()) === JSON.stringify(CHANNEL_IDS),
-    `discovered channels must be ${CHANNEL_IDS.join(', ')}`,
+  ok(!existsSync(join(PACK, 'sessionmap-core.js')), 'sessionmap-core.js must stay deleted')
+  // No host module may recreate a channel-scoped session id prefix.
+  const offenders = walk(join(REPO, 'apps', 'desktop', 'src', 'main'), ['.ts', '.js']).filter((file) =>
+    /plugin_sess_(?!bot_)/.test(stripComments(read(file))),
   )
-  for (const [id, mod] of modules) {
-    ok(mod.id === id, `${id}: module id must equal the directory`)
-    ok(typeof mod.createRuntime === 'function', `${id}: createRuntime missing`)
-    ok(mod.label && typeof mod.label.zh === 'string' && typeof mod.label.en === 'string', `${id}: bilingual label missing`)
-  }
+  ok(offenders.length === 0, 'no host module may build an old per-channel session prefix')
 }
 
-// ── (e) one session-id producer, channel-scoped room keys ────────────────────
+// ── (e) channel ids are exclusive across packs ─────────────────────────────
 
 {
-  const core = read('sessionmap-core.js')
-  ok(/plugin_sess_bot_\$\{hash\.slice\(0, 16\)\}/.test(core), 'sessionmap-core derives plugin_sess_bot_<hash>')
-  ok(
-    /return \[str\(botId\), str\(channel\), str\(accountId\), str\(peerKey\)\]\.join\('\|'\)/.test(core),
-    'the room key embeds bot + channel + account + peer',
+  const { createHostBridge, disposePackBackend, getRegisteredChannelAdapter } = await import(
+    pathToFileURL(join(REPO, 'apps', 'desktop', 'src', 'main', 'plugins', 'hostBridge.ts')).href
   )
-  {
-    const { roomKeyFor } = await import(pathToFileURL(join(PACK, 'sessionmap-core.js')).href)
-    ok(roomKeyFor('a1', 'telegram', 'a1', 'peer') === ['a1', 'telegram', 'a1', 'peer'].join('|'), 'room keys are byte-identical to the pack-era spelling')
+  const a = createHostBridge('brand-a', null)
+  const b = createHostBridge('brand-b', null)
+  a.registerChannel({ id: 'qq', promptAppendix: 'A' })
+  ok(getRegisteredChannelAdapter('qq')?.promptAppendix === 'A', 'the bridge resolves a registered channel')
+  let threw = false
+  try {
+    b.registerChannel({ id: 'qq', promptAppendix: 'B' })
+  } catch (error) {
+    threw = /already registered by pack 'brand-a'/.test(String(error?.message ?? error))
   }
-  const offenders = []
-  for (const file of walk(PACK, ['.js'])) {
-    if (file.endsWith('.selfcheck.mjs')) continue
-    const rel = file.slice(PACK.length + 1)
-    if (rel === 'sessionmap-core.js') continue
-    const src = stripComments(readFileSync(file, 'utf8'))
-    if (/plugin_sess_(?!bot_)/.test(src)) offenders.push(rel)
-  }
-  ok(offenders.length === 0, `no file may build an old per-channel session prefix:\n    ${offenders.join('\n    ')}`)
-
-  const { newSessionId, roomKeyFor } = await import(pathToFileURL(join(PACK, 'sessionmap-core.js')).href)
-  const ids = new Set()
-  for (const channel of CHANNEL_IDS) {
-    ids.add(newSessionId(roomKeyFor('a1', channel, 'b1', 'peer')))
-  }
-  ok(ids.size === CHANNEL_IDS.length, 'the same peer yields three different session ids (one per channel)')
-  ok(/^plugin_sess_bot_[0-9a-f]{16}$/.test(newSessionId('a1|telegram|b1|peer')), 'session ids use the new single prefix')
+  ok(threw, 'a second pack cannot claim the same channel id')
+  await disposePackBackend('brand-a')
+  ok(getRegisteredChannelAdapter('qq') === undefined, 'disposing the pack drops its channel')
+  await disposePackBackend('brand-b')
 }
 
 // Keep one disposable temp fixture to prove temp-dir handling stays healthy.

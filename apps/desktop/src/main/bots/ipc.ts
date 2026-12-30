@@ -29,8 +29,8 @@
 //   · deleteSessions — real: session store index → `deleteSessionDir` (finality)
 //   · cleanupSearchAndArtifacts — real: artifact cards + their search rows
 //   · stopCronJobs — real: the automation pack's own job store
-//   · disconnectChannels — real since #251: `bots/channels/manager` stops the bot's
-//     external channels and purges the credentials stored for it
+//   · disconnectChannels — real since Lane 1A: broadcasts `bot-deleted` so every
+//     loaded channel plugin stops that bot's accounts and purges its own state
 
 import { mkdirSync } from 'node:fs'
 import { dialog, ipcMain, type BrowserWindow } from 'electron'
@@ -68,6 +68,7 @@ import {
 /** Event shape for bot lifecycle changes. */
 export type BotChangeEvent = { kind: 'created' | 'updated' | 'deleted'; botId: string }
 import { cancelBotRuns, cleanupBotSearchAndArtifacts, deleteBotSessions, disconnectChannels, setBotsDataRoot, stopCronJobs } from './hooks'
+import { emitHostLifecycle } from '../plugins/hostBridge'
 import { deleteSessionAssets } from '../artifact/store'
 import { setSessionModelOverride } from '../session/store'
 import {
@@ -641,6 +642,12 @@ export function registerBotsIpc(
       }
       // #259 — keep the rail / sidebar live for updates made outside the modal.
       emitBotChangeEvent({ kind: 'profile', botId: record.id, action: 'bot.update' })
+      // Channel packs keep their own per-bot accounts; a rename / avatar change
+      // must reach them without an app restart. Fire-and-forget: a pack failure
+      // must never fail the update.
+      void emitHostLifecycle({ type: 'bot-updated', botId: record.id }).catch((err) =>
+        console.error('[bots] bot-updated lifecycle failed:', err),
+      )
       return success(record)
     } catch (error) {
       return storeFailure(error)

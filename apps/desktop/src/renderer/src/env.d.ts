@@ -405,108 +405,6 @@ interface A2aTrace extends A2aTraceRef {
   createdAt: number
 }
 
-// Channels (#251) — the retired `agents` pack's five adapters, now host code.
-// Everything below is the SANITIZED view: no token, secret or cookie is ever in
-// these shapes (main drops secret-shaped keys before replying).
-interface ChannelLabel {
-  zh: string
-  en: string
-}
-
-interface ChannelCatalogRow {
-  channel: string
-  label: ChannelLabel
-  caps: Record<string, unknown>
-}
-
-interface ChannelAccountView {
-  id: string
-  label: string
-  enabled: boolean
-  connected: boolean
-  startedAt: number
-  queue: number
-  state: string
-  brand: string
-  agentId: string
-  lastError: string
-  lastErrorAt: number
-  lastInboundAt: number
-  hasToken?: boolean
-  hasSecret?: boolean
-  hasAccount?: boolean
-  username?: string
-  phone?: string
-  maskedAccount?: string
-  appIdHint?: string
-  tokenHint?: string
-  dmPolicy?: string
-  allowedUserIds?: string[]
-  denied?: Record<string, unknown> | null
-  deniedPreview?: string
-  setupCheck?: Record<string, unknown> | null
-  hint?: string
-  paired?: boolean
-}
-
-interface ChannelStatusView {
-  channel: string
-  label: ChannelLabel
-  caps: Record<string, unknown>
-  enabled: boolean
-  connected: number
-  accountCount: number
-  outbox: number
-  totalPeers: number
-  error: string
-  accounts: ChannelAccountView[]
-}
-
-interface ChannelBindingRow {
-  botId: string
-  channel: string
-  accountId: string
-}
-
-interface ChannelsStatusSnapshot {
-  enabled: boolean
-  channels: ChannelStatusView[]
-  bindings: ChannelBindingRow[]
-  events: unknown[]
-}
-
-interface ChannelBotStatus {
-  botId: string
-  bound: boolean
-  channel: string
-  accountId: string
-  enabled: boolean
-  connected: boolean
-  label: ChannelLabel
-  accounts: ChannelAccountView[]
-}
-
-interface ChannelChangedEvent {
-  kind: string
-  botId?: string
-  channel?: string
-}
-
-interface ChannelOnboardingView {
-  botId: string
-  channel: string
-  accountId: string
-  done: boolean
-  pending: boolean
-  step: string
-  locale: string
-  question: string
-  resolution: string[]
-  nextQuestion: string
-  nextResolution: string[]
-  options: string[]
-}
-
 type DesktopViewConnectionState = 'disconnected' | 'connecting' | 'observing' | 'takeover'
 type DesktopViewControlOwner = 'none' | 'agent' | 'user'
 interface DesktopViewState {
@@ -1426,27 +1324,6 @@ interface Window {
         maxHops?: number
         timeoutMs?: number
       }) => Promise<BotResult<{ reply: string; targetBotId: string; trace: A2aTrace }>>
-    }
-    // Channels (#251) — a bot and its external channel are one entity, so every
-    // call takes a host `botId`. `service` is method-allowlisted in main.
-    channels: {
-      catalog: () => Promise<BotResult<ChannelCatalogRow[]>>
-      status: () => Promise<BotResult<ChannelsStatusSnapshot>>
-      statusForBot: (id: string) => Promise<BotResult<ChannelBotStatus>>
-      accounts: (channel: string) => Promise<BotResult<{ channel: string; accounts: ChannelAccountView[] }>>
-      bind: (input: { botId: string; channel: string; brand?: string; accountId?: string }) => Promise<
-        BotResult<ChannelBindingRow>
-      >
-      unbind: (id: string) => Promise<BotResult<ChannelBindingRow>>
-      setEnabled: (enabled: boolean) => Promise<BotResult<{ enabled: boolean }>>
-      service: (channel: string, method: string, args?: unknown) => Promise<BotResult<unknown>>
-      onboarding: (id: string) => Promise<BotResult<ChannelOnboardingView>>
-      onboardingStart: (id: string, locale?: string) => Promise<BotResult<ChannelOnboardingView>>
-      onboardingAnswer: (
-        id: string,
-        answer: { name?: string; persona?: string },
-      ) => Promise<BotResult<{ bot: BotRecord; onboardingDone: boolean; onboardingStep: string; view: ChannelOnboardingView }>>
-      onChanged: (cb: (payload: ChannelChangedEvent) => void) => () => void
     }
   }
 }
