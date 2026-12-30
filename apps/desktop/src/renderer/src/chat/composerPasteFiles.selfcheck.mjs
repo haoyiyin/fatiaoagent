@@ -14,6 +14,7 @@
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { pastedFileList } from './composerPasteFiles.ts'
+import { dropRemovedStaged } from './dropStagedUpload.ts'
 
 let checks = 0
 let failed = 0
@@ -100,6 +101,76 @@ check('pastedFileList: a named CJK image keeps its name byte-for-byte', () => {
   assert.equal(out[0].name, '截图 2026-10-30 12.00.00.png')
 })
 
+check('pastedFileList: Chromium generic clipboard image names become pasted-<HHMMSS>.<ext>', () => {
+  const cases = [
+    ['image.png', 'image/png', 'png'],
+    ['image.jpg', 'image/jpeg', 'jpg'],
+    ['image.webp', 'image/webp', 'webp'],
+    ['IMAGE.PNG', 'image/png', 'png'],
+    ['blob', 'image/png', 'png'],
+  ]
+  for (const [name, type, ext] of cases) {
+    const out = pastedFileList([new File([new Uint8Array([1])], name, { type })], T)
+    assert.equal(out.length, 1, name)
+    assert.match(out[0].name, new RegExp(`^pasted-\\d{6}\\.${ext}$`), name)
+  }
+})
+
+check('pastedFileList: two generic image.png in one paste get distinct names', () => {
+  const a = new File([new Uint8Array([1])], 'image.png', { type: 'image/png' })
+  const b = new File([new Uint8Array([2])], 'image.png', { type: 'image/png' })
+  const out = pastedFileList([a, b], T)
+  assert.equal(out.length, 2)
+  assert.match(out[0].name, /^pasted-\d{6}\.png$/)
+  assert.match(out[1].name, /^pasted-\d{6}-2\.png$/)
+})
+
+check('pastedFileList: separate same-second pastes with existingNames get distinct names', () => {
+  const first = pastedFileList([new File([new Uint8Array([1])], 'image.png', { type: 'image/png' })], T)
+  assert.equal(first.length, 1)
+  const second = pastedFileList(
+    [new File([new Uint8Array([2])], 'image.png', { type: 'image/png' })],
+    T,
+    [first[0].name.toUpperCase()],
+  )
+  assert.equal(second.length, 1)
+  assert.match(first[0].name, /^pasted-\d{6}\.png$/)
+  assert.match(second[0].name, /^pasted-\d{6}-2\.png$/)
+})
+
+check('pastedFileList: generic name carrying an OS .path stays verbatim', () => {
+  const f = new File([new Uint8Array([1])], 'image.png', { type: 'image/png' })
+  Object.defineProperty(f, 'path', { value: '/tmp/image.png' })
+  const out = pastedFileList([f], T)
+  assert.equal(out.length, 1)
+  assert.equal(out[0].name, 'image.png')
+})
+
+check('pastedFileList: non-image named image.txt stays verbatim', () => {
+  const txt = new File(['hello'], 'image.txt', { type: 'text/plain' })
+  const out = pastedFileList([txt], T)
+  assert.equal(out.length, 1)
+  assert.equal(out[0].name, 'image.txt')
+})
+
+check('dropRemovedStaged keeps a relPath still referenced by a remaining chip', () => {
+  const calls = []
+  const prevWindow = globalThis.window
+  globalThis.window = { api: { dropStagedUpload: (arg) => calls.push(arg) } }
+  try {
+    const a = { id: 'a', name: 'image.png', relPath: 'uploads/image.png', size: 1 }
+    const b = { id: 'b', name: 'image.png', relPath: 'uploads/image.png', size: 1 }
+    dropRemovedStaged('sess-1', [a, b], [b])
+    assert.equal(calls.length, 0, 'shared relPath must not be dropped while kept chip references it')
+    dropRemovedStaged('sess-1', [b], [])
+    assert.equal(calls.length, 1, 'sole reference removal drops the staged file')
+    assert.equal(calls[0].relPath, 'uploads/image.png')
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window
+    else globalThis.window = prevWindow
+  }
+})
+
 // ── KbChipInput.handlePaste ───────────────────────────────────────────────────
 check('handlePaste hands files to onPasteFiles and preventDefaults only when it acts', () => {
   const body = block(chipSrc, 'const handlePaste = useCallback')
@@ -136,7 +207,8 @@ check('ChatComposer: ONE attachFiles helper, reached from drop and paste', () =>
   const paste = block(composerSrc, 'const handlePasteFiles = useCallback')
   assert.match(drop, /attachFiles\(e\.dataTransfer\.files\)/, 'handleDrop goes through attachFiles')
   assert.match(paste, /attachFiles\(pasted\)/, 'paste goes through attachFiles')
-  assert.match(paste, /pastedFileList\(files\)/, 'paste filters/sanitises via the pure helper')
+  assert.match(paste, /pastedFileList\(files\b/, 'paste filters/sanitises via the pure helper')
+  assert.match(paste, /existingNames/, 'paste passes current attachment names into the helper')
   assert.ok(
     !/sessionIngestFiles/.test(drop) && !/sessionIngestFiles/.test(paste),
     'neither call site kept its own copy of the ingest logic',

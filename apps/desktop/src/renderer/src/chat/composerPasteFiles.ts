@@ -25,30 +25,54 @@ function extOf(type: string): string {
 }
 
 /**
- * Attachable clipboard files. A clipboard image may arrive with `name === ''`
- * (Chromium does that for some screenshot sources); ingest cannot store an unnamed
- * file, so it becomes `pasted-<HHMMSS>.<ext>`. A real name is kept verbatim (CJK
- * included) — the reserved-name and length guards live in `main/session/ingest.ts`.
- * A nameless file of unknown type is left out: ingest would have to invent an
- * extension, and guessing wrong on a binary is worse than dropping it.
+ * Chromium delivers clipboard screenshots with a synthetic placeholder name like
+ * `image.png` (not `""`). Treat those as anonymous bitmaps, but keep a real OS
+ * file path or a real user filename (screen.png, 截图 …) untouched.
  */
-export function pastedFileList(files: ArrayLike<File>, now: number = Date.now()): File[] {
+export function isGenericClipboardImageName(file: File): boolean {
+  const rawPath = (file as File & { path?: unknown }).path
+  if (typeof rawPath === 'string' && rawPath.trim() !== '') return false
+  if (!extOf(file.type)) return false
+  const trimmed = file.name.trim()
+  return trimmed === '' || /^(image|blob)(\.[a-z0-9]+)?$/i.test(trimmed)
+}
+
+/**
+ * Attachable clipboard files. Clipboard images may arrive with `name === ''` or a
+ * synthetic Chromium name (`image.png`); ingest cannot store an unnamed file, so
+ * those become `pasted-<HHMMSS>.<ext>` (deduped against names already in the
+ * composer too). A real name is kept verbatim (CJK included) — the reserved-name
+ * and length guards live in `main/session/ingest.ts`. A nameless file of unknown
+ * type is left out: ingest would have to invent an extension, and guessing wrong
+ * on a binary is worse than dropping it.
+ */
+export function pastedFileList(
+  files: ArrayLike<File>,
+  now: number = Date.now(),
+  existingNames?: Iterable<string>,
+): File[] {
   const out: File[] = []
   const used = new Set<string>()
+  for (const existing of existingNames ?? []) {
+    const trimmed = String(existing).trim()
+    if (trimmed) used.add(trimmed.toLowerCase())
+  }
   const stamp = new Date(now).toTimeString().slice(0, 8).replace(/:/g, '')
   for (const file of Array.from(files)) {
-    if (file.name.trim()) {
-      out.push(file)
+    if (!isGenericClipboardImageName(file)) {
+      const trimmed = file.name.trim()
+      if (trimmed) {
+        used.add(trimmed.toLowerCase())
+        out.push(file)
+      }
       continue
     }
     const ext = extOf(file.type)
     if (!ext) continue
     const base = `pasted-${stamp}`
-    // ponytail: dedupe is per paste; two pastes in the same second can still collide
-    // and ingest renames the second one. Upgrade only if a real file is overwritten.
     let name = `${base}.${ext}`
-    for (let n = 2; used.has(name); n++) name = `${base}-${n}.${ext}`
-    used.add(name)
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base}-${n}.${ext}`
+    used.add(name.toLowerCase())
     out.push(new File([file], name, { type: file.type, lastModified: now }))
   }
   return out

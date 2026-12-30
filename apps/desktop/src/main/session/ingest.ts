@@ -1,7 +1,7 @@
 // Node-pure file ingest — no electron import so it can be unit-selfchecked (S5).
 // Lifted from sessionIpc's session:uploadFiles loop, minus the open-dialog part.
 import { basename, join, sep } from 'node:path'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 
 import { importSessionCwdFile } from '../artifact/tools'
 import { ensureSessionDir } from './store'
@@ -239,6 +239,16 @@ export function duplicateFileWarning(name: string): UploadWarningEnvelope {
   return uploadWarning(UPLOAD_WARN_DUPLICATE, { name })
 }
 
+/** Build a collision-suffixed upload name while respecting MAX_UPLOAD_NAME_CHARS. */
+export function suffixedUploadName(stem: string, ext: string, n: number): string {
+  const tag = `_${n}`
+  const suffix = `${tag}${ext}`
+  const room = MAX_UPLOAD_NAME_CHARS - suffix.length
+  if (room > 0) return `${stem.slice(0, room)}${suffix}`
+  const extBudget = Math.max(0, MAX_UPLOAD_NAME_CHARS - tag.length)
+  return `${tag}${ext.slice(0, extBudget).replace(/[. ]+$/, '')}`
+}
+
 /**
  * Attach artifact cards to files a PLUGIN already wrote into the session (channel
  * packs, automation): the file is on disk under the session dir, so this only runs
@@ -382,42 +392,22 @@ export async function ingestSessionFiles(
       const samePath = join(uploadsDir, name)
       if (existsSync(samePath)) {
         try {
-          const prev = readFileSync(samePath)
-          if (prev.length === f.bytes.length && prev.equals(Buffer.from(f.bytes))) {
-            // Identical bytes already staged in this session: dedupe within the
-            // batch (contract pinned by uploadWarnings/ingest selfchecks).
-            warnings.push(duplicateFileWarning(name))
-            continue
-          }
-          // Same name, different bytes (user re-attached after editing the file):
-          // refresh the staged copy in place instead of minting `name_1` — the
-          // composer chip points at uploads/<name> for the new turn.
-          const dest = join(uploadsDir, name)
-          try {
-            writeFileSync(dest, f.bytes)
-          } catch (err) {
-            await rollback()
-            const nameProblem = isUploadPathError(err)
-            return {
-              ok: false,
-              ...uploadFailure(
-                nameProblem ? UPLOAD_ERR_NAME_UNUSABLE : UPLOAD_ERR_FAILED,
-                nameProblem
-                  ? { name: clipUploadName(name), reason: UPLOAD_NAME_REASON_WRITE_FAILED }
-                  : { reason: pathFreeUploadReason(err) },
-              ),
+          if (statSync(samePath).size === f.bytes.length) {
+            const prev = readFileSync(samePath)
+            if (prev.length === f.bytes.length && prev.equals(Buffer.from(f.bytes))) {
+              // Identical bytes already staged in this session: dedupe within the
+              // batch (contract pinned by uploadWarnings/ingest selfchecks).
+              warnings.push(duplicateFileWarning(name))
+              continue
             }
           }
-          writtenThisBatch.push(dest)
-          out.push({ name, relPath: `uploads/${name}`, size })
-          continue
         } catch {
           /* unreadable previous copy — fall through to the suffix path */
         }
       }
       let n = 1
       while (existsSync(join(uploadsDir, finalName))) {
-        finalName = `${stem}_${n}${ext}`
+        finalName = suffixedUploadName(stem, ext, n)
         n++
       }
 
