@@ -3,7 +3,7 @@
 // or the owning bot's memory dir, so one bot's consolidation never touches another's
 // transcripts, facts, core memory or suggestions.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { scanMemoryContent } from './contentScanner'
@@ -49,6 +49,10 @@ export const CORE_PRESSURE_RATIO = 0.85
 export const STALE_AGE_DAYS = 45
 export const REJECTION_COOLDOWN_DAYS = 30
 export const MAX_CONSOLIDATION_LOG_ENTRIES = 50
+/** Default daily auto-consolidation time (local wall clock). */
+export const DEFAULT_CONSOLIDATION_DAILY_AT = '03:00'
+/** One JSON file per bot memory dir holding its auto-consolidation schedule. */
+export const CONSOLIDATION_SCHEDULE_FILE = 'consolidation-schedule.json'
 
 const DAY_MS = 86_400_000
 const CONSOLIDATION_LOG_FILE = 'CONSOLIDATION.md'
@@ -112,6 +116,143 @@ export interface ConsolidationCycleResult {
   suggestionsCreated: number
   suggestionCount: number
   stats: Record<string, unknown>
+}
+
+export interface ConsolidationScheduleConfig {
+  enabled: boolean
+  dailyAt: string
+}
+
+export interface UpdateConsolidationScheduleInput {
+  enabled?: boolean
+  dailyAt?: string
+}
+
+// ── Per-bot schedule persistence ────────────────────────────────────
+
+/**
+ * Normalise a user-supplied `HH:MM` into two-digit canonical form.
+ * Accepts `3:05` (→ `03:05`) and rejects everything out of 00:00–23:59.
+ */
+export function normalizeConsolidationDailyAt(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(trimmed)
+  if (!m) return null
+  return `${String(Number(m[1])).padStart(2, '0')}:${m[2]}`
+}
+
+export function parseConsolidationDailyAt(
+  dailyAt: string,
+): { hour: number; minute: number } | null {
+  const normalized = normalizeConsolidationDailyAt(dailyAt)
+  if (!normalized) return null
+  const [h, mi] = normalized.split(':')
+  const hour = Number(h)
+  const minute = Number(mi)
+  if (!Number.isInteger(hour) || !Number.isInteger(minute)) return null
+  return { hour, minute }
+}
+
+function roundTripScheduleFallback(
+  fallback?: Partial<ConsolidationScheduleConfig>,
+): ConsolidationScheduleConfig {
+  return {
+    enabled: typeof fallback?.enabled === 'boolean' ? fallback.enabled : true,
+    dailyAt:
+      normalizeConsolidationDailyAt(fallback?.dailyAt) ?? DEFAULT_CONSOLIDATION_DAILY_AT,
+  }
+}
+
+/**
+ * Read one bot's auto-consolidation schedule. A missing or corrupt file falls
+ * back silently (never throws) so a hand-edited JSON can never disable the
+ * scheduler for every bot at once.
+ */
+export function readConsolidationSchedule(
+  dir: string,
+  fallback?: Partial<ConsolidationScheduleConfig>,
+): ConsolidationScheduleConfig {
+  const base = roundTripScheduleFallback(fallback)
+  try {
+    const file = join(dir, CONSOLIDATION_SCHEDULE_FILE)
+    if (!existsSync(file)) return base
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return base
+    const cfg = parsed as { enabled?: unknown; dailyAt?: unknown }
+    const enabled = typeof cfg.enabled === 'boolean' ? cfg.enabled : base.enabled
+    const dailyAt = normalizeConsolidationDailyAt(cfg.dailyAt) ?? base.dailyAt
+    return { enabled, dailyAt }
+  } catch {
+    return base
+  }
+}
+
+/**
+ * Patch one bot's schedule: merge with what is on disk, validate, write
+ * atomically (temp file + rename) so a crash mid-write never leaves a
+ * half-written JSON that silently re-enables the default.
+ */
+export function writeConsolidationSchedule(
+  dir: string,
+  patch: UpdateConsolidationScheduleInput,
+): ConsolidationScheduleConfig {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    throw new Error('schedule patch must be an object')
+  }
+  if (patch.enabled === undefined && patch.dailyAt === undefined) {
+    throw new Error('enabled or dailyAt is required')
+  }
+  if (patch.enabled !== undefined && typeof patch.enabled !== 'boolean') {
+    throw new Error('enabled must be a boolean')
+  }
+  let dailyAt: string | undefined
+  if (patch.dailyAt !== undefined) {
+    const normalized = normalizeConsolidationDailyAt(patch.dailyAt)
+    if (!normalized) {
+      throw new Error(`dailyAt must be HH:MM (00:00–23:59), got ${String(patch.dailyAt)}`)
+    }
+    dailyAt = normalized
+  }
+
+  const current = readConsolidationSchedule(dir)
+  const next: ConsolidationScheduleConfig = {
+    enabled: patch.enabled !== undefined ? patch.enabled : current.enabled,
+    dailyAt: dailyAt ?? current.dailyAt,
+  }
+
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, CONSOLIDATION_SCHEDULE_FILE)
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
+  try {
+    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+    renameSync(tmp, file)
+  } catch (err) {
+    try {
+      rmSync(tmp, { force: true })
+    } catch {
+      /* temp cleanup never masks the real error */
+    }
+    throw err
+  }
+  return next
+}
+
+/** UI/status-facing read for one bot (or `default` when omitted). */
+export function getBotConsolidationSchedule(
+  dataRoot: string,
+  botId?: string | null,
+): ConsolidationScheduleConfig {
+  return readConsolidationSchedule(resolveConsolidationMemoryDir(dataRoot, botId))
+}
+
+/** Host seam used by IPC: patch one bot's schedule and return the new config. */
+export function setBotConsolidationScheduleConfig(
+  dataRoot: string,
+  botId: string | null | undefined,
+  patch: UpdateConsolidationScheduleInput,
+): ConsolidationScheduleConfig {
+  return writeConsolidationSchedule(resolveConsolidationMemoryDir(dataRoot, botId), patch)
 }
 
 // ── Per-bot path resolution ─────────────────────────────────────────
@@ -1291,7 +1432,7 @@ export function getConsolidationStatus(dataRoot: string, botId?: string | null):
   }
   return {
     botId: safe,
-    schedule: { dailyAt: '03:00', enabled: true },
+    schedule: readConsolidationSchedule(dir),
     lastRun: runs[0] ?? null,
     recentRuns: runs.slice(0, 10),
     pendingSuggestions: suggestions,

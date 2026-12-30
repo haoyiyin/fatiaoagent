@@ -1394,6 +1394,10 @@ interface Window {
       factsHistory: (botId: string, factId: number) => Promise<BotResult<BotFactVersion[]>>
       memoryConsolidationStatus: (botId: string) => Promise<BotResult<BotConsolidationStatus>>
       memoryConsolidationRun: (botId: string) => Promise<BotResult<BotConsolidationCycleResult>>
+      memoryConsolidationScheduleSet: (
+        botId: string,
+        options: { enabled?: boolean; dailyAt?: string },
+      ) => Promise<BotResult<{ dailyAt: string; enabled: boolean }>>
       memorySuggestionResolve: (
         botId: string,
         suggestionId: number,

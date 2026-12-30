@@ -7037,8 +7037,40 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-bot-memory-schedule {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   margin-inline-end: 0;
+  color: var(--ft-text);
+  font-size: 12px;
+}
+.ft-bot-memory-schedule-label {
+  white-space: nowrap;
+}
+.ft-bot-memory-time {
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 1px 6px;
+  min-width: 84px;
+  border: 1px solid var(--ft-border-color);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg);
+  color: var(--ft-text);
+  color-scheme: inherit;
+}
+.ft-bot-memory-time:disabled {
+  color: var(--ft-text-muted);
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+.ft-bot-memory-time:focus-visible {
+  outline: none;
+  border-color: var(--ft-accent);
+}
+.ft-bot-memory .ft-bot-memory-schedule-off,
+.ft-bot-memory .ft-bot-memory-schedule-off.ant-typography {
+  color: var(--ft-text-meta);
+  font-size: 12px;
+  white-space: nowrap;
 }
 .ft-bot-memory-lastrun {
   font-size: 12px;

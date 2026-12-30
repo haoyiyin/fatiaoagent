@@ -1,13 +1,19 @@
-// Per-bot daily 03:00 consolidation scheduler + startup missed-run catch-up.
+// Per-bot daily consolidation scheduler + startup missed-run catch-up.
 // Pure Node/TS, zero Electron imports. Sequential per bot, with a per-bot
 // in-flight mutex shared between scheduled and manual runs and a deletion
 // cancellation latch so a bot deletion never races the scheduler opening its DB.
+//
+// The daily time is per bot: each bot's `consolidation-schedule.json` is read on
+// every tick, so one bot can run at 08:30 while another runs at 21:15 or opts out
+// entirely — no restart needed, and no global time short-circuit.
 
 import { join, resolve } from 'node:path'
 
 import { openMemoryDb } from './memoryDb'
 import { memoryDirForBot, resolveBotId } from './memoryStore'
 import {
+  parseConsolidationDailyAt,
+  readConsolidationSchedule,
   runConsolidationCycle,
   type CompleteOnceFn,
   type ConsolidationCycleResult,
@@ -138,11 +144,14 @@ function hasScheduledRunToday(dir: string, startOfToday: number): boolean {
 
 function localDayBounds(nowMs: number): {
   startOfToday: number
-  targetMs: number
 } {
   const d = new Date(nowMs)
   const startOfToday = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime()
-  return { startOfToday, targetMs: 0 }
+  return { startOfToday }
+}
+
+function pad2(value: number): string {
+  return String(Math.trunc(value)).padStart(2, '0')
 }
 
 function didMutate(result: ConsolidationCycleResult | null | undefined): boolean {
@@ -160,19 +169,9 @@ export async function runConsolidationSchedulerTick(nowMs?: number): Promise<str
   if (!st) return []
   const now = typeof nowMs === 'number' ? nowMs : st.nowFn()
   const triggered: string[] = []
-  const d = new Date(now)
-  const startOfToday = localDayBounds(now).startOfToday
-  const targetMs = new Date(
-    d.getFullYear(),
-    d.getMonth(),
-    d.getDate(),
-    st.dailyHour,
-    st.dailyMinute,
-    0,
-    0,
-  ).getTime()
-
-  if (now < targetMs) return []
+  const { startOfToday } = localDayBounds(now)
+  // The configured fallback is only used for bots that have no schedule file yet.
+  const fallbackDailyAt = `${pad2(st.dailyHour)}:${pad2(st.dailyMinute)}`
 
   let botIds: string[] = []
   try {
@@ -182,6 +181,7 @@ export async function runConsolidationSchedulerTick(nowMs?: number): Promise<str
   }
 
   for (const botId of botIds) {
+    // Fast, disk-free skips come first: a cancelled/busy bot never opens its DB.
     if (!botId) continue
     if (cancelledBots.has(botId)) continue
     const key = botKey(st.dataRoot, botId)
@@ -193,6 +193,22 @@ export async function runConsolidationSchedulerTick(nowMs?: number): Promise<str
     }
 
     const dir = resolveMgrDir(st.dataRoot, botId)
+    const sched = readConsolidationSchedule(dir, { enabled: true, dailyAt: fallbackDailyAt })
+    if (!sched.enabled) continue
+    const at = parseConsolidationDailyAt(sched.dailyAt)
+    if (!at) continue
+    const d = new Date(now)
+    const targetMs = new Date(
+      d.getFullYear(),
+      d.getMonth(),
+      d.getDate(),
+      at.hour,
+      at.minute,
+      0,
+      0,
+    ).getTime()
+    if (now < targetMs) continue
+
     if (hasScheduledRunToday(dir, startOfToday)) continue
 
     // Re-check cancellation once more immediately before opening/running.

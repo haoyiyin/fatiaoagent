@@ -533,6 +533,12 @@ export type MessageKey =
   | 'bot.memory.removeFailed'
   | 'bot.memory.empty'
   | 'bot.memory.scheduleAt'
+  | 'bot.memory.schedule.autoLabel'
+  | 'bot.memory.schedule.toggleAria'
+  | 'bot.memory.schedule.timeAria'
+  | 'bot.memory.schedule.saved'
+  | 'bot.memory.schedule.saveFailed'
+  | 'bot.memory.schedule.disabled'
   | 'bot.memory.lastRun'
   | 'bot.memory.neverRun'
   | 'bot.memory.organize'
@@ -2178,6 +2184,12 @@ const zh: Record<MessageKey, string> = {
   'bot.memory.removeFailed': '删除失败',
   'bot.memory.empty': '还没有记忆',
   'bot.memory.scheduleAt': '每日 {time} 自动整理',
+  'bot.memory.schedule.autoLabel': '每日自动整理',
+  'bot.memory.schedule.toggleAria': '开关每日自动整理记忆',
+  'bot.memory.schedule.timeAria': '每日自动整理记忆时间',
+  'bot.memory.schedule.saved': '自动整理计划已更新',
+  'bot.memory.schedule.saveFailed': '更新自动整理计划失败',
+  'bot.memory.schedule.disabled': '已停用',
   'bot.memory.lastRun': '上次整理',
   'bot.memory.neverRun': '尚未整理',
   'bot.memory.organize': '立即整理',
@@ -3837,6 +3849,12 @@ const en: Record<MessageKey, string> = {
   'bot.memory.removeFailed': 'Could not delete',
   'bot.memory.empty': 'No memory yet',
   'bot.memory.scheduleAt': 'Auto-organize daily at {time}',
+  'bot.memory.schedule.autoLabel': 'Daily auto-organize',
+  'bot.memory.schedule.toggleAria': 'Toggle daily auto memory organization',
+  'bot.memory.schedule.timeAria': 'Daily auto memory organization time',
+  'bot.memory.schedule.saved': 'Auto-organize schedule updated',
+  'bot.memory.schedule.saveFailed': 'Failed to update auto-organize schedule',
+  'bot.memory.schedule.disabled': 'Disabled',
   'bot.memory.lastRun': 'Last organized',
   'bot.memory.neverRun': 'Not organized yet',
   'bot.memory.organize': 'Organize now',

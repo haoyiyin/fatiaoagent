@@ -48,7 +48,9 @@ import {
 import {
   getConsolidationStatus,
   resolveMemorySuggestion,
+  setBotConsolidationScheduleConfig,
   type ConsolidationCycleResult,
+  type ConsolidationScheduleConfig,
   type ResolveSuggestionOpts,
   type ResolveSuggestionResult,
 } from '../memory/consolidationEngine'
@@ -369,6 +371,21 @@ export async function getBotConsolidationStatus(
   const id = assertSafeBotId(botId)
   ensureHostMemoryIndexReady()
   return getConsolidationStatus(dataRoot, id)
+}
+
+/**
+ * Persist one bot's auto-consolidation schedule (enable/disable + HH:MM).
+ * The scheduler re-reads this file on every tick, so the change is live
+ * without restarting the app.
+ */
+export async function setBotConsolidationSchedule(
+  dataRoot: string,
+  botId: string,
+  patch: { enabled?: boolean; dailyAt?: string },
+): Promise<ConsolidationScheduleConfig> {
+  const id = assertSafeBotId(botId)
+  ensureHostMemoryIndexReady()
+  return setBotConsolidationScheduleConfig(dataRoot, id, patch ?? {})
 }
 
 export async function runBotConsolidation(

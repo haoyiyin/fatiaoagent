@@ -45,7 +45,7 @@ async function check(name, fn) {
 const read = (rel) => readFileSync(join(REPO, rel), 'utf8')
 
 // ── 1. IPC / preload / env wiring ──────────────────────────────────────────
-await check('all nine new bots:* channels are registered, exposed, and typed', () => {
+await check('all ten new bots:* memory handlers are declared, proxied and typed', () => {
   const ipc = read('apps/desktop/src/main/bots/ipc.ts')
   const preload = read('apps/desktop/src/preload/index.ts')
   const env = read('apps/desktop/src/renderer/src/env.d.ts')
@@ -58,6 +58,7 @@ await check('all nine new bots:* channels are registered, exposed, and typed', (
     'factsHistory',
     'memoryConsolidationStatus',
     'memoryConsolidationRun',
+    'memoryConsolidationScheduleSet',
     'memorySuggestionResolve',
   ]
   for (const name of names) {
@@ -79,6 +80,7 @@ await check('new IPC handlers guard sender, validate botId, and emit memory chan
     'factsHistory',
     'memoryConsolidationStatus',
     'memoryConsolidationRun',
+    'memoryConsolidationScheduleSet',
     'memorySuggestionResolve',
   ]) {
     const start = ipc.indexOf(`ipcMain.handle('bots:${name}'`)
@@ -87,7 +89,7 @@ await check('new IPC handlers guard sender, validate botId, and emit memory chan
     assert.match(chunk, /if \(!guard\(e\)\) return guardFailure\(\)/, `${name} lacks sender guard`)
     assert.match(chunk, /safeParse\(params\)/, `${name} lacks zod validation`)
   }
-  for (const action of ['bot.memory.update', 'bot.fact.add', 'bot.fact.update', 'bot.fact.forget']) {
+  for (const action of ['bot.memory.update', 'bot.fact.add', 'bot.fact.update', 'bot.fact.forget', 'bot.memory.schedule']) {
     assert.match(ipc, new RegExp(`emitBotChangeEvent\\(\\{[^}]*kind: 'memory'[^}]*action: '${action.replace(/\./g, '\\.')}'`), `missing memory event ${action}`)
   }
   assert.match(ipc, /sanitizeMemoryError/, 'memory IPC errors must be sanitized')
@@ -283,6 +285,38 @@ try {
     assert.ok(afterRunA.lastRun, 'consolidation run should be recorded')
     const afterRunB = await host.getBotConsolidationStatus(root, 'bot_b')
     assert.equal(afterRunB.lastRun, withSugB.lastRun, 'bot_a consolidation must not touch bot_b run log')
+  })
+
+  await check('per-bot auto-consolidation schedule stays isolated (bot_a vs bot_b vs default)', async () => {
+    const configured = await host.setBotConsolidationSchedule(root, 'bot_a', { dailyAt: '08:30' })
+    assert.deepEqual(configured, { enabled: true, dailyAt: '08:30' })
+    assert.deepEqual((await host.getBotConsolidationStatus(root, 'bot_a')).schedule, {
+      enabled: true,
+      dailyAt: '08:30',
+    })
+    // Neighbours keep the untouched default.
+    assert.deepEqual((await host.getBotConsolidationStatus(root, 'bot_b')).schedule, {
+      enabled: true,
+      dailyAt: '03:00',
+    })
+    assert.deepEqual((await host.getBotConsolidationStatus(root, 'default')).schedule, {
+      enabled: true,
+      dailyAt: '03:00',
+    })
+
+    // Partial patches merge, never reset the other field.
+    const disabled = await host.setBotConsolidationSchedule(root, 'bot_a', { enabled: false })
+    assert.deepEqual(disabled, { enabled: false, dailyAt: '08:30' })
+    assert.equal((await host.getBotConsolidationStatus(root, 'bot_a')).schedule.enabled, false)
+    assert.equal((await host.getBotConsolidationStatus(root, 'bot_b')).schedule.enabled, true)
+
+    // Invalid times and unsafe bot ids are refused before touching another bot.
+    await assert.rejects(() => host.setBotConsolidationSchedule(root, 'bot_a', { dailyAt: '25:00' }))
+    await assert.rejects(() => host.setBotConsolidationSchedule(root, '../evil', { enabled: true }))
+    assert.deepEqual((await host.getBotConsolidationStatus(root, 'bot_a')).schedule, {
+      enabled: false,
+      dailyAt: '08:30',
+    })
   })
 
   // ── 6. Hooks: deleteBotSessions cancels consolidation + closes WAL handle ──────
