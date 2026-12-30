@@ -106,6 +106,48 @@ export function extractModelPickerProviders(
   return providers
 }
 
+/**
+ * Strip a redundant trailing "Free" suffix from the model-name tail when the row
+ * already carries a `free` badge, so the picker cannot paint `Model Free [Free]`
+ * (or `Model Free [免费]`). Only the model tail after the last ` / ` (or ` · `)
+ * separator is inspected; the provider prefix is kept intact, and a tail that
+ * would become empty is left alone (`Provider / Free` stays as-is).
+ */
+export function stripRedundantFreeSuffix(
+  label: string,
+  badge?: { text?: string; tone?: 'discount' | 'free' },
+): string {
+  if (typeof label !== 'string' || badge?.tone !== 'free') return label
+  let prefix = ''
+  let tail = label
+  const slashAt = label.lastIndexOf(' / ')
+  const dotAt = label.lastIndexOf(' · ')
+  const sepAt = slashAt >= 0 ? slashAt : dotAt
+  if (sepAt >= 0) {
+    const sep = slashAt >= 0 ? ' / ' : ' · '
+    prefix = label.slice(0, sepAt + sep.length)
+    tail = label.slice(sepAt + sep.length)
+  }
+  const tokens = ['Free', '免费', '免費', '無料']
+  const badgeText = typeof badge?.text === 'string' ? badge.text.trim() : ''
+  if (badgeText && !tokens.some((token) => token.toLowerCase() === badgeText.toLowerCase())) {
+    tokens.push(badgeText)
+  }
+  const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const alternation = tokens
+    .filter((token) => token.length > 0)
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegex)
+    .join('|')
+  const suffixRe = new RegExp(
+    `(?:\\s*\\(\\s*(?:${alternation})\\s*\\)|\\s*（\\s*(?:${alternation})\\s*）|\\s+(?:${alternation}))$`,
+    'i',
+  )
+  const stripped = tail.replace(suffixRe, '')
+  if (stripped === tail || stripped.trim().length === 0) return label
+  return `${prefix}${stripped}`
+}
+
 /** The searchable text of one row: its label plus `providerId::modelId` as words. */
 function haystackOf(option: { value: string; label: string }): string {
   const label = typeof option.label === 'string' ? option.label : ''

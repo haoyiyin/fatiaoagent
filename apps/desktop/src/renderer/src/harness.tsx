@@ -232,14 +232,31 @@ const apiStub = {
   onMessageReaction: () => () => {},
   messageReactionAck: async () => ({ ok: true }),
   agentReactToMessage: async () => ({ ok: true }),
+  // ── agent log / dock cards mounted by ChatComposer ──
+  // VaultPromptCard subscribes unconditionally inside its mount effect; without
+  // this no-op unsubscribe it throws and React unmounts the entire harness root.
+  onAgentLog: () => () => {},
+  agentSubscribe: async () => ({ ok: true, value: { status: 'idle', events: [] } }),
+  todoList: async () => ({ ok: true, tasks: [] }),
   // ── session provider effects ──
   onArtifactChanged: () => () => {},
   onSessionsChanged: () => () => {},
   onPluginComposerSetDraft: () => () => {},
   onPluginComposerPushAttachment: () => () => {},
+  artifactList: async () => ({ ok: true, value: [] }),
+  pluginsList: async () => ({ ok: true, value: [] }),
   sessionReconcile: async () => ({ ok: true, value: { missingIds: [] } }),
   sessionListIndex: async () => ({ ok: true, value: { entries: [], deleted: [] } }),
   sessionAppendUiEvent: async () => ({ ok: true }),
+  sessionLoadTranscript: async () => ({ ok: true, value: { messages: [], hasMore: false, nextBeforeOffset: null } }),
+  sessionReadUiEvents: async () => ({ ok: true, value: { events: [] } }),
+  sessionSetModelOverride: async () => ({ ok: true }),
+  // ── settings provider workspace sync ──
+  // SettingsProvider pushes locale/theme on mount; an absent workspace bridge
+  // logs `[workspace] setLocale failed` even though the mount otherwise succeeds.
+  workspace: {
+    setLocale: async () => ({ ok: true }),
+  },
   // ── activity（lane B1）：harness 里没有主进程，给空集让活动页走空态不白屏 ──
   activityApprovals: async () => ({ ok: true, value: { items: [] } }),
   activityAutomation: async () => ({ ok: true, value: { items: [] } }),
@@ -578,6 +595,12 @@ function MediaCardPane(props: {
 }
 
 function Root(): JSX.Element {
+  // Publish readiness only after the tree (and child mount effects) settled, so a
+  // missing window.api bridge fails harness.boot instead of passing and then
+  // unmounting every pane.
+  useEffect(() => {
+    ;(window as unknown as { __harnessReady?: boolean }).__harnessReady = true
+  }, [])
   return (
     <SettingsProvider>
       <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', overflowY: 'auto' }}>
@@ -720,4 +743,3 @@ function Root(): JSX.Element {
 
 const root = createRoot(document.getElementById('root')!)
 root.render(<Root />)
-;(window as unknown as { __harnessReady?: boolean }).__harnessReady = true

@@ -60,6 +60,7 @@ export default function ShortcutsSettingsSection(): JSX.Element {
   const [pendingConflict, setPendingConflict] = useState<PendingConflict | null>(null)
   const [resetAllOpen, setResetAllOpen] = useState(false)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const errorAlertRef = useRef<HTMLSpanElement | null>(null)
 
   const stopRecording = (): void => {
     setRecordingId(null)
@@ -72,6 +73,14 @@ export default function ShortcutsSettingsSection(): JSX.Element {
   }
 
   useEffect(() => () => setShortcutRecordingActive(false), [])
+
+  useEffect(() => {
+    if (!recordError) return
+    const alert = errorAlertRef.current
+    if (alert && typeof alert.scrollIntoView === 'function') {
+      alert.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+  }, [recordError])
 
   const resolvedById = useMemo(() => {
     const map = {} as Record<ShortcutActionId, string>
@@ -265,12 +274,6 @@ export default function ShortcutsSettingsSection(): JSX.Element {
         </div>
       </div>
 
-      {errorText && (
-        <div className="ft-shortcuts-error" data-ft-shortcut-error="1" role="alert">
-          {errorText}
-        </div>
-      )}
-
       {totalRows === 0 ? (
         <div className="ft-shortcuts-empty" data-ft-shortcut-empty="1">
           {t(locale, 'settings.shortcuts.noMatch')}
@@ -293,7 +296,19 @@ export default function ShortcutsSettingsSection(): JSX.Element {
                       data-ft-shortcut-row={def.id}
                       data-ft-shortcut-customized={customized ? '1' : '0'}
                     >
-                      <span className="ft-shortcut-label">{label}</span>
+                      <div className="ft-shortcut-label-col">
+                        <span className="ft-shortcut-label">{label}</span>
+                        {isRecording && errorText && (
+                          <span
+                            ref={errorAlertRef}
+                            className="ft-shortcuts-error"
+                            data-ft-shortcut-error="1"
+                            role="alert"
+                          >
+                            {errorText}
+                          </span>
+                        )}
+                      </div>
                       <div className="ft-shortcut-controls">
                         <button
                           type="button"

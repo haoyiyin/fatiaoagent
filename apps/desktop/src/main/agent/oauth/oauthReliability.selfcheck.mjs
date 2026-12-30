@@ -24,6 +24,7 @@ import { singleFlightRefresh } from './providers/shared.ts'
 import { createChatgptSiwcAdapter } from './providers/chatgptSiwc.ts'
 import { createOAuthQuotaService } from './quotaService.ts'
 import { registerOAuthAdapter, clearOAuthAdapters, unregisterOAuthAdapter } from './registry.ts'
+import { MIN_AGY_VERSION } from './providers/antigravityUsage.ts'
 
 let passed = 0
 let failed = 0
@@ -180,7 +181,7 @@ const main = async () => {
         const bin = join(binDir, process.platform === 'win32' ? 'agy.exe' : 'agy')
         writeFileSync(
           bin,
-          `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "agy 1.5.37"; exit 0; fi\n` +
+          `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "agy ${MIN_AGY_VERSION}"; exit 0; fi\n` +
             `if [ "$1" = "models" ]; then printf '%s\\n' '{"models":[{"slug":"${modelId}","display_name":"${modelId}"}]}'; exit 0; fi\nexit 0\n`,
         )
         chmodSync(bin, 0o755)

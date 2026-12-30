@@ -367,9 +367,16 @@ export async function registerFamilyToolsForTest(): Promise<void> {
     if (e instanceof Error && e.message.startsWith('[familyTools] test-only guard')) throw e
     throw new Error('[familyTools] test-only guard: registerFamilyToolsForTest')
   }
-  const packRoot = findBundledPackRoot()
+  // Resolve the CURRENT bundled plugin root (any pack with plugin.json), not
+  // the retired `windows` owner pack. windows/web are workshop-only now while
+  // the bundle ships computer-use/agent-phone/voice-input; requiring windows
+  // here crashed every Windows E2E before it reached its assertions. A genuinely
+  // missing bundle root still fails closed.
+  const { findPluginSeedRoot } = await import('../seedPlugins')
+  const packRoot = findPluginSeedRoot()
   if (!packRoot) throw new Error('[familyTools] registerFamilyToolsForTest: cannot locate bundled plugin packs')
   const names = readFamilyDeclsFromRoot(packRoot).map((d) => d.name)
+  if (names.length === 0) return
   const defs = await loadFamilyExecutors(names, seedFamilyOwners())
   for (const n of names) {
     const def = defs.get(n)

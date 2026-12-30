@@ -193,17 +193,31 @@ async function csvScenario(win: BrowserWindow): Promise<void> {
   await js(win, `(function(){
     const inp = document.querySelector('#csv-pane .ft-editor-sheet-input');
     if (!inp) return;
+    inp.focus();
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     setter.call(inp, 'EDITED');
     inp.dispatchEvent(new Event('input', { bubbles: true }));
-    inp.dispatchEvent(new Event('change', { bubbles: true }));
   })()`)
-  await sleep(100)
+  // Let React's controlled input settle on the typed value before committing.
+  await waitFor(win, `(function(){
+    const inp = document.querySelector('#csv-pane .ft-editor-sheet-input');
+    return !inp || inp.value === 'EDITED';
+  })()`, 2000, 50)
+  // Commit through the cell input's own Enter key path. A bare `inp.blur()` is a
+  // no-op when the window is unfocused (the input never owns activeElement), so it
+  // never reaches commitEdit; the real user gesture is pressing Enter in the cell.
   await js(win, `(function(){
     const inp = document.querySelector('#csv-pane .ft-editor-sheet-input');
-    if (inp) inp.blur();
+    if (!inp) return;
+    inp.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true
+    }));
   })()`)
-  await sleep(300)
+  await waitFor(win, `(function(){
+    const el = document.querySelector('#csv-pane .ft-editor-sheet-cell .ft-editor-sheet-cell-read');
+    const st = window.__harnessState;
+    return (el && (el.textContent || '').includes('EDITED')) || (st && st.csvCell === 'EDITED');
+  })()`, 3000, 50)
   const cellText = await js<string>(win, `(function(){
     const el = document.querySelector('#csv-pane .ft-editor-sheet-cell .ft-editor-sheet-cell-read');
     return el ? (el.textContent || '') : '';
@@ -391,9 +405,12 @@ async function probeMediaCard(win: BrowserWindow, paneId: string): Promise<Recor
         return { x: b.x, y: b.y, w: b.width, h: b.height, top: b.top, bottom: b.bottom, left: b.left, right: b.right };
       };
       const ecs = getComputedStyle(el);
+      const ccs = getComputedStyle(card);
+      const px = (value) => parseFloat(value) || 0;
       return {
         tag: el.tagName,
         card: r(card), stage: r(stage), footer: r(footer), name: r(name), el: r(el),
+        cardBorderX: px(ccs.borderLeftWidth) + px(ccs.borderRightWidth),
         objectFit: ecs.objectFit,
         intrinsicW: el.tagName === 'CANVAS' ? el.width : el.naturalWidth,
         intrinsicH: el.tagName === 'CANVAS' ? el.height : el.naturalHeight,
@@ -436,6 +453,7 @@ async function mediaCardScenario(
   const srcW = Number(info.intrinsicW)
   const srcH = Number(info.intrinsicH)
   const srcAspect = srcW / srcH
+  const cardBorderX = Number(info.cardBorderX) || 0
 
   // Expected geometry from the pure contract (max 280x220, min footprint 120x48, no upscale).
   const scale = Math.min(1, 280 / srcW, 220 / srcH)
@@ -443,6 +461,12 @@ async function mediaCardScenario(
   const expectImgH = Math.max(1, Math.round(srcH * scale))
   const expectBoxW = Math.min(280, Math.max(expectImgW, 120))
   const expectBoxH = Math.min(220, Math.max(expectImgH, 48))
+  // The card width is its border-box contract width, so the stage inside it fills the
+  // card's CONTENT box: net of the card's left/right borders. The stage height is an
+  // explicit content height (not reduced by the card border). Measure that content box,
+  // not the card's outer border box.
+  const expectStageW = expectBoxW - cardBorderX
+  const expectStageH = expectBoxH
 
   record(
     `${prefix}.sourceIsFixture`,
@@ -451,14 +475,28 @@ async function mediaCardScenario(
   )
   record(
     `${prefix}.stageScaledBox`,
-    Math.abs(stage.w - expectBoxW) <= 1.5 && Math.abs(stage.h - expectBoxH) <= 1.5,
-    `stage ${stage.w.toFixed(1)}x${stage.h.toFixed(1)} (expected ${expectBoxW}x${expectBoxH})`,
+    Math.abs(stage.w - expectStageW) <= 1.5 && Math.abs(stage.h - expectStageH) <= 1.5,
+    `stage ${stage.w.toFixed(1)}x${stage.h.toFixed(1)} (expected ${expectStageW}x${expectStageH} content box, card border ${cardBorderX}px)`,
   )
+  // Contain-fit inside the stage's content box. PDF canvases are fitted to the measured
+  // stage in both axes; images take min(imgW, stage content width) because max-width:100%
+  // clamps only the width while the explicit height stays fixed.
+  let expectPaintedW: number
+  let expectPaintedH: number
+  if (kind === 'pdf') {
+    const fit = Math.min(expectStageW / srcW, expectStageH / srcH)
+    expectPaintedW = srcW * fit
+    expectPaintedH = srcH * fit
+  } else {
+    expectPaintedW = Math.min(expectImgW, expectStageW)
+    expectPaintedH = expectImgH
+  }
   record(
     `${prefix}.mediaScaledNoUpscale`,
-    Math.abs(el.w - expectImgW) <= 1.5 && Math.abs(el.h - expectImgH) <= 1.5 &&
+    Math.abs(el.w - expectPaintedW) <= 1.5 && Math.abs(el.h - expectPaintedH) <= 1.5 &&
+      el.w <= expectImgW + 0.5 && el.h <= expectImgH + 0.5 &&
       el.w <= srcW + 0.5 && el.h <= srcH + 0.5 && expectImgW <= 280 && expectImgH <= 220,
-    `${kind} rendered ${el.w.toFixed(1)}x${el.h.toFixed(1)} (expected ${expectImgW}x${expectImgH}, source ${srcW}x${srcH})`,
+    `${kind} rendered ${el.w.toFixed(1)}x${el.h.toFixed(1)} (expected ${expectPaintedW.toFixed(1)}x${expectPaintedH.toFixed(1)} in ${expectStageW}x${expectStageH}, source ${srcW}x${srcH})`,
   )
   record(
     `${prefix}.contained`,
@@ -591,34 +629,36 @@ function printMediaTable(): void {
 async function composerScenario(win: BrowserWindow, empty: boolean): Promise<void> {
   const tag = empty ? 'emptyList' : 'modelPresent'
   const mounted = await waitFor(win, `!!document.querySelector('#composer-pane .ft-composer-model')`)
-  record(`composer.mount.${tag}`, mounted, `real ChatComposer Select (${tag})`)
+  record(`composer.mount.${tag}`, mounted, `real ChatComposer ModelPicker (${tag})`)
   if (!mounted) return
 
-  // Popup is portaled to <body>; open it through the antd selector's own mousedown path.
-  await js(win, `(function(){
-    const root = document.querySelector('#composer-pane .ft-composer-model');
-    const sel = root && (root.querySelector('.ant-select-selector') || root);
-    if (!sel) return;
-    sel.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
-    sel.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
-    sel.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+  // Popup is portaled to <body>; open it through the real ModelPicker trigger button
+  // (the picker is the custom ModelPicker button, not an antd Select).
+  const triggerClicked = await js<boolean>(win, `(function(){
+    const trigger = document.querySelector('#composer-pane .ft-composer-model .ft-model-picker-trigger');
+    if (!trigger) return false;
+    trigger.focus();
+    trigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+    trigger.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+    trigger.click();
+    return true;
   })()`)
-  const opened = await waitFor(
+  const opened = triggerClicked && await waitFor(
     win,
-    `document.querySelectorAll('.ft-composer-model-dropdown .ant-select-item-option').length > 0`,
+    `document.querySelectorAll('.ft-composer-model-dropdown [role="option"]').length > 0`,
     5000,
   )
   record(
     `composer.dropdown.${tag}`,
     opened,
-    opened ? 'model dropdown rendered' : 'no .ft-composer-model-dropdown options after mousedown',
+    opened ? 'model dropdown rendered' : 'no .ft-composer-model-dropdown [role=option] rows after trigger click',
   )
   if (!opened) return
 
   const info = await js<{ count: number; text: string | null }>(win, `(function(){
-    const rows = Array.from(document.querySelectorAll('.ft-composer-model-dropdown .ant-select-item-option'));
+    const rows = Array.from(document.querySelectorAll('.ft-composer-model-dropdown [role="option"]'));
     const last = rows[rows.length - 1];
-    const content = last && last.querySelector('.ant-select-item-option-content');
+    const content = last && last.querySelector('.ft-composer-option-label');
     return { count: rows.length, text: last ? (content ? content.textContent : last.textContent) : null };
   })()`)
   // The add row's label is `composer.model.addCustom` (「添加自定义模型」/「Add
@@ -635,7 +675,7 @@ async function composerScenario(win: BrowserWindow, empty: boolean): Promise<voi
   // OPEN_SETTINGS_MODEL_EVENT for the sentinel value, so the observed event is the
   // proof that the last row carries it.
   await js(win, `(function(){
-    const rows = Array.from(document.querySelectorAll('.ft-composer-model-dropdown .ant-select-item-option'));
+    const rows = Array.from(document.querySelectorAll('.ft-composer-model-dropdown [role="option"]'));
     const last = rows[rows.length - 1];
     if (!last) return;
     last.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));

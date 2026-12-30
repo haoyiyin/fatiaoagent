@@ -386,6 +386,9 @@ const RESERVED_EVERYWHERE = new Set([
   'Mod+0',
   'Mod+=',
   'Mod+-',
+  'Mod+Enter',
+  'Ctrl+Enter',
+  'Meta+Enter',
   'Alt+F4',
   'Escape',
 ])

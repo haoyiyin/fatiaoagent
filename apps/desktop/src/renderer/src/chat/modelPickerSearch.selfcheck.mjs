@@ -35,7 +35,11 @@ import {
   makeOAuthLoginModelValue,
   withAddModelRow,
 } from './composerModelOptions.ts'
-import { extractModelPickerProviders, filterModelPickerOptions } from './modelPickerSearch.ts'
+import {
+  extractModelPickerProviders,
+  filterModelPickerOptions,
+  stripRedundantFreeSuffix,
+} from './modelPickerSearch.ts'
 import { t } from '../i18n/i18n.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -318,6 +322,38 @@ check('provider matching uses explicit providerId when present',
     const r = filterModelPickerOptions(rows, '', 'explicit-provider')
     return r.matchCount === 1 && r.options[0].providerId === 'explicit-provider'
   })())
+
+/* ── 1c. redundant free suffix stripping for badge-carrying model rows ────── */
+
+check('stripRedundantFreeSuffix strips EN trailing Free beside a free badge',
+  stripRedundantFreeSuffix('Fatiao AI / DeepSeek V4.1 Flash 1214 Free', { text: 'Free', tone: 'free' }) ===
+    'Fatiao AI / DeepSeek V4.1 Flash 1214')
+check('stripRedundantFreeSuffix strips trailing Free regardless of badge locale (ZH)',
+  stripRedundantFreeSuffix('Fatiao AI / DeepSeek V4.1 Flash 1214 Free', { text: '免费', tone: 'free' }) ===
+    'Fatiao AI / DeepSeek V4.1 Flash 1214')
+check('stripRedundantFreeSuffix strips localized JA/ZH-Hant trailing free suffixes',
+  stripRedundantFreeSuffix('Fatiao AI / Model 無料', { text: '無料', tone: 'free' }) === 'Fatiao AI / Model' &&
+    stripRedundantFreeSuffix('Fatiao AI / Model 免費', { text: '免費', tone: 'free' }) === 'Fatiao AI / Model')
+check('stripRedundantFreeSuffix strips ASCII-parenthesized suffix',
+  stripRedundantFreeSuffix('Fatiao AI / DeepSeek V4.1 Flash 1214 (Free)', { text: 'Free', tone: 'free' }) ===
+    'Fatiao AI / DeepSeek V4.1 Flash 1214')
+check('stripRedundantFreeSuffix strips full-width-parenthesized suffix',
+  stripRedundantFreeSuffix('Fatiao AI / DeepSeek V4.1 Flash 1214 （免费）', { text: '免费', tone: 'free' }) ===
+    'Fatiao AI / DeepSeek V4.1 Flash 1214' &&
+    stripRedundantFreeSuffix('Fatiao AI / DeepSeek V4.1 Flash 1214（免费）', { text: '免费', tone: 'free' }) ===
+    'Fatiao AI / DeepSeek V4.1 Flash 1214')
+check('stripRedundantFreeSuffix is case-insensitive and handles dot separators',
+  stripRedundantFreeSuffix('Fatiao AI · Model FREE', { text: 'Free', tone: 'free' }) === 'Fatiao AI · Model')
+check('stripRedundantFreeSuffix keeps a Free prefix inside the model name',
+  stripRedundantFreeSuffix('Fatiao AI / Free Model', { text: '免费', tone: 'free' }) === 'Fatiao AI / Free Model')
+check('stripRedundantFreeSuffix does not empty the model-name tail',
+  stripRedundantFreeSuffix('Fatiao AI / Free', { text: 'Free', tone: 'free' }) === 'Fatiao AI / Free')
+check('stripRedundantFreeSuffix ignores non-free badges and missing badges',
+  stripRedundantFreeSuffix('Fatiao AI / DeepSeek V4 Pro', { text: '20% OFF', tone: 'discount' }) ===
+    'Fatiao AI / DeepSeek V4 Pro' &&
+    stripRedundantFreeSuffix('Fatiao AI / DeepSeek V4 Pro Free') === 'Fatiao AI / DeepSeek V4 Pro Free')
+check('stripRedundantFreeSuffix strips a custom escaped badge text after whitespace',
+  stripRedundantFreeSuffix('Provider / Model (100% Off)', { text: '100% Off', tone: 'free' }) === 'Provider / Model')
 
 /* ── 2e. the stylesheet keeps the field pinned and the chrome flat ─────────── */
 
@@ -667,6 +703,33 @@ const PICKER_GUARDS = [
   ['the field is pinned and the chrome is flat (App.css)', cssSrc, pinnedSearchCssFailures],
 ]
 for (const [label, source, guard] of PICKER_GUARDS) expectGreen(label, source, guard)
+
+/** 2f. normalizePickerOption applies the redundant free-suffix helper to row labels. */
+function freeSuffixWiringGuardFailures(text) {
+  const failures = []
+  if (!/import\s*\{[\s\S]*?stripRedundantFreeSuffix[\s\S]*?\}\s*from\s*'\.\/modelPickerSearch'/.test(text)) {
+    failures.push('ModelPicker does not import stripRedundantFreeSuffix from ./modelPickerSearch')
+  }
+  const fnAt = text.indexOf('function normalizePickerOption')
+  const fnEnd = fnAt < 0 ? -1 : text.indexOf('\n}', fnAt)
+  const block = fnAt >= 0 && fnEnd > fnAt ? text.slice(fnAt, fnEnd) : ''
+  if (!block) {
+    failures.push('normalizePickerOption is gone')
+  } else {
+    if (!block.includes('stripRedundantFreeSuffix(stripEmptyParentheses(option.label), option.badge)')) {
+      failures.push('normalizePickerOption no longer applies stripRedundantFreeSuffix(option.badge) after stripEmptyParentheses')
+    }
+  }
+  return failures
+}
+expectGreen('ModelPicker wires stripRedundantFreeSuffix into normalizePickerOption', picker, freeSuffixWiringGuardFailures)
+expectRed(
+  'normalizePickerOption stops stripping the redundant free suffix',
+  picker,
+  'stripRedundantFreeSuffix(stripEmptyParentheses(option.label), option.badge)',
+  'stripEmptyParentheses(option.label)',
+  freeSuffixWiringGuardFailures,
+)
 
 /* ── 4. both composer mounts + i18n in zh/en and all seven packs ───────────── */
 
