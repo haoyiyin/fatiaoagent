@@ -555,6 +555,8 @@ export default function CommunityPublishModal({
       onCancel={handleClose}
       footer={<Button onClick={handleClose}>{t(locale, 'market.publish.done')}</Button>}
       width={760}
+      centered
+      styles={{ body: { maxHeight: '70vh', overflowY: 'auto', paddingRight: 4 } }}
       destroyOnClose
     >
       <div className="ft-market-publish">
@@ -717,7 +719,7 @@ export default function CommunityPublishModal({
               />
             ) : (
               <>
-                <div className="ft-market-direct-list" style={{ marginBottom: 10 }}>
+                <div className="ft-market-direct-list" style={{ marginBottom: 10, maxHeight: 196, overflowY: 'auto', paddingRight: 4 }}>
                   {candidates.map((candidate) => (
                     <div
                       key={candidate.slug}
@@ -760,7 +762,7 @@ export default function CommunityPublishModal({
                             </Tag>
                           ) : null}
                         </div>
-                        {selectedSlug === candidate.slug ? (
+                        {selectedSlug === candidate.slug && candidate.slug !== candidate.name ? (
                           <div className="ft-skill-desc">{candidate.slug}</div>
                         ) : null}
                       </div>
