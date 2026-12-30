@@ -1248,7 +1248,8 @@ export default function ChatComposer({
   // drop — images (bitmaps) and copied files alike. Named non-images keep their name;
   // only the cap/oversize guards in `attachFiles` decide what is really accepted.
   const handlePasteFiles = useCallback((files: File[]) => {
-    const pasted = pastedFileList(files)
+    const existingNames = (chipInputRef.current?.getAttachments() ?? attachmentsRef.current).map((a) => a.name)
+    const pasted = pastedFileList(files, Date.now(), existingNames)
     if (!pasted.length) return
     void attachFiles(pasted)
   }, [attachFiles])

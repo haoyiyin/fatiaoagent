@@ -15,10 +15,12 @@ export function dropRemovedStaged(
   next: readonly Attachment[],
 ): void {
   if (!sessionId) return
-  const kept = new Set(next.map((a) => a.id))
+  const keptIds = new Set(next.map((a) => a.id))
+  const keptRelPaths = new Set(next.map((a) => a.relPath))
   for (const a of prev) {
-    if (kept.has(a.id)) continue
+    if (keptIds.has(a.id)) continue
     if (!a.relPath.startsWith('uploads/')) continue
+    if (keptRelPaths.has(a.relPath)) continue
     void window.api.dropStagedUpload({ sessionId, relPath: a.relPath, ...(a.artifactId ? { artifactId: a.artifactId } : {}) })
   }
 }

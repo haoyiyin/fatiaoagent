@@ -9,7 +9,7 @@
  * dataRoot (setSessionsDataRoot / setArtifactDataRoot + FATIAO_DATA_ROOT) the
  * same way the real IPC bootstrap does.
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync as fsExists, mkdirSync, mkdtempSync, readFileSync as readFileBytes, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
@@ -18,7 +18,7 @@ const SHARED_INDEX = new URL('../../../../../packages/shared/src/index.ts', impo
 
 installTsHooks()
 
-const { ingestSessionFiles, MAX_UPLOAD_BYTES, resolveUploadName, isReservedUploadName, ingestExistingSessionFiles } = await import('./ingest.ts')
+const { ingestSessionFiles, MAX_UPLOAD_BYTES, MAX_UPLOAD_NAME_CHARS, resolveUploadName, isReservedUploadName, ingestExistingSessionFiles, suffixedUploadName } = await import('./ingest.ts')
 const { setSessionsDataRoot } = await import('./store.ts')
 const { setArtifactDataRoot, listArtifactMeta } = await import('../artifact/store.ts')
 
@@ -200,6 +200,162 @@ try {
     const retryMeta = listArtifactMeta({ sessionId: sess })
     const firstDocs = retryMeta.filter((m) => m.title === 'first.txt')
     check('retry yields exactly ONE card for first.txt', firstDocs.length === 1, JSON.stringify(retryMeta.map((m) => m.title)))
+  }
+
+  // ── same-name different-bytes uploads never overwrite each other ──
+  {
+    const { ensureSessionDir } = await import('./store.ts')
+    const enc = new TextEncoder()
+    const A = enc.encode('image-A')
+    const B = enc.encode('image-B')
+    const sess = 'selfcheck-sess-same-name'
+    const uploads = join(ensureSessionDir(sess).absolutePath, 'uploads')
+
+    const r1 = await ingestSessionFiles(sess, [{ name: 'image.png', bytes: A }])
+    const r2 = await ingestSessionFiles(sess, [{ name: 'image.png', bytes: B }])
+    check('separate same-name ingest 1 ok', r1.ok === true && r1.value[0]?.name === 'image.png')
+    check('separate same-name ingest 2 ok', r2.ok === true && r2.value[0]?.name === 'image_1.png')
+    check(
+      'both same-name files exist with original bytes',
+      fsExists(join(uploads, 'image.png')) &&
+        fsExists(join(uploads, 'image_1.png')) &&
+        readFileBytes(join(uploads, 'image.png')).equals(Buffer.from(A)) &&
+        readFileBytes(join(uploads, 'image_1.png')).equals(Buffer.from(B)),
+    )
+    ensureSessionDir(sess)
+    const sendTime = await ingestExistingSessionFiles(sess, [
+      ...(r1.ok ? r1.value : []),
+      ...(r2.ok ? r2.value : []),
+    ])
+    check(
+      'same-name rows get distinct artifactIds',
+      sendTime.rows.length === 2 &&
+        typeof sendTime.rows[0]?.artifactId === 'string' &&
+        typeof sendTime.rows[1]?.artifactId === 'string' &&
+        sendTime.rows[0].artifactId !== sendTime.rows[1].artifactId,
+    )
+  }
+
+  // ── single batch: two same-name different-bytes files both survive ──
+  {
+    const { ensureSessionDir } = await import('./store.ts')
+    const enc = new TextEncoder()
+    const A = enc.encode('shot-A')
+    const B = enc.encode('shot-B')
+    const sess = 'selfcheck-sess-batch-same-name'
+    const uploads = join(ensureSessionDir(sess).absolutePath, 'uploads')
+    const r = await ingestSessionFiles(sess, [
+      { name: 'shot.png', bytes: A },
+      { name: 'shot.png', bytes: B },
+    ])
+    check(
+      'single batch same-name returns 2 entries shot.png + shot_1.png',
+      r.ok === true && r.value.length === 2 && r.value[0]?.name === 'shot.png' && r.value[1]?.name === 'shot_1.png',
+    )
+    check(
+      'single batch same-name files intact with distinct bytes',
+      fsExists(join(uploads, 'shot.png')) &&
+        fsExists(join(uploads, 'shot_1.png')) &&
+        readFileBytes(join(uploads, 'shot.png')).equals(Buffer.from(A)) &&
+        readFileBytes(join(uploads, 'shot_1.png')).equals(Buffer.from(B)),
+    )
+  }
+
+  // ── identical bytes duplicate still skipped with warning (FA6-1) ──
+  {
+    const { ensureSessionDir } = await import('./store.ts')
+    const enc = new TextEncoder()
+    const sameBytes = enc.encode('duplicate-bytes')
+    const sess = 'selfcheck-sess-dup-bytes'
+    ensureSessionDir(sess)
+    const first = await ingestSessionFiles(sess, [{ name: 'dup.png', bytes: sameBytes }])
+    check('duplicate fixture first ingest ok', first.ok === true && first.value.length === 1)
+    const second = await ingestSessionFiles(sess, [{ name: 'dup.png', bytes: sameBytes }])
+    check(
+      'identical bytes duplicate is skipped with E_UPLOAD_WARN_DUPLICATE',
+      second.ok === true &&
+        second.value.length === 0 &&
+        Array.isArray(second.warnings) &&
+        second.warnings.some((w) => typeof w === 'object' && w?.fatiaoCode === 'E_UPLOAD_WARN_DUPLICATE'),
+    )
+  }
+
+  // ── cross-turn preservation: new turn never overwrites earlier upload ──
+  {
+    const { ensureSessionDir } = await import('./store.ts')
+    const enc = new TextEncoder()
+    const A = enc.encode('turn1-bytes')
+    const B = enc.encode('turn2-bytes')
+    const sess = 'selfcheck-sess-cross-turn'
+    const uploads = join(ensureSessionDir(sess).absolutePath, 'uploads')
+    mkdirSync(uploads, { recursive: true })
+    writeFileSync(join(uploads, 'turn.png'), A)
+    const r = await ingestSessionFiles(sess, [{ name: 'turn.png', bytes: B }])
+    check(
+      'turn 2 same-name lands as turn_1.png and preserves turn.png bytes',
+      r.ok === true &&
+        r.value[0]?.name === 'turn_1.png' &&
+        readFileBytes(join(uploads, 'turn.png')).equals(Buffer.from(A)) &&
+        readFileBytes(join(uploads, 'turn_1.png')).equals(Buffer.from(B)),
+    )
+  }
+
+  // ── batch rollback safety: pre-existing same-name file is untouched ──
+  {
+    const { ensureSessionDir } = await import('./store.ts')
+    const enc = new TextEncoder()
+    const A = enc.encode('keep-A')
+    const B = enc.encode('keep-B')
+    const sess = 'selfcheck-sess-rollback-same-name'
+    const uploads = join(ensureSessionDir(sess).absolutePath, 'uploads')
+    mkdirSync(uploads, { recursive: true })
+    writeFileSync(join(uploads, 'keep.png'), A)
+    const r = await ingestSessionFiles(sess, [
+      { name: 'keep.png', bytes: B },
+      { name: 'oversize.bin', bytes: new Uint8Array(MAX_UPLOAD_BYTES + 1) },
+    ])
+    check('failing same-name batch returns ok:false', r.ok === false)
+    check('rollback removes newly written keep_1.png', !fsExists(join(uploads, 'keep_1.png')))
+    check(
+      'rollback leaves pre-existing keep.png intact',
+      fsExists(join(uploads, 'keep.png')) && readFileBytes(join(uploads, 'keep.png')).equals(Buffer.from(A)),
+    )
+  }
+
+  // ── long-name suffix respects MAX_UPLOAD_NAME_CHARS ──
+  {
+    const { ensureSessionDir } = await import('./store.ts')
+    const enc = new TextEncoder()
+    const longName = `${'a'.repeat(MAX_UPLOAD_NAME_CHARS - 4)}.txt`
+    const sess = 'selfcheck-sess-long-suffix'
+    ensureSessionDir(sess)
+    const r1 = await ingestSessionFiles(sess, [{ name: longName, bytes: enc.encode('long-A') }])
+    const r2 = await ingestSessionFiles(sess, [{ name: longName, bytes: enc.encode('long-B') }])
+    check('long-name first ingest succeeds', r1.ok === true && r1.value[0]?.name === longName)
+    check(
+      'long-name second ingest succeeds with length <= MAX_UPLOAD_NAME_CHARS',
+      r2.ok === true && typeof r2.value[0]?.name === 'string' && r2.value[0].name.length <= MAX_UPLOAD_NAME_CHARS,
+    )
+  }
+
+  // ── suffix keeps `_n` intact when ext fills the name budget ──
+  // With ext close to MAX_UPLOAD_NAME_CHARS, slicing the tail of `_n${ext}` dropped
+  // the `_n` digits (`_11` collided with `_1`), risking an infinite collision loop.
+  {
+    const stem = 'a'
+    const ext = '.' + 'b'.repeat(MAX_UPLOAD_NAME_CHARS - 2)
+    const names = Array.from({ length: 15 }, (_, i) => suffixedUploadName(stem, ext, i + 1))
+    check('long-ext suffixed names are 15 distinct', new Set(names).size === 15, JSON.stringify(names.map((n) => n.slice(0, 8))))
+    check(
+      'long-ext suffixed names stay within budget',
+      names.every((n) => n.length <= MAX_UPLOAD_NAME_CHARS),
+      JSON.stringify(names.map((n) => n.length)),
+    )
+    check(
+      'long-ext suffixed names never end with dot or space',
+      names.every((n) => !/[. ]$/.test(n)),
+      JSON.stringify(names.map((n) => n.slice(-3))),
+    )
   }
 
   // sanity: uploads/ dir was created
