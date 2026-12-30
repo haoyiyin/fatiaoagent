@@ -92,7 +92,7 @@ import { closeMemoryDb, startConsolidationScheduler, stopConsolidationScheduler 
 // approval gate / quota caps / audit trail in `bots/botTools.ts`.
 import { registerBotTools } from './bots/botTools'
 // #256 — virtual desktop host tool (desktop.use): controls X11 inside an isolated container.
-import { registerDesktopTools, registerChatReactionTools } from './tools'
+import { registerDesktopTools, registerChatReactionTools, registerMarketPublishTools } from './tools'
 // #253 — bot-to-bot A2A bus (`bots/a2a.ts`): the `a2a:*` channels
 // (`bots/a2aIpc.ts`) plus the two agent tools.
 import { registerA2aTools } from './bots/a2a'
@@ -1010,6 +1010,9 @@ function bootstrap(): void {
     // by the plugin host and register through `bridge.registerChannel`.
     setChannelBridgeDataRoot(() => dataRoot)
     registerChannelTools()
+    // Route A — Community Market publish tools (`market.prepare_publish` /
+    // `market.publish`, the latter behind a mandatory non-skippable human gate).
+    registerMarketPublishTools(() => dataRoot)
     // #256 — virtual desktop host tool registration (idempotent)
     registerDesktopTools()
     // #8 — `chat.react`: agent → user tapbacks (registry tool, so both the

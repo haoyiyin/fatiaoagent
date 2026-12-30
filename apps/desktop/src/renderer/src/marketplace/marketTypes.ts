@@ -200,3 +200,117 @@ export function repoUrl(repo: string | undefined): string | undefined {
   if (/^https?:\/\//i.test(raw)) return raw
   return `https://github.com/${raw.replace(/^\/+/, '')}`
 }
+
+// ── Route A publishing (per-bot Credentials Vault + publish modal) ───────────
+
+export type MarketGitHubCredentialChoice = {
+  botId: string
+  botName: string
+  credentialId: string
+  label: string
+  allowedDomains: string[]
+  authScheme: 'bearer'
+  updatedAt: number
+}
+
+export type MarketGitHubBotSummary = {
+  id: string
+  name: string
+}
+
+export type MarketGitHubCredentialsResponse = {
+  bots: MarketGitHubBotSummary[]
+  credentials: MarketGitHubCredentialChoice[]
+}
+
+export type MarketGitHubVerifyResult = {
+  valid: boolean
+  login?: string
+  name?: string
+  avatarUrl?: string
+  scopes?: string[]
+  message?: string
+}
+
+export interface MarketPublishedRecord {
+  repo: string
+  url: string
+  commitSha: string
+  publishedAt: string
+  topic: 'fatiao-skill' | 'fatiao-plugin' | 'fatiao-bot'
+}
+
+export interface MarketPublishCandidate {
+  kind: MarketKind
+  slug: string
+  name: string
+  nameEn?: string
+  description?: string
+  descriptionEn?: string
+  version?: string
+  lastPublished?: MarketPublishedRecord
+}
+
+export interface MarketPublishFinding {
+  code: string
+  file: string
+  line?: number
+  detail: string
+}
+
+export interface MarketPublishFileEntry {
+  path: string
+  size: number
+  sha256: string
+}
+
+export interface MarketPublishPreviewArgs {
+  kind: MarketKind
+  slug: string
+  repoName?: string
+  description?: string
+  license?: string
+  generateReadme?: boolean
+}
+
+export interface MarketPublishPreview {
+  kind: MarketKind
+  slug: string
+  packageHash: string
+  topic: 'fatiao-skill' | 'fatiao-plugin' | 'fatiao-bot'
+  suggestedRepoName: string
+  targetRepo?: string
+  files: MarketPublishFileEntry[]
+  totalBytes: number
+  strippedFiles: string[]
+  passed: boolean
+  blockedFindings: MarketPublishFinding[]
+  warnings: MarketPublishFinding[]
+  readmePreview?: string
+}
+
+export interface MarketPublishArgs {
+  botId: string
+  credentialId: string
+  kind: MarketKind
+  slug: string
+  repoName: string
+  description?: string
+  license?: string
+  commitMessage?: string
+  generateReadme?: boolean
+  confirmHash: string
+  confirmed: true
+}
+
+export interface MarketPublishResult {
+  repo: string
+  repoUrl: string
+  branch: string
+  commitSha: string
+  topic: 'fatiao-skill' | 'fatiao-plugin' | 'fatiao-bot'
+  topics: string[]
+  createdRepo: boolean
+  fileCount: number
+  publishedAt: string
+}

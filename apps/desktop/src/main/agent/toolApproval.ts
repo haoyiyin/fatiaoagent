@@ -970,6 +970,110 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
   const state = stateFor(req.runId)
   const ctx = req.runId ? runCtx.get(req.runId) : undefined
 
+  // 0. Community Market public publish: MANDATORY non-skippable one-time human
+  //    approval. Checked BEFORE skip/yolo, hardline/user denylist, Layer-0
+  //    allowlist, approval memory, routine rules and Guardian — none of them may
+  //    bypass it. Unattended / headless runs fail closed.
+  if (req.toolName === 'market.publish' || req.toolName === 'market_publish') {
+    const rawArgs =
+      req.args && typeof req.args === 'object' && !Array.isArray(req.args)
+        ? (req.args as Record<string, unknown>)
+        : {}
+    const readText = (keys: readonly string[], max: number): string => {
+      for (const key of keys) {
+        const value = rawArgs[key]
+        if (typeof value === 'string' && value.trim()) {
+          const flat = value.replace(/\s+/g, ' ').trim()
+          return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
+        }
+      }
+      return '(missing)'
+    }
+    const kind = readText(['kind'], 40)
+    const slug = readText(['slug'], 128)
+    const repoName = readText(['repoName', 'repo_name', 'repo'], 100)
+    const expectedPackageHash = readText(['expectedPackageHash', 'confirmHash'], 128)
+    const title = 'Publish publicly to GitHub Community Market'
+    const description =
+      `Publish to a public GitHub repository. kind=${kind}; slug=${slug}; ` +
+      `repoName=${repoName}; expectedPackageHash=${expectedPackageHash}. ` +
+      'Warning: published files become publicly visible on GitHub. ' +
+      'This publish requires explicit one-time human confirmation and cannot be skipped.'
+    const target = `${kind}/${slug} → ${repoName}`
+
+    const canPrompt = Boolean(req.sessionId) && canPromptForApproval(ctx, req.sessionId)
+    if (!canPrompt) {
+      const isUnattended = ctx?.attended !== true && ctx?.approvalInteractive !== true
+      const source: ApprovalSource = isUnattended ? 'unattended' : 'rules'
+      return deny(
+        req,
+        state,
+        `Publishing to GitHub Community Market requires explicit one-time human approval for every call, and this run has nobody attending who could give it, so it fails closed. ${description} ${ANTI_CIRCUMVENTION}`,
+        source,
+        {
+          decision: 'deny',
+          rule: 'market-publish',
+          memoryTier: 'none',
+          ...(isUnattended ? { unattended: true } : {}),
+        },
+      )
+    }
+
+    const marketPolicy = readActiveApprovalPolicy()
+    const prompt = await requestUserApproval({
+      sessionId: req.sessionId!,
+      runId: req.runId,
+      toolName: req.toolName,
+      title,
+      target,
+      description,
+      ruleId: 'market-publish',
+      guardianVerdict: 'skipped',
+      allowSession: false,
+      allowPermanent: false,
+      oneShotReason:
+        'Publishing to GitHub Community Market makes files publicly visible; one-time confirmation is required for every publish.',
+      timeoutMs: marketPolicy.timeoutSec * 1000,
+      signal: req.signal,
+    })
+    if (prompt.approved === true) {
+      record(state, false)
+      diag({
+        phase: 'approval.user',
+        sessionId: req.sessionId,
+        runId: req.runId,
+        toolName: req.toolName,
+        allow: true,
+        action: 'allow',
+        source: 'user-allow',
+        choice: prompt.choice,
+        rule: 'market-publish',
+      })
+      return {
+        allow: true,
+        source: 'user-allow',
+        reason: `Approved by user (${prompt.choice ?? 'once'}) to publish to GitHub Community Market.`,
+      }
+    }
+    if (prompt.outcome === 'denied') {
+      return deny(req, state, userDenyReasonText(prompt.reason), 'user-deny', {
+        decision: 'deny',
+        rule: 'market-publish',
+        ...(prompt.reason ? { userReason: prompt.reason } : {}),
+      })
+    }
+    if (prompt.outcome === 'timeout') {
+      return deny(
+        req,
+        state,
+        `Approval timed out after ${marketPolicy.timeoutSec}s without user confirmation. ${ANTI_CIRCUMVENTION}`,
+        'user-timeout',
+        { decision: 'deny', rule: 'market-publish' },
+      )
+    }
+    return { allow: false, source: 'aborted', reason: 'Market publish approval cancelled.' }
+  }
+
   // 1. 跳过 / yolo: unchanged — the gate is off entirely (no verdict).
   if (ctx?.approvals === 'skip') {
     record(state, false)

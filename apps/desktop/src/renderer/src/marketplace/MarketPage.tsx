@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Button, Segmented } from 'antd'
-import { GithubOutlined } from '@ant-design/icons'
+import { Button, Segmented, Space } from 'antd'
+import { GithubOutlined, UploadOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
+import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
 import SkillsPanel from '../skills/SkillsPanel'
 import PluginsPanel from '../plugins/PluginsPanel'
@@ -9,6 +10,7 @@ import WorkshopList from '../skills/WorkshopList'
 import WorkshopUploadButton from '../skills/WorkshopUploadButton'
 import { notifyPluginUiReload } from '../slots/pluginUiLoader'
 import CommunityMarketList, { type MarketItemChanged } from './CommunityMarketList'
+import CommunityPublishModal from './CommunityPublishModal'
 import type { MarketKind } from './marketTypes'
 
 export type MarketTab = 'skills' | 'plugins' | 'bots'
@@ -73,6 +75,8 @@ export default function MarketPage({
 }): JSX.Element {
   const { settings } = useSettings()
   const { locale } = settings
+  const { store } = useSession()
+  const activeBotId = store.activeBotId ?? 'default'
   const [tab, setTab] = useState<MarketTab>('skills')
   // The Community Market is the default source: it works with or without Steam.
   const [source, setSource] = useState<MarketSource>('community')
@@ -80,6 +84,7 @@ export default function MarketPage({
   const [refreshKey, setRefreshKey] = useState(0)
   const [communityRefreshKey, setCommunityRefreshKey] = useState(0)
   const [directModalOpen, setDirectModalOpen] = useState(false)
+  const [publishModalOpen, setPublishModalOpen] = useState(false)
   const [agreementNeeded, setAgreementNeeded] = useState(false)
   const [agreementUrl, setAgreementUrl] = useState('')
   // Publishable rows for the upload picker: the SAME local rows the panel below
@@ -228,14 +233,25 @@ export default function MarketPage({
           />
         </div>
         {source === 'community' ? (
-          <Button
-            size="small"
-            icon={<GithubOutlined />}
-            data-ft-market-direct-btn="1"
-            onClick={() => setDirectModalOpen(true)}
-          >
-            {t(locale, 'market.direct.openBtn')}
-          </Button>
+          <Space size={8}>
+            <Button
+              size="small"
+              icon={<GithubOutlined />}
+              data-ft-market-direct-btn="1"
+              onClick={() => setDirectModalOpen(true)}
+            >
+              {t(locale, 'market.direct.openBtn')}
+            </Button>
+            <Button
+              size="small"
+              type="primary"
+              icon={<UploadOutlined />}
+              data-ft-market-publish-btn="1"
+              onClick={() => setPublishModalOpen(true)}
+            >
+              {t(locale, 'market.publish.openBtn')}
+            </Button>
+          </Space>
         ) : tab === 'skills' ? (
           <WorkshopUploadButton
             kind="skill"
@@ -294,6 +310,16 @@ export default function MarketPage({
           </div>
         )}
       </div>
+      <CommunityPublishModal
+        open={publishModalOpen}
+        kind={kindForTab(tab)}
+        activeBotId={activeBotId}
+        onClose={() => setPublishModalOpen(false)}
+        onPublished={() => {
+          setCommunityRefreshKey((k) => k + 1)
+          onRefresh?.()
+        }}
+      />
     </div>
   )
 }

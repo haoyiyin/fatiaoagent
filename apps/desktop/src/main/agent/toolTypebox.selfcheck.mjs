@@ -137,6 +137,7 @@ async function run() {
   const botTools = await import('../bots/botTools.ts')
   const channelTools = await import('../bots/channels/agentBridge.ts')
   const customModelTools = await import('./customModels/tools.ts')
+  const marketPublishTools = await import('../market/publishTool.ts')
 
   const loaders = [
     ['adapters/registerCoreTools (incl. web.fetch, skill, plugin)', () => adapters.registerCoreTools(() => null)],
@@ -151,6 +152,7 @@ async function run() {
     ['botTools', () => botTools.registerBotTools()],
     ['channelTools', () => channelTools.registerChannelTools()],
     ['customModelTools', () => customModelTools.registerCustomModelTools()],
+    ['marketPublishTools', () => marketPublishTools.registerMarketPublishTools(() => root)],
   ]
 
   for (const [label, load] of loaders) {

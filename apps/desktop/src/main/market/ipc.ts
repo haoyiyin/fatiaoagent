@@ -11,6 +11,10 @@ import {
   uninstallMarketItem,
 } from './installer'
 import { inspectGitHubRepo } from './directRepo'
+import { listMarketGitHubCredentials, verifyBotGitHubCredential } from './githubCredentials'
+import { listPublishCandidates, stageAndScanForPublish } from './publishSanitizer'
+import { publishToGitHub } from './githubPublish'
+import type { MarketPublishArgs, MarketPublishPreviewArgs } from './types'
 
 const require = createRequire(import.meta.url)
 
@@ -143,6 +147,52 @@ const InspectRepoSchema = z.object({
 const OpenExternalSchema = z.object({
   url: z.string().min(1).max(4096),
 })
+
+const GitHubCredentialsSchema = z
+  .object({
+    botId: z.string().min(1).max(64).optional(),
+  })
+  .strict()
+
+const VerifyGitHubCredentialSchema = z
+  .object({
+    botId: z.string().min(1).max(64),
+    credentialId: z.string().min(1).max(128),
+  })
+  .strict()
+
+const PublishCandidatesSchema = z
+  .object({
+    kind: KindSchema,
+  })
+  .strict()
+
+const PreviewPublishSchema = z
+  .object({
+    kind: KindSchema,
+    slug: z.string().min(1).max(128),
+    repoName: z.string().max(100).optional(),
+    description: z.string().max(350).optional(),
+    license: z.string().max(32).optional(),
+    generateReadme: z.boolean().optional(),
+  })
+  .strict()
+
+const PublishSchema = z
+  .object({
+    botId: z.string().min(1).max(64),
+    credentialId: z.string().min(1).max(128),
+    kind: KindSchema,
+    slug: z.string().min(1).max(128),
+    repoName: z.string().min(1).max(100),
+    description: z.string().max(350).optional(),
+    license: z.string().max(32).optional(),
+    commitMessage: z.string().max(200).optional(),
+    generateReadme: z.boolean().optional(),
+    confirmHash: z.string().regex(/^[0-9a-f]{64}$/),
+    confirmed: z.literal(true),
+  })
+  .strict()
 
 function resyncFamilies(dataRoot: string): void {
   void import('../tools/familyTools')
@@ -292,5 +342,82 @@ export function registerMarketIpc(
     if (!isAllowedMarketExternalUrl(parsed.data.url)) return failure('url not allowed')
     await shell.openExternal(parsed.data.url)
     return success(null)
+  })
+
+  ipcMain.handle('market:githubCredentials', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (untrusted(e)) return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+    try {
+      const parsed = GitHubCredentialsSchema.safeParse(params ?? {})
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      return success(listMarketGitHubCredentials(dataRoot, parsed.data))
+    } catch (err) {
+      return failure(
+        err instanceof Error ? err.message : String(err),
+        err instanceof MarketError ? err.fatiaoCode : (err as { fatiaoCode?: string })?.fatiaoCode,
+      )
+    }
+  })
+
+  ipcMain.handle('market:verifyGitHubCredential', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (untrusted(e)) return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+    try {
+      const parsed = VerifyGitHubCredentialSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      return success(
+        await verifyBotGitHubCredential(dataRoot, parsed.data.botId, parsed.data.credentialId),
+      )
+    } catch (err) {
+      return failure(
+        err instanceof Error ? err.message : String(err),
+        err instanceof MarketError ? err.fatiaoCode : (err as { fatiaoCode?: string })?.fatiaoCode,
+      )
+    }
+  })
+
+  ipcMain.handle('market:publishCandidates', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (untrusted(e)) return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+    try {
+      const parsed = PublishCandidatesSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      return success(listPublishCandidates(dataRoot, parsed.data.kind))
+    } catch (err) {
+      return failure(
+        err instanceof Error ? err.message : String(err),
+        err instanceof MarketError ? err.fatiaoCode : (err as { fatiaoCode?: string })?.fatiaoCode,
+      )
+    }
+  })
+
+  ipcMain.handle('market:previewPublish', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (untrusted(e)) return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+    let staged: ReturnType<typeof stageAndScanForPublish> | null = null
+    try {
+      const parsed = PreviewPublishSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      staged = stageAndScanForPublish(dataRoot, parsed.data as MarketPublishPreviewArgs)
+      return success(staged.preview)
+    } catch (err) {
+      return failure(
+        err instanceof Error ? err.message : String(err),
+        err instanceof MarketError ? err.fatiaoCode : (err as { fatiaoCode?: string })?.fatiaoCode,
+      )
+    } finally {
+      staged?.cleanup()
+    }
+  })
+
+  ipcMain.handle('market:publish', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (untrusted(e)) return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+    try {
+      const parsed = PublishSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const result = await publishToGitHub(dataRoot, parsed.data as MarketPublishArgs)
+      return success(result)
+    } catch (err) {
+      return failure(
+        err instanceof Error ? err.message : String(err),
+        err instanceof MarketError ? err.fatiaoCode : (err as { fatiaoCode?: string })?.fatiaoCode,
+      )
+    }
   })
 }

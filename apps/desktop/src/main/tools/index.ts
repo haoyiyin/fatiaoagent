@@ -28,3 +28,9 @@ export {
   type DesktopToolsExecResult,
   type DesktopToolsHost,
 } from './desktopTools'
+export {
+  MARKET_PREPARE_TOOL,
+  MARKET_PUBLISH_TOOL,
+  MARKET_TOOL_NAMES,
+  registerMarketPublishTools,
+} from '../market/publishTool'

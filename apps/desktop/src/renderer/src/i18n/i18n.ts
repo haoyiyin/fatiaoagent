@@ -1731,6 +1731,69 @@ export type MessageKey =
   | 'market.direct.noPackages'
   | 'market.direct.foundCount'
   | 'market.openExternalFailed'
+  | 'market.publish.openBtn'
+  | 'market.publish.title'
+  | 'market.publish.section.github'
+  | 'market.publish.section.package'
+  | 'market.publish.section.preview'
+  | 'market.publish.section.result'
+  | 'market.publish.botLabel'
+  | 'market.publish.credentialLabel'
+  | 'market.publish.credentialsError'
+  | 'market.publish.noCredentials'
+  | 'market.publish.vaultHint'
+  | 'market.publish.verifyBtn'
+  | 'market.publish.verifying'
+  | 'market.publish.verifiedAs'
+  | 'market.publish.verifyFailed'
+  | 'market.publish.addTokenBtn'
+  | 'market.publish.addTokenCancel'
+  | 'market.publish.tokenLabel'
+  | 'market.publish.tokenLabelPlaceholder'
+  | 'market.publish.tokenValue'
+  | 'market.publish.tokenValuePlaceholder'
+  | 'market.publish.tokenScopeHint'
+  | 'market.publish.openTokensPage'
+  | 'market.publish.saveTokenBtn'
+  | 'market.publish.savingToken'
+  | 'market.publish.saveTokenError'
+  | 'market.publish.tokenRequired'
+  | 'market.publish.copied'
+  | 'market.publish.candidatesEmpty'
+  | 'market.publish.candidatesError'
+  | 'market.publish.lastPublished'
+  | 'market.publish.repoName'
+  | 'market.publish.repoNamePlaceholder'
+  | 'market.publish.description'
+  | 'market.publish.descriptionPlaceholder'
+  | 'market.publish.license'
+  | 'market.publish.licenseNone'
+  | 'market.publish.generateReadme'
+  | 'market.publish.commitMessage'
+  | 'market.publish.commitMessagePlaceholder'
+  | 'market.publish.scanBtn'
+  | 'market.publish.scanning'
+  | 'market.publish.previewError'
+  | 'market.publish.filesTitle'
+  | 'market.publish.totalSize'
+  | 'market.publish.packageHash'
+  | 'market.publish.strippedTitle'
+  | 'market.publish.strippedDesc'
+  | 'market.publish.warningsTitle'
+  | 'market.publish.failedTitle'
+  | 'market.publish.cleanNotice'
+  | 'market.publish.confirmCheckbox'
+  | 'market.publish.publishBtn'
+  | 'market.publish.publishing'
+  | 'market.publish.publishError'
+  | 'market.publish.resultTitle'
+  | 'market.publish.resultRepo'
+  | 'market.publish.resultCommit'
+  | 'market.publish.resultTopic'
+  | 'market.publish.openRepo'
+  | 'market.publish.copyUrl'
+  | 'market.publish.indexNote'
+  | 'market.publish.done'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -3386,6 +3449,69 @@ const zh: Record<MessageKey, string> = {
   'market.direct.noPackages': '该仓库未发现合法的 Fatiao 技能、插件或 Bot 清单',
   'market.direct.foundCount': '发现 {count} 个可安装项目',
   'market.openExternalFailed': '无法打开外部链接',
+  'market.publish.openBtn': '发布到社区',
+  'market.publish.title': '发布到社区市场',
+  'market.publish.section.github': 'GitHub 凭据',
+  'market.publish.section.package': '选择包与元数据',
+  'market.publish.section.preview': '脱敏预览与确认',
+  'market.publish.section.result': '发布结果',
+  'market.publish.botLabel': '机器人',
+  'market.publish.credentialLabel': 'GitHub 凭据',
+  'market.publish.credentialsError': '读取 Bot 凭据失败',
+  'market.publish.noCredentials': '当前 Bot 的凭据库中尚未保存 GitHub 令牌。',
+  'market.publish.vaultHint': '令牌会加密保存在 Bot 设置 → 凭据中。',
+  'market.publish.verifyBtn': '验证',
+  'market.publish.verifying': '正在验证…',
+  'market.publish.verifiedAs': '已验证为 @{login}',
+  'market.publish.verifyFailed': 'GitHub 令牌验证失败',
+  'market.publish.addTokenBtn': '添加令牌',
+  'market.publish.addTokenCancel': '取消',
+  'market.publish.tokenLabel': '凭据名称',
+  'market.publish.tokenLabelPlaceholder': '例如：GitHub Token',
+  'market.publish.tokenValue': '个人访问令牌',
+  'market.publish.tokenValuePlaceholder': '粘贴 GitHub 个人访问令牌',
+  'market.publish.tokenScopeHint': '令牌将加密保存到所选 Bot 的凭据库（api.github.com、github.com、Bearer）。经典 PAT 需要 public_repo 权限；细粒度 PAT 需要对公开仓库的 Contents 和 Administration 写权限。',
+  'market.publish.openTokensPage': '在 GitHub 创建令牌',
+  'market.publish.saveTokenBtn': '保存到 Bot 凭据',
+  'market.publish.savingToken': '正在保存…',
+  'market.publish.saveTokenError': '保存 GitHub 令牌到 Bot 凭据失败',
+  'market.publish.tokenRequired': '请先输入 GitHub 个人访问令牌',
+  'market.publish.copied': '已复制',
+  'market.publish.candidatesEmpty': '暂无可发布的本地包',
+  'market.publish.candidatesError': '加载本地包列表失败',
+  'market.publish.lastPublished': '上次发布：{repo}',
+  'market.publish.repoName': '仓库名称',
+  'market.publish.repoNamePlaceholder': '仓库名（例如 my-skill-repo）',
+  'market.publish.description': '描述',
+  'market.publish.descriptionPlaceholder': 'GitHub 上显示的可选描述',
+  'market.publish.license': '许可证',
+  'market.publish.licenseNone': '无',
+  'market.publish.generateReadme': '生成 README.md',
+  'market.publish.commitMessage': '提交信息',
+  'market.publish.commitMessagePlaceholder': '发布 {slug}',
+  'market.publish.scanBtn': '扫描并预览包',
+  'market.publish.scanning': '正在扫描…',
+  'market.publish.previewError': '扫描并预览失败',
+  'market.publish.filesTitle': '将发布的文件（{count} 个）',
+  'market.publish.totalSize': '总大小：{size}',
+  'market.publish.packageHash': '包哈希指纹',
+  'market.publish.strippedTitle': '已自动剥离私有/运行时文件',
+  'market.publish.strippedDesc': '以下文件不会包含在公开包中：{files}',
+  'market.publish.warningsTitle': '警告（{count} 项）',
+  'market.publish.failedTitle': '隐私扫描未通过，已阻止发布',
+  'market.publish.cleanNotice': '包已通过导出脱敏扫描。',
+  'market.publish.confirmCheckbox': '我已查看上述文件列表，并确认公开传播到 GitHub（文件将公开可见并被社区市场索引）。',
+  'market.publish.publishBtn': '发布到 GitHub',
+  'market.publish.publishing': '正在发布…',
+  'market.publish.publishError': '发布失败',
+  'market.publish.resultTitle': '已发布到 GitHub',
+  'market.publish.resultRepo': '仓库：{repo}',
+  'market.publish.resultCommit': '提交：{sha}',
+  'market.publish.resultTopic': '主题：{topic}',
+  'market.publish.openRepo': '在 GitHub 打开仓库',
+  'market.publish.copyUrl': '复制仓库 URL',
+  'market.publish.indexNote': '社区市场爬虫会在约 30 分钟内索引新的带 topic 仓库；其他人也可以立即通过“从 GitHub 安装”安装。',
+  'market.publish.done': '完成',
 }
 
 // Complete union of chrome message keys, built from the zh dict (the source of
@@ -5039,6 +5165,69 @@ const en: Record<MessageKey, string> = {
   'market.direct.noPackages': 'No valid Fatiao skill, plugin, or Bot manifest found in this repository',
   'market.direct.foundCount': 'Found {count} installable item(s)',
   'market.openExternalFailed': 'Could not open external link',
+  'market.publish.openBtn': 'Publish to Community',
+  'market.publish.title': 'Publish to Community Market',
+  'market.publish.section.github': 'GitHub Credentials',
+  'market.publish.section.package': 'Package & Metadata',
+  'market.publish.section.preview': 'Sanitization Preview & Confirmation',
+  'market.publish.section.result': 'Published',
+  'market.publish.botLabel': 'Bot',
+  'market.publish.credentialLabel': 'GitHub Credential',
+  'market.publish.credentialsError': 'Failed to load Bot Credentials',
+  'market.publish.noCredentials': 'No GitHub token is saved in this bot\'s Credentials vault yet.',
+  'market.publish.vaultHint': 'Tokens are stored encrypted under Bot Settings → Credentials.',
+  'market.publish.verifyBtn': 'Verify',
+  'market.publish.verifying': 'Verifying...',
+  'market.publish.verifiedAs': 'Verified as @{login}',
+  'market.publish.verifyFailed': 'GitHub token verification failed',
+  'market.publish.addTokenBtn': 'Add Token',
+  'market.publish.addTokenCancel': 'Cancel',
+  'market.publish.tokenLabel': 'Credential Label',
+  'market.publish.tokenLabelPlaceholder': 'e.g. GitHub Token',
+  'market.publish.tokenValue': 'Personal Access Token',
+  'market.publish.tokenValuePlaceholder': 'Paste GitHub Personal Access Token',
+  'market.publish.tokenScopeHint': 'The token is stored encrypted in the selected bot\'s Credentials Vault (api.github.com, github.com, Bearer). It needs the public_repo scope for a classic PAT, or Contents and Administration write permissions on public repositories for a fine-grained PAT.',
+  'market.publish.openTokensPage': 'Create token on GitHub',
+  'market.publish.saveTokenBtn': 'Save to Bot Credentials',
+  'market.publish.savingToken': 'Saving...',
+  'market.publish.saveTokenError': 'Failed to save GitHub token to Bot Credentials',
+  'market.publish.tokenRequired': 'Enter a GitHub Personal Access Token first',
+  'market.publish.copied': 'Copied',
+  'market.publish.candidatesEmpty': 'No local packages available to publish',
+  'market.publish.candidatesError': 'Failed to load local packages',
+  'market.publish.lastPublished': 'Last published: {repo}',
+  'market.publish.repoName': 'Repository Name',
+  'market.publish.repoNamePlaceholder': 'Repository name (e.g. my-skill-repo)',
+  'market.publish.description': 'Description',
+  'market.publish.descriptionPlaceholder': 'Optional description shown on GitHub',
+  'market.publish.license': 'License',
+  'market.publish.licenseNone': 'None',
+  'market.publish.generateReadme': 'Generate README.md',
+  'market.publish.commitMessage': 'Commit message',
+  'market.publish.commitMessagePlaceholder': 'Publish {slug}',
+  'market.publish.scanBtn': 'Scan & Preview Package',
+  'market.publish.scanning': 'Scanning...',
+  'market.publish.previewError': 'Scan & preview failed',
+  'market.publish.filesTitle': 'Files to publish ({count})',
+  'market.publish.totalSize': 'Total size: {size}',
+  'market.publish.packageHash': 'Package hash',
+  'market.publish.strippedTitle': 'Automatically stripped private/runtime files',
+  'market.publish.strippedDesc': 'These files are excluded from the public package: {files}',
+  'market.publish.warningsTitle': 'Warnings ({count})',
+  'market.publish.failedTitle': 'Publishing blocked by privacy scan',
+  'market.publish.cleanNotice': 'The package passed the export sanitization scan.',
+  'market.publish.confirmCheckbox': 'I have reviewed the file list above and confirm publishing publicly to GitHub (files will be publicly visible and indexed in the Community Market).',
+  'market.publish.publishBtn': 'Publish to GitHub',
+  'market.publish.publishing': 'Publishing...',
+  'market.publish.publishError': 'Publish failed',
+  'market.publish.resultTitle': 'Published to GitHub',
+  'market.publish.resultRepo': 'Repository: {repo}',
+  'market.publish.resultCommit': 'Commit: {sha}',
+  'market.publish.resultTopic': 'Topic: {topic}',
+  'market.publish.openRepo': 'Open Repository on GitHub',
+  'market.publish.copyUrl': 'Copy repo URL',
+  'market.publish.indexNote': 'The Community Market crawler indexes new tagged repositories within about 30 minutes. Others can also install immediately via "Install from GitHub".',
+  'market.publish.done': 'Done',
 }
 
 const BUILTIN_DICTS: Record<string, Record<string, string>> = {

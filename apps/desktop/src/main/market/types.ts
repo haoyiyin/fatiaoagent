@@ -180,3 +180,123 @@ export type MarketReadmeResponse = {
   truncated: boolean
   sourceUrl?: string
 }
+
+// ── Route A: user publishing to GitHub Community Market ─────────────────────
+
+// Community Market publishing authenticates through the bot's own vault entry:
+// one `api_key` + `bearer` credential scoped to the GitHub hosts. Nothing here
+// ever carries a token — only ids, labels and a human-readable choice list.
+
+export type MarketGitHubCredentialChoice = {
+  botId: string
+  botName: string
+  credentialId: string
+  label: string
+  allowedDomains: string[]
+  authScheme: 'bearer'
+  updatedAt: number
+}
+
+export type MarketGitHubBotSummary = {
+  id: string
+  name: string
+}
+
+export type MarketGitHubCredentialsResponse = {
+  bots: MarketGitHubBotSummary[]
+  credentials: MarketGitHubCredentialChoice[]
+}
+
+export type MarketGitHubVerifyResult = {
+  valid: boolean
+  login?: string
+  name?: string
+  avatarUrl?: string
+  scopes?: string[]
+  message?: string
+}
+
+export type MarketPublishedRecord = {
+  repo: string
+  url: string
+  commitSha: string
+  publishedAt: string
+  topic: 'fatiao-skill' | 'fatiao-plugin' | 'fatiao-bot'
+}
+
+export type MarketPublishCandidate = {
+  kind: MarketKind
+  slug: string
+  name: string
+  nameEn?: string
+  description?: string
+  descriptionEn?: string
+  version?: string
+  lastPublished?: MarketPublishedRecord
+}
+
+export type MarketPublishFinding = {
+  code: string
+  file: string
+  line?: number
+  detail: string
+}
+
+export type MarketPublishFileEntry = {
+  path: string
+  size: number
+  sha256: string
+}
+
+export type MarketPublishPreviewArgs = {
+  kind: MarketKind
+  slug: string
+  repoName?: string
+  description?: string
+  license?: string
+  generateReadme?: boolean
+}
+
+export type MarketPublishPreview = {
+  kind: MarketKind
+  slug: string
+  packageHash: string
+  topic: 'fatiao-skill' | 'fatiao-plugin' | 'fatiao-bot'
+  suggestedRepoName: string
+  targetRepo?: string
+  files: MarketPublishFileEntry[]
+  totalBytes: number
+  strippedFiles: string[]
+  passed: boolean
+  blockedFindings: MarketPublishFinding[]
+  warnings: MarketPublishFinding[]
+  readmePreview?: string
+}
+
+export type MarketPublishArgs = {
+  /** Bot whose Credentials vault owns the GitHub token. */
+  botId: string
+  /** Credential id inside that bot's vault. */
+  credentialId: string
+  kind: MarketKind
+  slug: string
+  repoName: string
+  description?: string
+  license?: string
+  commitMessage?: string
+  generateReadme?: boolean
+  confirmHash: string
+  confirmed: true
+}
+
+export type MarketPublishResult = {
+  repo: string
+  repoUrl: string
+  branch: string
+  commitSha: string
+  topic: 'fatiao-skill' | 'fatiao-plugin' | 'fatiao-bot'
+  topics: string[]
+  createdRepo: boolean
+  fileCount: number
+  publishedAt: string
+}
