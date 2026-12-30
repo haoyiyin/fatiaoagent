@@ -84,6 +84,7 @@ import {
   removeBotMemory,
   resolveBotMemorySuggestion,
   runBotConsolidation,
+  setBotConsolidationSchedule,
   updateBotCron,
   updateBotFact,
   updateBotMemory,
@@ -277,6 +278,17 @@ const MemorySuggestionResolveParamsSchema = z
       .optional(),
   })
   .strict()
+// Per-bot auto-consolidation schedule: enable toggle + optional HH:MM.
+const MemoryConsolidationScheduleSetParamsSchema = z
+  .object({
+    botId: z.string().min(1).max(64),
+    enabled: z.boolean().optional(),
+    dailyAt: z.string().regex(/^([01]?\d|2[0-3]):[0-5]\d$/).optional(),
+  })
+  .strict()
+  .refine((v) => v.enabled !== undefined || v.dailyAt !== undefined, {
+    message: 'enabled or dailyAt is required',
+  })
 
 // Per-bot encrypted credential vault (#120).
 const CredentialAuthSchemeSchema = z.enum(['bearer', 'header', 'basic'])
@@ -866,6 +878,30 @@ export function registerBotsIpc(
       return success(await getBotConsolidationStatus(dataRoot, parsed.data.botId))
     } catch (error) {
       return memoryFailure(error, 'Failed to load consolidation status')
+    }
+  })
+
+  // Per-bot auto-consolidation schedule: the bot's memory dir owns the JSON, so
+  // the running scheduler picks the new time/enabled state up on its next tick.
+  ipcMain.handle('bots:memoryConsolidationScheduleSet', async (e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = MemoryConsolidationScheduleSetParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const result = await setBotConsolidationSchedule(dataRoot, parsed.data.botId, {
+        enabled: parsed.data.enabled,
+        dailyAt: parsed.data.dailyAt,
+      })
+      emitBotChangeEvent({
+        kind: 'memory',
+        botId: parsed.data.botId,
+        action: 'bot.memory.schedule',
+      })
+      return success(result)
+    } catch (error) {
+      return memoryFailure(error, 'Failed to update consolidation schedule')
     }
   })
 

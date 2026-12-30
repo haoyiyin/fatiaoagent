@@ -933,6 +933,11 @@ const api = {
     memoryConsolidationStatus: (id: string): Promise<unknown> =>
       ipcRenderer.invoke('bots:memoryConsolidationStatus', { botId: id }),
     memoryConsolidationRun: (id: string): Promise<unknown> => ipcRenderer.invoke('bots:memoryConsolidationRun', { botId: id }),
+    memoryConsolidationScheduleSet: (
+      id: string,
+      patch: { enabled?: boolean; dailyAt?: string },
+    ): Promise<unknown> =>
+      ipcRenderer.invoke('bots:memoryConsolidationScheduleSet', { botId: id, ...patch }),
     memorySuggestionResolve: (
       id: string,
       suggestionId: number,

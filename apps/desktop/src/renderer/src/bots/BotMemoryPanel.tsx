@@ -18,6 +18,7 @@ import {
   Segmented,
   Select,
   Spin,
+  Switch,
   Tag,
   Typography,
 } from 'antd'
@@ -148,6 +149,8 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
   const seqRef = useRef(0)
   const factsSeqRef = useRef(0)
   const historySeqRef = useRef(0)
+  const scheduleSeqRef = useRef(0)
+  const scheduleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const [tab, setTab] = useState<MemorySubTab>('core')
   const [loading, setLoading] = useState(true)
@@ -164,6 +167,12 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
   // Consolidation controls
   const [organizing, setOrganizing] = useState(false)
   const [resolvingId, setResolvingId] = useState<number | null>(null)
+
+  // Auto-consolidation schedule: enable toggle + custom HH:MM, persisted per bot
+  // and honored live by the host scheduler (no app restart).
+  const [scheduleEnabled, setScheduleEnabled] = useState(true)
+  const [scheduleTime, setScheduleTime] = useState('03:00')
+  const [scheduleSaving, setScheduleSaving] = useState(false)
 
   // Fact controls
   const [facts, setFacts] = useState<BotFactRecord[]>([])
@@ -195,6 +204,10 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       seqRef.current++
       factsSeqRef.current++
       historySeqRef.current++
+      if (scheduleTimerRef.current !== null) {
+        clearTimeout(scheduleTimerRef.current)
+        scheduleTimerRef.current = null
+      }
     }
   }, [botId])
 
@@ -218,7 +231,22 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
     setHistoryOpen(false)
     setHistoryFact(null)
     setHistoryRows([])
+    scheduleSeqRef.current++
+    if (scheduleTimerRef.current !== null) {
+      clearTimeout(scheduleTimerRef.current)
+      scheduleTimerRef.current = null
+    }
+    setScheduleSaving(false)
+    setScheduleEnabled(true)
+    setScheduleTime('03:00')
   }, [botId])
+
+  // Follow the persisted schedule: initial load, live `onChanged` refresh and any
+  // optimistic update all land here, so the input never shows a stale time.
+  useEffect(() => {
+    setScheduleEnabled(status?.schedule?.enabled ?? true)
+    setScheduleTime(status?.schedule?.dailyAt ?? '03:00')
+  }, [botId, status?.schedule?.enabled, status?.schedule?.dailyAt])
 
   const loadMain = useCallback(() => {
     if (!aliveRef.current) return
@@ -298,6 +326,18 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
     const unsubscribe = window.api.bots.onChanged((payload) => {
       if (!payload || payload.kind !== 'memory' || payload.botId !== botId) return
       if (!aliveRef.current) return
+      if (payload.action === 'bot.memory.schedule') {
+        if (scheduleTimerRef.current !== null) return
+        const seq = scheduleSeqRef.current
+        void window.api.bots
+          .memoryConsolidationStatus(botId)
+          .then((res) => {
+            if (!aliveRef.current || scheduleSeqRef.current !== seq) return
+            if ((res as { ok?: boolean })?.ok) setStatus(valueOf<BotConsolidationStatus>(res))
+          })
+          .catch(() => {})
+        return
+      }
       loadMain()
       loadFacts()
     })
@@ -345,6 +385,52 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
     } finally {
       if (aliveRef.current) setOrganizing(false)
     }
+  }
+
+  const updateSchedule = async (patch: { enabled?: boolean; dailyAt?: string }): Promise<void> => {
+    const seq = ++scheduleSeqRef.current
+    setScheduleSaving(true)
+    if (typeof patch.enabled === 'boolean') setScheduleEnabled(patch.enabled)
+    try {
+      const res = await window.api.bots.memoryConsolidationScheduleSet(botId, patch)
+      if (!aliveRef.current || seq !== scheduleSeqRef.current) return
+      if (!(res as { ok?: boolean })?.ok) {
+        setScheduleEnabled(status?.schedule?.enabled ?? true)
+        setScheduleTime(status?.schedule?.dailyAt ?? '03:00')
+        notifyError(messageOf(res) || t(locale, 'bot.memory.schedule.saveFailed'))
+        return
+      }
+      const value = valueOf<{ dailyAt: string; enabled: boolean }>(res)
+      const nextEnabled =
+        typeof value?.enabled === 'boolean'
+          ? value.enabled
+          : (patch.enabled ?? scheduleEnabled)
+      const nextDailyAt =
+        typeof value?.dailyAt === 'string' ? value.dailyAt : (patch.dailyAt ?? scheduleTime)
+      setScheduleEnabled(nextEnabled)
+      setScheduleTime(nextDailyAt)
+      setStatus((prev) =>
+        prev ? { ...prev, schedule: { enabled: nextEnabled, dailyAt: nextDailyAt } } : prev,
+      )
+      notifySuccess(t(locale, 'bot.memory.schedule.saved'))
+    } catch (err) {
+      if (!aliveRef.current || seq !== scheduleSeqRef.current) return
+      setScheduleEnabled(status?.schedule?.enabled ?? true)
+      setScheduleTime(status?.schedule?.dailyAt ?? '03:00')
+      notifyError(err instanceof Error ? err.message : t(locale, 'bot.memory.schedule.saveFailed'))
+    } finally {
+      if (aliveRef.current && seq === scheduleSeqRef.current) setScheduleSaving(false)
+    }
+  }
+
+  const commitScheduleTime = (raw: string): void => {
+    if (scheduleTimerRef.current !== null) {
+      clearTimeout(scheduleTimerRef.current)
+      scheduleTimerRef.current = null
+    }
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(raw)) return
+    if (raw === (status?.schedule?.dailyAt ?? '03:00')) return
+    void updateSchedule({ dailyAt: raw })
   }
 
   const resolveSuggestion = async (id: number, decision: 'accept' | 'dismiss'): Promise<void> => {
@@ -617,10 +703,53 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
     >
       <div className="ft-bot-memory-head">
         <div className="ft-bot-memory-meta">
-          <Tag className="ft-bot-memory-schedule">
-            <ClockCircleOutlined />{' '}
-            {t(locale, 'bot.memory.scheduleAt', { time: status?.schedule?.dailyAt ?? '03:00' })}
-          </Tag>
+          <span className="ft-bot-memory-schedule">
+            <ClockCircleOutlined />
+            <span className="ft-bot-memory-schedule-label">
+              {t(locale, 'bot.memory.schedule.autoLabel')}
+            </span>
+            <Switch
+              size="small"
+              checked={scheduleEnabled}
+              loading={scheduleSaving}
+              aria-label={t(locale, 'bot.memory.schedule.toggleAria')}
+              onChange={(checked) => {
+                if (scheduleTimerRef.current !== null) {
+                  clearTimeout(scheduleTimerRef.current)
+                  scheduleTimerRef.current = null
+                }
+                void updateSchedule({ enabled: checked })
+              }}
+            />
+            <input
+              type="time"
+              className="ft-bot-memory-time"
+              value={scheduleTime}
+              disabled={!scheduleEnabled}
+              aria-label={t(locale, 'bot.memory.schedule.timeAria')}
+              onChange={(e) => {
+                const next = e.target.value
+                setScheduleTime(next)
+                if (scheduleTimerRef.current !== null) {
+                  clearTimeout(scheduleTimerRef.current)
+                  scheduleTimerRef.current = null
+                }
+                scheduleTimerRef.current = setTimeout(() => {
+                  scheduleTimerRef.current = null
+                  commitScheduleTime(next)
+                }, 500)
+              }}
+              onBlur={(e) => commitScheduleTime(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitScheduleTime(e.currentTarget.value)
+              }}
+            />
+            {!scheduleEnabled ? (
+              <Text className="ft-bot-memory-schedule-off">
+                {t(locale, 'bot.memory.schedule.disabled')}
+              </Text>
+            ) : null}
+          </span>
           <Text className="ft-bot-memory-lastrun">
             {status?.lastRun
               ? `${t(locale, 'bot.memory.lastRun')} ${formatWhen(locale, status.lastRun.finishedAt || status.lastRun.startedAt)}`

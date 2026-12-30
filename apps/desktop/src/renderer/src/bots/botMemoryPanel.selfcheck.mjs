@@ -63,6 +63,7 @@ check('BotMemoryPanel uses only bots host IPC (no plugin slug calls)', () => {
     ['factsHistory', /window\.api\.bots\s*\.factsHistory\(botId,\s*fact\.id\)/],
     ['memoryConsolidationStatus', /window\.api\.bots\.memoryConsolidationStatus\(botId\)/],
     ['memoryConsolidationRun', /window\.api\.bots\.memoryConsolidationRun\(botId\)/],
+    ['memoryConsolidationScheduleSet', /window\.api\.bots\.memoryConsolidationScheduleSet\(botId,\s*patch\)/],
     ['memorySuggestionResolve', /window\.api\.bots\.memorySuggestionResolve\(botId,\s*id,\s*decision\)/],
   ]
   for (const [name, re] of required) assert.match(panelSrc, re, `missing host IPC ${name}`)
@@ -73,6 +74,50 @@ check('BotMemoryPanel uses only bots host IPC (no plugin slug calls)', () => {
 
 check('BotMemoryPanel has zero hand-authored inline <svg> elements', () => {
   assert.doesNotMatch(panelSrc, /<svg\b/i, 'inline <svg> control found')
+})
+
+check('auto-consolidation schedule is interactive: Switch + <input type="time"> wired to host IPC', () => {
+  // The old read-only tag is gone; the schedule is now editable per bot.
+  assert.doesNotMatch(panelSrc, /<Tag className="ft-bot-memory-schedule">/, 'schedule is still a static Tag')
+  assert.match(panelSrc, /<Switch\b/, 'missing antd Switch')
+  assert.match(panelSrc, /checked=\{scheduleEnabled\}/, 'Switch must bind scheduleEnabled')
+  assert.match(
+    panelSrc,
+    /void updateSchedule\(\{ enabled: checked \}\)/,
+    'Switch must persist the enabled toggle',
+  )
+  assert.match(panelSrc, /type="time"/, 'missing native time input')
+  assert.match(panelSrc, /className="ft-bot-memory-time"/, 'missing time input class')
+  const timeIdx = panelSrc.indexOf('type="time"')
+  const timeEnd = panelSrc.indexOf('/>', timeIdx)
+  assert.ok(timeIdx >= 0 && timeEnd > timeIdx, 'could not isolate <input type="time"> block')
+  const timeInput = panelSrc.slice(timeIdx, timeEnd + 2)
+  assert.match(timeInput, /disabled=\{!scheduleEnabled\}/, 'time input must be disabled only when the schedule is off')
+  assert.doesNotMatch(timeInput, /scheduleSaving/, 'time input must stay enabled while saving to preserve focus/popup')
+  assert.doesNotMatch(panelSrc, /disabled=\{!scheduleEnabled \|\| scheduleSaving\}/, 'time input must never disable on scheduleSaving')
+  assert.match(panelSrc, /const commitScheduleTime = \(raw: string\): void => \{/, 'missing commitScheduleTime helper')
+  assert.match(panelSrc, /void updateSchedule\(\{ dailyAt: raw \}\)/, 'commitScheduleTime must persist dailyAt')
+  assert.match(panelSrc, /onBlur=\{\(e\) => commitScheduleTime\(e\.currentTarget\.value\)\}/, 'time input must commit on blur')
+  assert.match(panelSrc, /setTimeout\(\(\) => \{[\s\S]*?commitScheduleTime\(next\)[\s\S]*?\}, 500\)/, 'time input must debounce commitScheduleTime')
+  assert.match(panelSrc, /'bot\.memory\.schedule\.autoLabel'/, 'missing schedule label key')
+  assert.match(panelSrc, /'bot\.memory\.schedule\.toggleAria'/, 'missing switch aria key')
+  assert.match(panelSrc, /'bot\.memory\.schedule\.timeAria'/, 'missing time aria key')
+  assert.match(panelSrc, /'bot\.memory\.schedule\.saved'/, 'missing saved toast key')
+  assert.match(panelSrc, /'bot\.memory\.schedule\.saveFailed'/, 'missing failure toast key')
+  // Stale async saves are dropped on bot switch/unmount.
+  assert.match(panelSrc, /const scheduleSeqRef = useRef\(0\)/)
+  assert.match(panelSrc, /if \(!aliveRef\.current \|\| seq !== scheduleSeqRef\.current\) return/)
+  assert.match(panelSrc, /scheduleSeqRef\.current\+\+/)
+  // Yet another inline-SVG-free control, plus theme-token styling for the input.
+  assert.doesNotMatch(panelSrc, /<svg\b/i)
+  const cssNoComments = appCss.replace(/\/\*[\s\S]*?\*\//g, '')
+  const timeRule = /\.ft-bot-memory-time\s*\{([^}]*)\}/.exec(cssNoComments)
+  assert.ok(timeRule, 'missing .ft-bot-memory-time CSS rule')
+  assert.match(timeRule[1], /background:\s*var\(--ft-bg\)/)
+  assert.match(timeRule[1], /color:\s*var\(--ft-text\)/)
+  assert.match(timeRule[1], /border:\s*1px solid var\(--ft-border-color\)/)
+  assert.match(timeRule[1], /min-width:\s*112px/, 'time input must be at least 112px wide to avoid Linux/12h glyph clipping')
+  assert.match(panelSrc, /<ClockCircleOutlined \/>/, 'missing ClockCircleOutlined icon')
 })
 
 check('Memory panel keeps the accessible tabpanel contract', () => {
@@ -128,7 +173,11 @@ const DYNAMIC_KEYS = [
 
 const usedKeys = new Set(DYNAMIC_KEYS)
 for (const src of [panelSrc, toolDisplaySrc]) {
-  for (const m of src.matchAll(/'(bot\.memory\.[A-Za-z0-9_.]+)'/g)) usedKeys.add(m[1])
+  for (const m of src.matchAll(/'(bot\.memory\.[A-Za-z0-9_.]+)'/g)) {
+    // `bot.memory.schedule` is the onChanged IPC action id, not a UI string.
+    if (m[1] === 'bot.memory.schedule') continue
+    usedKeys.add(m[1])
+  }
   for (const m of src.matchAll(/'(toolRow\.action\.fact[A-Za-z]+)'/g)) usedKeys.add(m[1])
 }
 assert.ok(usedKeys.size > 40, `expected many memory keys, found ${usedKeys.size}`)

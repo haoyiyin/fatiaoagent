@@ -4,9 +4,9 @@
 // confirm_inferred), said/confirmed cross-day promotion, safe lossless merge,
 // conflict/memory-pressure/prune suggestions, accept/dismiss 30-day cooldown,
 // forget tombstone non-resurrection, zero-LLM noop fast path, bounded inferred
-// LLM extraction, CONSOLIDATION.md cap at 50, daily 03:00 + missed-run catch-up with
-// fake clock, cancel/busy skips, manual mutex, and strict Bot A/B/default
-// isolation.
+// LLM extraction, CONSOLIDATION.md cap at 50, daily scheduled + missed-run
+// catch-up with fake clock, per-bot custom HH:MM / disabled schedules,
+// cancel/busy skips, manual mutex, and strict Bot A/B/default isolation.
 //
 // Run: node --import tsx apps/desktop/src/main/memory/consolidation.selfcheck.mjs
 
@@ -36,6 +36,8 @@ import {
 } from './factStore.ts'
 import { applyMemoryOps } from './memoryLearn.ts'
 import {
+  CONSOLIDATION_SCHEDULE_FILE,
+  DEFAULT_CONSOLIDATION_DAILY_AT,
   CORROBORATION_WINDOW_DAYS,
   CORE_PRESSURE_RATIO,
   MAX_CONSOLIDATION_LOG_ENTRIES,
@@ -44,11 +46,17 @@ import {
   REJECTION_COOLDOWN_DAYS,
   STALE_AGE_DAYS,
   corroborateFromTranscripts,
+  getBotConsolidationSchedule,
   getConsolidationStatus,
   listMemorySuggestions,
+  normalizeConsolidationDailyAt,
+  parseConsolidationDailyAt,
+  readConsolidationSchedule,
   resolveMemorySuggestion,
   runConsolidationCycle,
   scoreFactForConsolidation,
+  setBotConsolidationScheduleConfig,
+  writeConsolidationSchedule,
 } from './consolidationEngine.ts'
 import {
   _resetConsolidationSchedulerForTests,
@@ -772,6 +780,144 @@ try {
       closeMemoryDb(join(isoRoot, 'bots', 'isoBotB', 'memory'))
       closeMemoryDb(join(isoRoot, 'agent', 'plugins', 'memory', 'data'))
       rmSync(isoRoot, { recursive: true, force: true })
+    }
+  })
+
+  // ── 11. Per-bot configurable auto-consolidation schedule ─────────
+  await check('schedule: custom 08:30 / 21:15 times are honored per bot, disabled bot never auto-runs', async () => {
+    _resetConsolidationSchedulerForTests()
+    const schedRoot = mkdtempSync(join(tmpdir(), 'fatiao-consolidation-schedcfg-'))
+    const legacySched = join(schedRoot, 'agent', 'plugins', 'memory', 'data')
+    const dirOf = (id) => memoryDirForBot(schedRoot, id, legacySched)
+    try {
+      // Persisted per bot and reflected in the status payload.
+      const aCfg = setBotConsolidationScheduleConfig(schedRoot, 'schedA', { dailyAt: '08:30' })
+      assert.deepEqual(aCfg, { enabled: true, dailyAt: '08:30' })
+      setBotConsolidationScheduleConfig(schedRoot, 'schedB', { dailyAt: '21:15' })
+      setBotConsolidationScheduleConfig(schedRoot, 'schedC', { enabled: false })
+      // schedD is never inspected through the status API before the DB check below,
+      // so "the tick never opened its DB" stays a real assertion.
+      setBotConsolidationScheduleConfig(schedRoot, 'schedD', { enabled: false })
+      assert.deepEqual(getConsolidationStatus(schedRoot, 'schedA').schedule, {
+        enabled: true,
+        dailyAt: '08:30',
+      })
+      assert.deepEqual(getConsolidationStatus(schedRoot, 'schedB').schedule, {
+        enabled: true,
+        dailyAt: '21:15',
+      })
+      assert.deepEqual(getConsolidationStatus(schedRoot, 'schedC').schedule, {
+        enabled: false,
+        dailyAt: '03:00',
+      })
+      assert.deepEqual(getBotConsolidationSchedule(schedRoot, 'schedA'), {
+        enabled: true,
+        dailyAt: '08:30',
+      })
+
+      const nowDate = new Date()
+      const y = nowDate.getFullYear()
+      const m = nowDate.getMonth()
+      const d = nowDate.getDate()
+      let clock = new Date(y, m, d, 8, 0, 0, 0).getTime()
+      startConsolidationScheduler({
+        dataRoot: schedRoot,
+        listBotIds: () => ['schedA', 'schedB', 'schedC', 'schedD'],
+        nowFn: () => clock,
+        checkIntervalMs: 3_600_000,
+        startupGraceMs: 3_600_000,
+      })
+
+      // 08:00 → nobody's time yet, even though the legacy default (03:00) passed.
+      assert.deepEqual(await runConsolidationSchedulerTick(clock), [])
+
+      // 08:35 → only botA fires, as a same-window 'scheduled' run.
+      clock = new Date(y, m, d, 8, 35, 0, 0).getTime()
+      assert.deepEqual(await runConsolidationSchedulerTick(clock), ['schedA'])
+      assert.equal(getConsolidationStatus(schedRoot, 'schedA').lastRun.trigger, 'scheduled')
+      assert.equal(getConsolidationStatus(schedRoot, 'schedB').lastRun, null)
+
+      // Same day 21:20 → botB fires; botA is deduped by hasScheduledRunToday.
+      clock = new Date(y, m, d, 21, 20, 0, 0).getTime()
+      assert.deepEqual(await runConsolidationSchedulerTick(clock), ['schedB'])
+      assert.equal(getConsolidationStatus(schedRoot, 'schedB').lastRun.trigger, 'scheduled')
+
+      // Next day 22:00 → A/B (both times have passed) catch up; the disabled bot
+      // never runs, not even catch-up.
+      clock = new Date(y, m, d + 1, 22, 0, 0, 0).getTime()
+      const nextDay = await runConsolidationSchedulerTick(clock)
+      assert.deepEqual(nextDay.sort(), ['schedA', 'schedB'])
+      assert.ok(!nextDay.includes('schedC'))
+      assert.equal(getConsolidationStatus(schedRoot, 'schedA').lastRun.trigger, 'catchup')
+      assert.equal(getConsolidationStatus(schedRoot, 'schedB').lastRun.trigger, 'catchup')
+      // A disabled bot's DB was never opened by a scheduled or catch-up tick.
+      assert.ok(!existsSync(join(dirOf('schedD'), 'sessions.db')))
+      assert.equal(getConsolidationStatus(schedRoot, 'schedC').lastRun, null)
+      assert.equal(getConsolidationStatus(schedRoot, 'schedD').lastRun, null)
+
+      stopConsolidationScheduler()
+
+      // Manual "organize now" still works for a disabled bot.
+      const manual = await runBotConsolidationNow(schedRoot, 'schedC')
+      assert.equal(manual.ok, true)
+      assert.equal(manual.botId, 'schedC')
+      assert.ok(getConsolidationStatus(schedRoot, 'schedC').lastRun)
+
+      // Re-enabling flips scheduled runs back on without restarting anything.
+      setBotConsolidationScheduleConfig(schedRoot, 'schedC', { enabled: true })
+      assert.equal(getBotConsolidationSchedule(schedRoot, 'schedC').enabled, true)
+      return true
+    } finally {
+      _resetConsolidationSchedulerForTests()
+      for (const id of ['schedA', 'schedB', 'schedC', 'schedD']) closeMemoryDb(dirOf(id))
+      rmSync(schedRoot, { recursive: true, force: true })
+    }
+  })
+
+  await check('schedule: HH:MM normalization, invalid writes throw, corrupt file falls back to 03:00', () => {
+    const root = mkdtempSync(join(tmpdir(), 'fatiao-consolidation-schedparse-'))
+    const dir = memoryDirForBot(root, 'parseBot', join(root, 'agent', 'plugins', 'memory', 'data'))
+    try {
+      assert.equal(DEFAULT_CONSOLIDATION_DAILY_AT, '03:00')
+      assert.equal(CONSOLIDATION_SCHEDULE_FILE, 'consolidation-schedule.json')
+      // Hour normalisation + strict rejection.
+      assert.equal(normalizeConsolidationDailyAt('3:05'), '03:05')
+      assert.equal(normalizeConsolidationDailyAt(' 23:30 '), '23:30')
+      assert.equal(normalizeConsolidationDailyAt('00:00'), '00:00')
+      for (const bad of ['25:00', '12:99', 'abc', '', '24:00', '3:5', 12, null, undefined]) {
+        assert.equal(normalizeConsolidationDailyAt(bad), null, `expected null for ${String(bad)}`)
+      }
+      assert.deepEqual(parseConsolidationDailyAt('21:15'), { hour: 21, minute: 15 })
+      assert.deepEqual(parseConsolidationDailyAt('3:05'), { hour: 3, minute: 5 })
+      assert.equal(parseConsolidationDailyAt('25:00'), null)
+
+      // Missing file → defaults.
+      assert.deepEqual(readConsolidationSchedule(dir), { enabled: true, dailyAt: '03:00' })
+
+      // Invalid writes are rejected before touching disk.
+      for (const bad of ['25:00', '12:00:00', '']) {
+        assert.throws(() => writeConsolidationSchedule(dir, { dailyAt: bad }), /dailyAt/)
+      }
+      assert.throws(() => writeConsolidationSchedule(dir, { enabled: 'yes' }), /enabled/)
+      assert.throws(() => writeConsolidationSchedule(dir, {}), /required/)
+      assert.ok(!existsSync(join(dir, CONSOLIDATION_SCHEDULE_FILE)))
+
+      // Valid write then corrupt on disk → silent fallback, never a throw.
+      assert.deepEqual(writeConsolidationSchedule(dir, { dailyAt: '7:45', enabled: false }), {
+        enabled: false,
+        dailyAt: '07:45',
+      })
+      assert.deepEqual(readConsolidationSchedule(dir), { enabled: false, dailyAt: '07:45' })
+      writeFileSync(join(dir, CONSOLIDATION_SCHEDULE_FILE), '{ not json', 'utf8')
+      assert.deepEqual(readConsolidationSchedule(dir), { enabled: true, dailyAt: '03:00' })
+      assert.deepEqual(getConsolidationStatus(root, 'parseBot').schedule, {
+        enabled: true,
+        dailyAt: '03:00',
+      })
+      return true
+    } finally {
+      closeMemoryDb(dir)
+      rmSync(root, { recursive: true, force: true })
     }
   })
 
