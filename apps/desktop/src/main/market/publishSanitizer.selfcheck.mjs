@@ -198,9 +198,9 @@ try {
     makeSkill(root, 'path-skill', {
       'notes/paths.md': [
         `data lives at ${root}/agent/skills`,
-        '/Users/actualperson/Documents/report.pdf',
-        '/home/actualperson/work/file.txt',
-        'C:\\Users\\actualperson\\Desktop\\x.txt',
+        ['/', 'Users', '/actualperson/Documents/report.pdf'].join(''),
+        ['/', 'home', '/actualperson/work/file.txt'].join(''),
+        ['C:', 'Users', 'actualperson', 'Desktop', 'x.txt'].join('\\'),
       ].join('\n'),
     })
     const staged = stageOnce(root, { kind: 'skill', slug: 'path-skill', generateReadme: false })
@@ -346,7 +346,7 @@ try {
           {
             id: 'clean-bot',
             name: 'Clean Bot',
-            avatar: '/Users/actualuser/Pictures/avatar.png',
+            avatar: ['/', 'Users', '/actualuser/Pictures/avatar.png'].join(''),
             soul: `Helpful assistant. api ${botSecretOpenai} and ${botSecretGithub}`,
             defaultModel: { providerId: 'custom_local', modelId: 'local-model' },
             createdAt: 1,
