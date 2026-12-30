@@ -8,7 +8,7 @@
  * Pins:
  *  - archive streaming safety (tar/zip traversal, symlinks, sha256 mismatch)
  *  - static scanner findings / plugin permission extraction
- *  - bundled catalog fallback (48 official items) + platform selection
+ *  - bundled catalog fallback (51 official items) + platform selection
  *  - blocked rules, install / update / uninstall flows, confirm gate
  *  - direct GitHub repository inspect + install
  *  - external URL allowlist + preload/main wiring
@@ -314,11 +314,16 @@ try {
     },
     {},
   )
-  check('offline bundled catalog has 48 official items', offlineSnap.official.items.length === 48, String(offlineSnap.official.items.length))
+  check('offline bundled catalog has 51 official items', offlineSnap.official.items.length === 51, String(offlineSnap.official.items.length))
   check(
-    'offline bundled catalog kinds 35/12/1',
-    offCounts.skill === 35 && offCounts.plugin === 12 && offCounts.bot === 1,
+    'offline bundled catalog kinds 35/15/1',
+    offCounts.skill === 35 && offCounts.plugin === 15 && offCounts.bot === 1,
     JSON.stringify(offCounts),
+  )
+  const offSlugs = new Set(offlineSnap.official.items.map((item) => item.slug))
+  check(
+    'offline bundled catalog includes standalone channel plugins',
+    offSlugs.has('qq-channel') && offSlugs.has('telegram-channel') && offSlugs.has('wechat-channel'),
   )
   check('offline snapshot source bundled + offlineFallback', offlineSnap.source === 'bundled' && offlineSnap.offlineFallback === true)
   delete process.env.FATIAO_MARKET_OFFLINE
