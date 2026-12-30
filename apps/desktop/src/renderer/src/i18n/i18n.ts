@@ -1731,6 +1731,69 @@ export type MessageKey =
   | 'market.direct.noPackages'
   | 'market.direct.foundCount'
   | 'market.openExternalFailed'
+  | 'market.publish.openBtn'
+  | 'market.publish.title'
+  | 'market.publish.section.github'
+  | 'market.publish.section.package'
+  | 'market.publish.section.preview'
+  | 'market.publish.section.result'
+  | 'market.publish.connectedAs'
+  | 'market.publish.disconnect'
+  | 'market.publish.disconnecting'
+  | 'market.publish.disconnectError'
+  | 'market.publish.connectBtn'
+  | 'market.publish.connecting'
+  | 'market.publish.authStatusError'
+  | 'market.publish.clientIdLabel'
+  | 'market.publish.clientIdPlaceholder'
+  | 'market.publish.clientIdHint'
+  | 'market.publish.deviceTitle'
+  | 'market.publish.deviceInstruction'
+  | 'market.publish.deviceCopyCode'
+  | 'market.publish.copied'
+  | 'market.publish.deviceOpenPage'
+  | 'market.publish.deviceWaiting'
+  | 'market.publish.deviceExpiresIn'
+  | 'market.publish.deviceCancel'
+  | 'market.publish.deviceExpired'
+  | 'market.publish.deviceDenied'
+  | 'market.publish.deviceError'
+  | 'market.publish.devicePollError'
+  | 'market.publish.candidatesEmpty'
+  | 'market.publish.candidatesError'
+  | 'market.publish.lastPublished'
+  | 'market.publish.repoName'
+  | 'market.publish.repoNamePlaceholder'
+  | 'market.publish.description'
+  | 'market.publish.descriptionPlaceholder'
+  | 'market.publish.license'
+  | 'market.publish.licenseNone'
+  | 'market.publish.generateReadme'
+  | 'market.publish.commitMessage'
+  | 'market.publish.commitMessagePlaceholder'
+  | 'market.publish.scanBtn'
+  | 'market.publish.scanning'
+  | 'market.publish.previewError'
+  | 'market.publish.filesTitle'
+  | 'market.publish.totalSize'
+  | 'market.publish.packageHash'
+  | 'market.publish.strippedTitle'
+  | 'market.publish.strippedDesc'
+  | 'market.publish.warningsTitle'
+  | 'market.publish.failedTitle'
+  | 'market.publish.cleanNotice'
+  | 'market.publish.confirmCheckbox'
+  | 'market.publish.publishBtn'
+  | 'market.publish.publishing'
+  | 'market.publish.publishError'
+  | 'market.publish.resultTitle'
+  | 'market.publish.resultRepo'
+  | 'market.publish.resultCommit'
+  | 'market.publish.resultTopic'
+  | 'market.publish.openRepo'
+  | 'market.publish.copyUrl'
+  | 'market.publish.indexNote'
+  | 'market.publish.done'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -3386,6 +3449,69 @@ const zh: Record<MessageKey, string> = {
   'market.direct.noPackages': '该仓库未发现合法的 Fatiao 技能、插件或 Bot 清单',
   'market.direct.foundCount': '发现 {count} 个可安装项目',
   'market.openExternalFailed': '无法打开外部链接',
+  'market.publish.openBtn': '发布到社区',
+  'market.publish.title': '发布到社区市场',
+  'market.publish.section.github': 'GitHub 账号',
+  'market.publish.section.package': '选择包与元数据',
+  'market.publish.section.preview': '脱敏预览与确认',
+  'market.publish.section.result': '发布结果',
+  'market.publish.connectedAs': '已连接 @{login}',
+  'market.publish.disconnect': '断开连接',
+  'market.publish.disconnecting': '正在断开…',
+  'market.publish.disconnectError': '断开 GitHub 连接失败',
+  'market.publish.connectBtn': '连接 GitHub',
+  'market.publish.connecting': '正在启动授权…',
+  'market.publish.authStatusError': '读取 GitHub 连接状态失败',
+  'market.publish.clientIdLabel': 'GitHub OAuth 应用 Client ID',
+  'market.publish.clientIdPlaceholder': '例如：Iv1.xxxxxxxxxxxx',
+  'market.publish.clientIdHint': '也可通过环境变量 FATIAO_GITHUB_MARKET_CLIENT_ID 配置。',
+  'market.publish.deviceTitle': '授权 GitHub 设备登录',
+  'market.publish.deviceInstruction': '打开 GitHub 授权页面并输入以下代码：',
+  'market.publish.deviceCopyCode': '复制代码',
+  'market.publish.copied': '已复制',
+  'market.publish.deviceOpenPage': '打开 GitHub 授权页面',
+  'market.publish.deviceWaiting': '正在等待授权…',
+  'market.publish.deviceExpiresIn': '代码将在 {time} 后过期',
+  'market.publish.deviceCancel': '取消',
+  'market.publish.deviceExpired': '授权代码已过期，请重试。',
+  'market.publish.deviceDenied': '授权已被拒绝。',
+  'market.publish.deviceError': '启动 GitHub 授权失败',
+  'market.publish.devicePollError': '轮询 GitHub 授权状态失败',
+  'market.publish.candidatesEmpty': '暂无可发布的本地包',
+  'market.publish.candidatesError': '加载本地包列表失败',
+  'market.publish.lastPublished': '上次发布：{repo}',
+  'market.publish.repoName': '仓库名称',
+  'market.publish.repoNamePlaceholder': '仓库名（例如 my-skill-repo）',
+  'market.publish.description': '描述',
+  'market.publish.descriptionPlaceholder': 'GitHub 上显示的可选描述',
+  'market.publish.license': '许可证',
+  'market.publish.licenseNone': '无',
+  'market.publish.generateReadme': '生成 README.md',
+  'market.publish.commitMessage': '提交信息',
+  'market.publish.commitMessagePlaceholder': '发布 {slug}',
+  'market.publish.scanBtn': '扫描并预览包',
+  'market.publish.scanning': '正在扫描…',
+  'market.publish.previewError': '扫描并预览失败',
+  'market.publish.filesTitle': '将发布的文件（{count} 个）',
+  'market.publish.totalSize': '总大小：{size}',
+  'market.publish.packageHash': '包哈希指纹',
+  'market.publish.strippedTitle': '已自动剥离私有/运行时文件',
+  'market.publish.strippedDesc': '以下文件不会包含在公开包中：{files}',
+  'market.publish.warningsTitle': '警告（{count} 项）',
+  'market.publish.failedTitle': '隐私扫描未通过，已阻止发布',
+  'market.publish.cleanNotice': '包已通过导出脱敏扫描。',
+  'market.publish.confirmCheckbox': '我已查看上述文件列表，并确认公开传播到 GitHub（文件将公开可见并被社区市场索引）。',
+  'market.publish.publishBtn': '发布到 GitHub',
+  'market.publish.publishing': '正在发布…',
+  'market.publish.publishError': '发布失败',
+  'market.publish.resultTitle': '已发布到 GitHub',
+  'market.publish.resultRepo': '仓库：{repo}',
+  'market.publish.resultCommit': '提交：{sha}',
+  'market.publish.resultTopic': '主题：{topic}',
+  'market.publish.openRepo': '在 GitHub 打开仓库',
+  'market.publish.copyUrl': '复制仓库 URL',
+  'market.publish.indexNote': '社区市场爬虫会在约 30 分钟内索引新的带 topic 仓库；其他人也可以立即通过“从 GitHub 安装”安装。',
+  'market.publish.done': '完成',
 }
 
 // Complete union of chrome message keys, built from the zh dict (the source of
@@ -5039,6 +5165,69 @@ const en: Record<MessageKey, string> = {
   'market.direct.noPackages': 'No valid Fatiao skill, plugin, or Bot manifest found in this repository',
   'market.direct.foundCount': 'Found {count} installable item(s)',
   'market.openExternalFailed': 'Could not open external link',
+  'market.publish.openBtn': 'Publish to Community',
+  'market.publish.title': 'Publish to Community Market',
+  'market.publish.section.github': 'GitHub Account',
+  'market.publish.section.package': 'Package & Metadata',
+  'market.publish.section.preview': 'Sanitization Preview & Confirmation',
+  'market.publish.section.result': 'Published',
+  'market.publish.connectedAs': 'Connected as @{login}',
+  'market.publish.disconnect': 'Disconnect',
+  'market.publish.disconnecting': 'Disconnecting...',
+  'market.publish.disconnectError': 'Failed to disconnect GitHub',
+  'market.publish.connectBtn': 'Connect GitHub',
+  'market.publish.connecting': 'Starting authorization...',
+  'market.publish.authStatusError': 'Failed to read GitHub connection status',
+  'market.publish.clientIdLabel': 'GitHub OAuth App Client ID',
+  'market.publish.clientIdPlaceholder': 'e.g. Iv1.xxxxxxxxxxxx',
+  'market.publish.clientIdHint': 'Can also be configured via the FATIAO_GITHUB_MARKET_CLIENT_ID environment variable.',
+  'market.publish.deviceTitle': 'Authorize GitHub Device Flow',
+  'market.publish.deviceInstruction': 'Open the GitHub authorization page and enter this code:',
+  'market.publish.deviceCopyCode': 'Copy code',
+  'market.publish.copied': 'Copied',
+  'market.publish.deviceOpenPage': 'Open GitHub Authorization Page',
+  'market.publish.deviceWaiting': 'Waiting for authorization...',
+  'market.publish.deviceExpiresIn': 'Code expires in {time}',
+  'market.publish.deviceCancel': 'Cancel',
+  'market.publish.deviceExpired': 'The authorization code expired. Please try again.',
+  'market.publish.deviceDenied': 'Authorization was denied.',
+  'market.publish.deviceError': 'Failed to start GitHub authorization',
+  'market.publish.devicePollError': 'Failed to poll GitHub authorization',
+  'market.publish.candidatesEmpty': 'No local packages available to publish',
+  'market.publish.candidatesError': 'Failed to load local packages',
+  'market.publish.lastPublished': 'Last published: {repo}',
+  'market.publish.repoName': 'Repository Name',
+  'market.publish.repoNamePlaceholder': 'Repository name (e.g. my-skill-repo)',
+  'market.publish.description': 'Description',
+  'market.publish.descriptionPlaceholder': 'Optional description shown on GitHub',
+  'market.publish.license': 'License',
+  'market.publish.licenseNone': 'None',
+  'market.publish.generateReadme': 'Generate README.md',
+  'market.publish.commitMessage': 'Commit message',
+  'market.publish.commitMessagePlaceholder': 'Publish {slug}',
+  'market.publish.scanBtn': 'Scan & Preview Package',
+  'market.publish.scanning': 'Scanning...',
+  'market.publish.previewError': 'Scan & preview failed',
+  'market.publish.filesTitle': 'Files to publish ({count})',
+  'market.publish.totalSize': 'Total size: {size}',
+  'market.publish.packageHash': 'Package hash',
+  'market.publish.strippedTitle': 'Automatically stripped private/runtime files',
+  'market.publish.strippedDesc': 'These files are excluded from the public package: {files}',
+  'market.publish.warningsTitle': 'Warnings ({count})',
+  'market.publish.failedTitle': 'Publishing blocked by privacy scan',
+  'market.publish.cleanNotice': 'The package passed the export sanitization scan.',
+  'market.publish.confirmCheckbox': 'I have reviewed the file list above and confirm publishing publicly to GitHub (files will be publicly visible and indexed in the Community Market).',
+  'market.publish.publishBtn': 'Publish to GitHub',
+  'market.publish.publishing': 'Publishing...',
+  'market.publish.publishError': 'Publish failed',
+  'market.publish.resultTitle': 'Published to GitHub',
+  'market.publish.resultRepo': 'Repository: {repo}',
+  'market.publish.resultCommit': 'Commit: {sha}',
+  'market.publish.resultTopic': 'Topic: {topic}',
+  'market.publish.openRepo': 'Open Repository on GitHub',
+  'market.publish.copyUrl': 'Copy repo URL',
+  'market.publish.indexNote': 'The Community Market crawler indexes new tagged repositories within about 30 minutes. Others can also install immediately via "Install from GitHub".',
+  'market.publish.done': 'Done',
 }
 
 const BUILTIN_DICTS: Record<string, Record<string, string>> = {

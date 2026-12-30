@@ -1243,6 +1243,32 @@ interface Window {
     workshopSync: () => Promise<unknown>
     workshopOpenExternal: (payload: { url: string }) => Promise<unknown>
     // Community Market (skills / plugins / bots from GitHub + the official index)
+    market: {
+      githubAuthStatus: () => Promise<unknown>
+      githubDeviceStart: (args?: { clientId?: string }) => Promise<unknown>
+      githubDevicePoll: (args: { deviceCode: string; clientId?: string }) => Promise<unknown>
+      githubDisconnect: () => Promise<unknown>
+      publishCandidates: (args: { kind: 'skill' | 'plugin' | 'bot' }) => Promise<unknown>
+      previewPublish: (args: {
+        kind: 'skill' | 'plugin' | 'bot'
+        slug: string
+        repoName?: string
+        description?: string
+        license?: string
+        generateReadme?: boolean
+      }) => Promise<unknown>
+      publish: (args: {
+        kind: 'skill' | 'plugin' | 'bot'
+        slug: string
+        repoName: string
+        description?: string
+        license?: string
+        commitMessage?: string
+        generateReadme?: boolean
+        confirmHash: string
+        confirmed: true
+      }) => Promise<unknown>
+    }
     marketList: (args: { kind: 'skill' | 'plugin' | 'bot'; forceRefresh?: boolean }) => Promise<unknown>
     marketReadme: (args: {
       id: string
