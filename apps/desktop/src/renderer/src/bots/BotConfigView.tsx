@@ -8,7 +8,7 @@
  *   · `settings.model` / provider consoles (host-owned, rail ▸ Settings),
  *   · the global skills page (removed from the rail with #252).
  *
- * The seven tabs are `botConfigModel.ts#BOT_CONFIG_TABS`; the delete rules
+ * The six tabs are `botConfigModel.ts#BOT_CONFIG_TABS`; the delete rules
  * (only the last remaining bot is locked, any other bot needs confirmation,
  * land on a surviving bot's main chat afterwards) are the same module, so the
  * view cannot drift from its gate.
@@ -26,7 +26,6 @@ import SkillsPanel from '../skills/SkillsPanel'
 import PluginsPanel from '../plugins/PluginsPanel'
 import { BotCredentialsTab } from './BotCredentialsTab'
 import { BotMemoryPanel } from './BotMemoryPanel'
-import { BotChannelsPanel } from './BotChannelsPanel'
 import {
   BOT_CONFIG_TABS,
   BOT_CONFIG_TAB_KEYS,
@@ -316,8 +315,6 @@ export function BotConfigView({
       ) : null}
 
       {tab === 'cron' ? <BotCronPanel botId={botId} locale={locale} /> : null}
-
-      {tab === 'channels' ? <BotChannelsPanel botId={botId} locale={locale} /> : null}
 
       {tab === 'credentials' ? <BotCredentialsTab key={botId} botId={botId} locale={locale} /> : null}
     </div>

@@ -250,7 +250,7 @@ export default function PluginsPanel({
   )
 
   if (selectedId) {
-    return <PluginConfigPage pluginId={selectedId} onBack={() => setSelectedId(null)} />
+    return <PluginConfigPage pluginId={selectedId} botId={botId} onBack={() => setSelectedId(null)} />
   }
 
   // #U3 — only the pinned workshop view can be hoisted: the installed list still
