@@ -1142,10 +1142,8 @@ interface Window {
     workshopOpenExternal: (payload: { url: string }) => Promise<unknown>
     // Community Market (skills / plugins / bots from GitHub + the official index)
     market: {
-      githubAuthStatus: () => Promise<unknown>
-      githubDeviceStart: (args?: { clientId?: string }) => Promise<unknown>
-      githubDevicePoll: (args: { deviceCode: string; clientId?: string }) => Promise<unknown>
-      githubDisconnect: () => Promise<unknown>
+      githubCredentials: (args?: { botId?: string }) => Promise<unknown>
+      verifyGitHubCredential: (args: { botId: string; credentialId: string }) => Promise<unknown>
       publishCandidates: (args: { kind: 'skill' | 'plugin' | 'bot' }) => Promise<unknown>
       previewPublish: (args: {
         kind: 'skill' | 'plugin' | 'bot'
@@ -1156,6 +1154,8 @@ interface Window {
         generateReadme?: boolean
       }) => Promise<unknown>
       publish: (args: {
+        botId: string
+        credentialId: string
         kind: 'skill' | 'plugin' | 'bot'
         slug: string
         repoName: string

@@ -23,9 +23,10 @@ import { useSettings } from '../state/SettingsContext'
 import {
   formatBytes,
   pickItemDescription,
-  type MarketGitHubAuthStatus,
-  type MarketGitHubDevicePoll,
-  type MarketGitHubDeviceStart,
+  type MarketGitHubBotSummary,
+  type MarketGitHubCredentialChoice,
+  type MarketGitHubCredentialsResponse,
+  type MarketGitHubVerifyResult,
   type MarketKind,
   type MarketPublishCandidate,
   type MarketPublishPreview,
@@ -85,16 +86,18 @@ function extractCandidates(value: unknown): MarketPublishCandidate[] | null {
 
 const LICENSES = ['MIT', 'Apache-2.0', 'GPL-3.0', 'AGPL-3.0', 'none'] as const
 
-type CopyTarget = 'code' | 'url' | null
+type CopyTarget = 'url' | null
 
 export default function CommunityPublishModal({
   open,
   kind,
+  activeBotId = 'default',
   onClose,
   onPublished,
 }: {
   open: boolean
   kind: MarketKind
+  activeBotId?: string
   onClose: () => void
   onPublished?: () => void
 }): JSX.Element {
@@ -103,23 +106,24 @@ export default function CommunityPublishModal({
 
   const aliveRef = useRef(true)
   const loadSeqRef = useRef(0)
-  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const repoNameEditedRef = useRef(false)
 
-  const [auth, setAuth] = useState<MarketGitHubAuthStatus | null>(null)
-  const [authLoading, setAuthLoading] = useState(false)
-  const [authError, setAuthError] = useState<string | null>(null)
+  const [bots, setBots] = useState<MarketGitHubBotSummary[]>([])
+  const [credentials, setCredentials] = useState<MarketGitHubCredentialChoice[]>([])
+  const [credentialsLoading, setCredentialsLoading] = useState(false)
+  const [credentialsError, setCredentialsError] = useState<string | null>(null)
+  const [selectedBotId, setSelectedBotId] = useState(activeBotId || 'default')
+  const [selectedCredentialId, setSelectedCredentialId] = useState('')
+  const [verifyResult, setVerifyResult] = useState<MarketGitHubVerifyResult | null>(null)
+  const [verifyError, setVerifyError] = useState<string | null>(null)
+  const [verifying, setVerifying] = useState(false)
+  const [showAddToken, setShowAddToken] = useState(false)
+  const [newTokenLabel, setNewTokenLabel] = useState('GitHub Token')
+  const [newTokenSecret, setNewTokenSecret] = useState('')
+  const [savingToken, setSavingToken] = useState(false)
+  const [saveTokenError, setSaveTokenError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
-  const [clientId, setClientId] = useState('')
-  const [connecting, setConnecting] = useState(false)
-  const [disconnecting, setDisconnecting] = useState(false)
-
-  const [device, setDevice] = useState<MarketGitHubDeviceStart | null>(null)
-  const [deviceClientId, setDeviceClientId] = useState<string | undefined>(undefined)
-  const [deviceExpiresAt, setDeviceExpiresAt] = useState(0)
-  const [nowTick, setNowTick] = useState(0)
-  const [deviceError, setDeviceError] = useState<string | null>(null)
 
   const [candidates, setCandidates] = useState<MarketPublishCandidate[]>([])
   const [candidatesLoading, setCandidatesLoading] = useState(false)
@@ -145,10 +149,6 @@ export default function CommunityPublishModal({
     aliveRef.current = true
     return () => {
       aliveRef.current = false
-      if (pollTimerRef.current) {
-        clearTimeout(pollTimerRef.current)
-        pollTimerRef.current = null
-      }
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current)
         copyTimerRef.current = null
@@ -156,37 +156,62 @@ export default function CommunityPublishModal({
     }
   }, [])
 
-  const clearPollTimer = () => {
-    if (pollTimerRef.current) {
-      clearTimeout(pollTimerRef.current)
-      pollTimerRef.current = null
-    }
-  }
-
   const invalidatePreview = () => {
     setPreview(null)
     setConfirmedPublic(false)
     setPublishError(null)
   }
 
-  // Load auth status + publishable candidates when the modal opens (or kind changes).
+  const runVerify = async (botId: string, credentialId: string) => {
+    if (!botId || !credentialId) return
+    setVerifying(true)
+    setVerifyError(null)
+    setVerifyResult(null)
+    try {
+      const res = await api().market.verifyGitHubCredential({ botId, credentialId })
+      if (!aliveRef.current) return
+      const value = unwrap<MarketGitHubVerifyResult>(res)
+      if (!value) {
+        setVerifyError(
+          describeFailure(ipcError(res), t(locale, 'market.publish.verifyFailed')),
+        )
+        return
+      }
+      if (value.valid) {
+        setVerifyResult(value)
+        setVerifyError(null)
+      } else {
+        setVerifyResult(null)
+        setVerifyError(value.message || t(locale, 'market.publish.verifyFailed'))
+      }
+    } catch {
+      if (aliveRef.current) setVerifyError(t(locale, 'market.publish.verifyFailed'))
+    } finally {
+      if (aliveRef.current) setVerifying(false)
+    }
+  }
+
+  // Load Bot Credentials Vault choices + publishable candidates when the modal
+  // opens (or kind changes).
   useEffect(() => {
     if (!open) return
     const runId = ++loadSeqRef.current
     let cancelled = false
-    clearPollTimer()
-    setAuth(null)
-    setAuthLoading(true)
-    setAuthError(null)
+    setBots([])
+    setCredentials([])
+    setCredentialsLoading(true)
+    setCredentialsError(null)
+    setSelectedBotId(activeBotId || 'default')
+    setSelectedCredentialId('')
+    setVerifyResult(null)
+    setVerifyError(null)
+    setVerifying(false)
+    setShowAddToken(false)
+    setNewTokenLabel('GitHub Token')
+    setNewTokenSecret('')
+    setSavingToken(false)
+    setSaveTokenError(null)
     setActionError(null)
-    setClientId('')
-    setConnecting(false)
-    setDisconnecting(false)
-    setDevice(null)
-    setDeviceClientId(undefined)
-    setDeviceExpiresAt(0)
-    setNowTick(0)
-    setDeviceError(null)
     setCandidates([])
     setCandidatesLoading(true)
     setCandidatesError(null)
@@ -207,21 +232,42 @@ export default function CommunityPublishModal({
     repoNameEditedRef.current = false
 
     void (async () => {
-      const authPromise = api().market.githubAuthStatus()
+      const credentialsPromise = api().market.githubCredentials({})
       const candidatesPromise = api().market.publishCandidates({ kind })
       try {
-        const [authRes, candidatesRes] = await Promise.all([authPromise, candidatesPromise])
+        const [credentialsRes, candidatesRes] = await Promise.all([
+          credentialsPromise,
+          candidatesPromise,
+        ])
         if (cancelled || !aliveRef.current || runId !== loadSeqRef.current) return
-        const authValue = unwrap<MarketGitHubAuthStatus>(authRes)
-        if (authValue) {
-          setAuth(authValue)
-          setAuthError(null)
+        const credentialsValue = unwrap<MarketGitHubCredentialsResponse>(credentialsRes)
+        if (credentialsValue) {
+          const nextBots = Array.isArray(credentialsValue.bots) ? credentialsValue.bots : []
+          const nextCredentials = Array.isArray(credentialsValue.credentials)
+            ? credentialsValue.credentials
+            : []
+          setBots(nextBots)
+          setCredentials(nextCredentials)
+          setCredentialsError(null)
+          const preferred = activeBotId || 'default'
+          const nextBotId = nextBots.some((bot) => bot.id === preferred)
+            ? preferred
+            : nextBots[0]?.id ?? 'default'
+          setSelectedBotId(nextBotId)
+          const botCreds = nextCredentials.filter((c) => c.botId === nextBotId)
+          setSelectedCredentialId(botCreds[0]?.credentialId ?? '')
+          setShowAddToken(botCreds.length === 0)
         } else {
-          setAuthError(
-            describeFailure(ipcError(authRes), t(locale, 'market.publish.authStatusError')),
+          setBots([])
+          setCredentials([])
+          setCredentialsError(
+            describeFailure(ipcError(credentialsRes), t(locale, 'market.publish.credentialsError')),
           )
+          setSelectedBotId(activeBotId || 'default')
+          setSelectedCredentialId('')
+          setShowAddToken(true)
         }
-        setAuthLoading(false)
+        setCredentialsLoading(false)
         const list = extractCandidates(unwrap<unknown>(candidatesRes))
         if (list) {
           setCandidates(list)
@@ -246,9 +292,9 @@ export default function CommunityPublishModal({
         setCandidatesLoading(false)
       } catch {
         if (cancelled || !aliveRef.current || runId !== loadSeqRef.current) return
-        setAuthLoading(false)
+        setCredentialsLoading(false)
         setCandidatesLoading(false)
-        setAuthError(t(locale, 'market.publish.authStatusError'))
+        setCredentialsError(t(locale, 'market.publish.credentialsError'))
         setCandidatesError(t(locale, 'market.publish.candidatesError'))
       }
     })()
@@ -256,98 +302,7 @@ export default function CommunityPublishModal({
     return () => {
       cancelled = true
     }
-  }, [open, kind])
-
-  // Poll GitHub Device Flow while a device authorization is pending.
-  useEffect(() => {
-    if (!open || !device) return
-    let cancelled = false
-    let intervalSec = Math.max(1, Number(device.interval) || 5)
-    const schemeClientId = deviceClientId
-
-    const schedule = () => {
-      clearPollTimer()
-      pollTimerRef.current = setTimeout(() => {
-        void (async () => {
-          if (cancelled || !aliveRef.current) return
-          try {
-            const res = await api().market.githubDevicePoll({
-              deviceCode: device.deviceCode,
-              ...(schemeClientId ? { clientId: schemeClientId } : {}),
-            })
-            if (cancelled || !aliveRef.current) return
-            const value = unwrap<MarketGitHubDevicePoll>(res)
-            if (!value) {
-              setDeviceError(
-                describeFailure(
-                  ipcError(res),
-                  t(locale, 'market.publish.devicePollError'),
-                ),
-              )
-              setDevice(null)
-              return
-            }
-            if (value.status === 'authorized') {
-              setDevice(null)
-              if (value.auth) {
-                setAuth(value.auth)
-              } else {
-                try {
-                  const statusRes = await api().market.githubAuthStatus()
-                  if (!cancelled && aliveRef.current) {
-                    const next = unwrap<MarketGitHubAuthStatus>(statusRes)
-                    if (next) setAuth(next)
-                  }
-                } catch {
-                  // Auth poll succeeded; a status refresh failure is non-fatal.
-                }
-              }
-              return
-            }
-            if (value.status === 'expired' || value.status === 'denied') {
-              setDeviceError(
-                t(
-                  locale,
-                  value.status === 'expired'
-                    ? 'market.publish.deviceExpired'
-                    : 'market.publish.deviceDenied',
-                ),
-              )
-              setDevice(null)
-              return
-            }
-            if (value.status === 'slow_down') {
-              const next = Number(value.interval)
-              intervalSec = Number.isFinite(next) && next > intervalSec ? next : intervalSec + 5
-            } else if (typeof value.interval === 'number' && value.interval > 0) {
-              intervalSec = value.interval
-            }
-            schedule()
-          } catch {
-            if (cancelled || !aliveRef.current) return
-            setDeviceError(t(locale, 'market.publish.devicePollError'))
-            setDevice(null)
-          }
-        })()
-      }, intervalSec * 1000)
-    }
-
-    schedule()
-    return () => {
-      cancelled = true
-      clearPollTimer()
-    }
-  }, [open, device, deviceClientId])
-
-  // 1-second ticker for the device-code countdown.
-  useEffect(() => {
-    if (!open || !device) return
-    setNowTick(Date.now())
-    const id = setInterval(() => {
-      if (aliveRef.current) setNowTick(Date.now())
-    }, 1000)
-    return () => clearInterval(id)
-  }, [open, device])
+  }, [open, kind, activeBotId])
 
   const copyText = async (target: CopyTarget, value: string) => {
     if (!value) return
@@ -379,66 +334,83 @@ export default function CommunityPublishModal({
     }
   }
 
-  const handleConnect = async () => {
-    if (connecting) return
-    setConnecting(true)
-    setDeviceError(null)
-    setActionError(null)
-    try {
-      const trimmed = clientId.trim()
-      const res = await api().market.githubDeviceStart(
-        trimmed ? { clientId: trimmed } : undefined,
-      )
-      if (!aliveRef.current) return
-      const value = unwrap<MarketGitHubDeviceStart>(res)
-      if (!value) {
-        setDeviceError(
-          describeFailure(ipcError(res), t(locale, 'market.publish.deviceError')),
-        )
-        return
-      }
-      setDeviceClientId(trimmed || undefined)
-      setDeviceExpiresAt(Date.now() + Math.max(1, Number(value.expiresIn) || 900) * 1000)
-      setDevice(value)
-    } catch {
-      if (aliveRef.current) setDeviceError(t(locale, 'market.publish.deviceError'))
-    } finally {
-      if (aliveRef.current) setConnecting(false)
+  const botCredentials = credentials.filter((c) => c.botId === selectedBotId)
+
+  const handleSelectBot = (nextBotId: string) => {
+    setSelectedBotId(nextBotId)
+    const nextCreds = credentials.filter((c) => c.botId === nextBotId)
+    setSelectedCredentialId(nextCreds[0]?.credentialId ?? '')
+    setVerifyResult(null)
+    setVerifyError(null)
+    setShowAddToken(nextCreds.length === 0)
+    setNewTokenSecret('')
+    setSaveTokenError(null)
+  }
+
+  const handleSelectCredential = (nextCredentialId: string) => {
+    setSelectedCredentialId(nextCredentialId)
+    setVerifyResult(null)
+    setVerifyError(null)
+  }
+
+  const handleSaveToken = async () => {
+    if (savingToken) return
+    const secret = newTokenSecret.trim()
+    if (!secret) {
+      setSaveTokenError(t(locale, 'market.publish.tokenRequired'))
+      return
     }
-  }
-
-  const cancelDeviceFlow = () => {
-    clearPollTimer()
-    setDevice(null)
-    setDeviceError(null)
-  }
-
-  const handleDisconnect = async () => {
-    if (disconnecting) return
-    setDisconnecting(true)
-    setActionError(null)
-    setAuthError(null)
+    setSavingToken(true)
+    setSaveTokenError(null)
     try {
-      const res = await api().market.githubDisconnect()
+      const res = await api().botCredentialsCreate(selectedBotId, {
+        kind: 'api_key',
+        label: newTokenLabel.trim() || 'GitHub Token',
+        allowedDomains: ['api.github.com', 'github.com'],
+        authScheme: 'bearer',
+        allowBashEnv: false,
+        apiKey: secret,
+      })
       if (!aliveRef.current) return
-      if (ipcFailed(res)) {
-        setAuthError(
-          describeFailure(ipcError(res), t(locale, 'market.publish.disconnectError')),
+      const created = unwrap<{ id?: string }>(res)
+      if (!created) {
+        setSaveTokenError(
+          describeFailure(ipcError(res), t(locale, 'market.publish.saveTokenError')),
         )
         return
       }
-      cancelDeviceFlow()
-      setAuth((current) => ({
-        connected: false,
-        clientIdConfigured: current?.clientIdConfigured ?? false,
-        ...(current?.effectiveClientId !== undefined
-          ? { effectiveClientId: current.effectiveClientId }
-          : {}),
-      }))
+      setNewTokenSecret('')
+      setShowAddToken(false)
+      const reloadRes = await api().market.githubCredentials({})
+      if (!aliveRef.current) return
+      const reloaded = unwrap<MarketGitHubCredentialsResponse>(reloadRes)
+      if (!reloaded) {
+        setCredentialsError(
+          describeFailure(ipcError(reloadRes), t(locale, 'market.publish.credentialsError')),
+        )
+        return
+      }
+      const nextBots = Array.isArray(reloaded.bots) ? reloaded.bots : []
+      const nextCredentials = Array.isArray(reloaded.credentials) ? reloaded.credentials : []
+      setBots(nextBots)
+      setCredentials(nextCredentials)
+      setCredentialsError(null)
+      const createdId = typeof created.id === 'string' ? created.id : ''
+      const botCreds = nextCredentials.filter((c) => c.botId === selectedBotId)
+      const nextCredentialId =
+        createdId && botCreds.some((c) => c.credentialId === createdId)
+          ? createdId
+          : botCreds[0]?.credentialId ?? ''
+      setSelectedCredentialId(nextCredentialId)
+      setVerifyResult(null)
+      setVerifyError(null)
+      if (nextCredentialId) {
+        await runVerify(selectedBotId, nextCredentialId)
+      }
     } catch {
-      if (aliveRef.current) setAuthError(t(locale, 'market.publish.disconnectError'))
+      if (aliveRef.current) setSaveTokenError(t(locale, 'market.publish.saveTokenError'))
     } finally {
-      if (aliveRef.current) setDisconnecting(false)
+      if (aliveRef.current) setSavingToken(false)
     }
   }
 
@@ -494,14 +466,25 @@ export default function CommunityPublishModal({
   }
 
   const handlePublish = async () => {
-    if (!preview || !preview.passed || !auth?.connected || !confirmedPublic || publishing) return
+    if (
+      !preview ||
+      !preview.passed ||
+      !selectedBotId ||
+      !selectedCredentialId ||
+      !confirmedPublic ||
+      publishing
+    ) {
+      return
+    }
     setPublishing(true)
     setPublishError(null)
     setActionError(null)
     try {
       const res = await api().market.publish({
+        botId: selectedBotId,
+        credentialId: selectedCredentialId,
         kind,
-        slug: preview.slug,
+        slug: selectedSlug,
         repoName: repoName.trim(),
         description: description.trim() || undefined,
         license: license === 'none' ? undefined : license,
@@ -529,17 +512,10 @@ export default function CommunityPublishModal({
 
   const handleClose = () => {
     loadSeqRef.current += 1
-    clearPollTimer()
-    setDevice(null)
+    setNewTokenSecret('')
+    setSaveTokenError(null)
     onClose()
   }
-
-  const remainingSec = device
-    ? Math.max(0, Math.ceil((deviceExpiresAt - (nowTick || Date.now())) / 1000))
-    : 0
-  const countdownLabel = `${String(Math.floor(remainingSec / 60)).padStart(2, '0')}:${String(
-    remainingSec % 60,
-  ).padStart(2, '0')}`
 
   const licenseOptions = LICENSES.map((value) => ({
     value,
@@ -547,6 +523,25 @@ export default function CommunityPublishModal({
   }))
 
   const selectedCandidate = candidates.find((candidate) => candidate.slug === selectedSlug)
+  const selectedBotHasCredentials = botCredentials.length > 0
+  const botOptions = (bots.length > 0 ? bots : [{ id: selectedBotId, name: selectedBotId }]).map(
+    (bot) => {
+      const count = credentials.filter((c) => c.botId === bot.id).length
+      return {
+        value: bot.id,
+        label: (
+          <Space size={6}>
+            <span>{bot.name}</span>
+            {count > 0 ? (
+              <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                {count}
+              </Tag>
+            ) : null}
+          </Space>
+        ),
+      }
+    },
+  )
 
   return (
     <Modal
@@ -571,127 +566,186 @@ export default function CommunityPublishModal({
             style={{ marginBottom: 10 }}
           />
         ) : null}
-        {authError ? (
+        {credentialsError ? (
           <Alert
             type="error"
             showIcon
-            message={authError}
+            message={credentialsError}
             style={{ marginBottom: 10 }}
           />
         ) : null}
-        {authLoading ? (
+        {credentialsLoading ? (
           <Spin size="small" />
-        ) : auth?.connected ? (
-          <Space size={8} wrap>
-            <Tag color="green">
-              {t(locale, 'market.publish.connectedAs', { login: auth.login ?? '' })}
-            </Tag>
-            <Button
-              size="small"
-              loading={disconnecting}
-              onClick={() => void handleDisconnect()}
-            >
-              {t(
-                locale,
-                disconnecting ? 'market.publish.disconnecting' : 'market.publish.disconnect',
-              )}
-            </Button>
-          </Space>
-        ) : auth ? (
-          <div>
-            {!auth.clientIdConfigured ? (
+        ) : (
+          <>
+            <div style={{ marginBottom: 8 }}>
+              <div className="ft-market-detail-label">
+                {t(locale, 'market.publish.botLabel')}
+              </div>
+              <Select
+                size="small"
+                style={{ width: '100%' }}
+                value={selectedBotId}
+                disabled={publishing || savingToken}
+                options={botOptions}
+                onChange={(value) => handleSelectBot(String(value))}
+              />
+            </div>
+
+            {selectedBotHasCredentials ? (
               <div style={{ marginBottom: 8 }}>
                 <div className="ft-market-detail-label">
-                  {t(locale, 'market.publish.clientIdLabel')}
+                  {t(locale, 'market.publish.credentialLabel')}
                 </div>
-                <Input
+                <Space size={8} wrap>
+                  <Select
+                    size="small"
+                    style={{ minWidth: 260 }}
+                    value={selectedCredentialId || undefined}
+                    disabled={publishing || savingToken}
+                    options={botCredentials.map((credential) => ({
+                      value: credential.credentialId,
+                      label:
+                        credential.allowedDomains.length > 0
+                          ? `${credential.label} (${credential.allowedDomains.join(', ')})`
+                          : credential.label,
+                    }))}
+                    onChange={(value) => handleSelectCredential(String(value))}
+                  />
+                  <Button
+                    size="small"
+                    loading={verifying}
+                    disabled={!selectedCredentialId || verifying || publishing}
+                    onClick={() => void runVerify(selectedBotId, selectedCredentialId)}
+                  >
+                    {t(
+                      locale,
+                      verifying ? 'market.publish.verifying' : 'market.publish.verifyBtn',
+                    )}
+                  </Button>
+                  <Button
+                    size="small"
+                    disabled={savingToken}
+                    onClick={() => {
+                      setShowAddToken((current) => !current)
+                      setSaveTokenError(null)
+                    }}
+                  >
+                    {t(
+                      locale,
+                      showAddToken
+                        ? 'market.publish.addTokenCancel'
+                        : 'market.publish.addTokenBtn',
+                    )}
+                  </Button>
+                </Space>
+                {verifyResult?.valid ? (
+                  <div style={{ marginTop: 8 }}>
+                    <Tag color="green">
+                      {t(locale, 'market.publish.verifiedAs', {
+                        login: verifyResult.login ?? '',
+                      })}
+                    </Tag>
+                  </div>
+                ) : null}
+                {verifyError ? (
+                  <Alert
+                    type="error"
+                    showIcon
+                    message={verifyError}
+                    style={{ marginTop: 8 }}
+                  />
+                ) : null}
+              </div>
+            ) : (
+              <Alert
+                type="info"
+                showIcon
+                message={t(locale, 'market.publish.noCredentials')}
+                description={t(locale, 'market.publish.vaultHint')}
+                style={{ marginBottom: 8 }}
+              />
+            )}
+
+            {showAddToken || !selectedBotHasCredentials ? (
+              <div
+                style={{
+                  border: '1px solid var(--ft-border, #d9d9d9)',
+                  borderRadius: 6,
+                  padding: 10,
+                  marginTop: 8,
+                  marginBottom: 8,
+                }}
+              >
+                <div
+                  className="ft-market-detail-label"
+                  style={{ fontWeight: 600, marginBottom: 6 }}
+                >
+                  {t(locale, 'market.publish.addTokenBtn')}
+                </div>
+                <div className="ft-market-direct-desc" style={{ marginBottom: 8 }}>
+                  {t(locale, 'market.publish.tokenScopeHint')}
+                </div>
+                <div style={{ marginBottom: 8 }}>
+                  <Button
+                    size="small"
+                    icon={<LinkOutlined />}
+                    onClick={() => void openExternalUrl('https://github.com/settings/tokens')}
+                  >
+                    {t(locale, 'market.publish.openTokensPage')}
+                  </Button>
+                </div>
+                <div style={{ marginBottom: 8 }}>
+                  <div className="ft-market-detail-label">
+                    {t(locale, 'market.publish.tokenLabel')}
+                  </div>
+                  <Input
+                    size="small"
+                    value={newTokenLabel}
+                    disabled={savingToken}
+                    placeholder={t(locale, 'market.publish.tokenLabelPlaceholder')}
+                    onChange={(e) => setNewTokenLabel(e.target.value)}
+                  />
+                </div>
+                <div style={{ marginBottom: 8 }}>
+                  <div className="ft-market-detail-label">
+                    {t(locale, 'market.publish.tokenValue')}
+                  </div>
+                  <Input.Password
+                    size="small"
+                    value={newTokenSecret}
+                    disabled={savingToken}
+                    autoComplete="off"
+                    placeholder={t(locale, 'market.publish.tokenValuePlaceholder')}
+                    onChange={(e) => setNewTokenSecret(e.target.value)}
+                  />
+                </div>
+                {saveTokenError ? (
+                  <Alert
+                    type="error"
+                    showIcon
+                    message={saveTokenError}
+                    style={{ marginBottom: 8 }}
+                  />
+                ) : null}
+                <Button
+                  type="primary"
                   size="small"
-                  value={clientId}
-                  placeholder={t(locale, 'market.publish.clientIdPlaceholder')}
-                  disabled={connecting || device !== null}
-                  onChange={(e) => setClientId(e.target.value)}
-                />
-                <div className="ft-market-direct-desc">
-                  {t(locale, 'market.publish.clientIdHint')}
-                </div>
+                  loading={savingToken}
+                  disabled={savingToken || !newTokenSecret.trim()}
+                  onClick={() => void handleSaveToken()}
+                >
+                  {t(
+                    locale,
+                    savingToken
+                      ? 'market.publish.savingToken'
+                      : 'market.publish.saveTokenBtn',
+                  )}
+                </Button>
               </div>
             ) : null}
-            <Button
-              type="primary"
-              size="small"
-              loading={connecting}
-              disabled={connecting || device !== null}
-              onClick={() => void handleConnect()}
-            >
-              {t(
-                locale,
-                connecting ? 'market.publish.connecting' : 'market.publish.connectBtn',
-              )}
-            </Button>
-          </div>
-        ) : null}
-
-        {deviceError ? (
-          <Alert
-            type="error"
-            showIcon
-            message={deviceError}
-            style={{ marginTop: 10 }}
-          />
-        ) : null}
-
-        {device ? (
-          <div style={{ marginTop: 10 }}>
-            <Alert
-              type="info"
-              showIcon
-              message={t(locale, 'market.publish.deviceTitle')}
-              description={t(locale, 'market.publish.deviceInstruction')}
-            />
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: 8,
-                marginTop: 8,
-              }}
-            >
-              <code
-                className="ft-market-finding-code"
-                style={{ fontSize: 20, letterSpacing: 2, padding: '2px 8px' }}
-              >
-                {device.userCode}
-              </code>
-              <Button size="small" onClick={() => void copyText('code', device.userCode)}>
-                {t(
-                  locale,
-                  copied === 'code' ? 'market.publish.copied' : 'market.publish.deviceCopyCode',
-                )}
-              </Button>
-              <Button
-                size="small"
-                type="primary"
-                icon={<LinkOutlined />}
-                onClick={() => void openExternalUrl(device.verificationUri)}
-              >
-                {t(locale, 'market.publish.deviceOpenPage')}
-              </Button>
-              <Button size="small" onClick={cancelDeviceFlow}>
-                {t(locale, 'market.publish.deviceCancel')}
-              </Button>
-            </div>
-            <div style={{ marginTop: 8 }}>
-              <Space size={8} wrap>
-                <Spin size="small" />
-                <span>{t(locale, 'market.publish.deviceWaiting')}</span>
-                <span>
-                  {t(locale, 'market.publish.deviceExpiresIn', { time: countdownLabel })}
-                </span>
-              </Space>
-            </div>
-          </div>
-        ) : null}
+          </>
+        )}
 
         {result === null ? (
           <>
@@ -1003,7 +1057,13 @@ export default function CommunityPublishModal({
                   type="primary"
                   icon={<CloudUploadOutlined />}
                   disabled={
-                    !auth?.connected || !preview.passed || !confirmedPublic || publishing
+                    !Boolean(
+                      selectedBotId &&
+                        selectedCredentialId &&
+                        preview.passed &&
+                        confirmedPublic &&
+                        !publishing,
+                    )
                   }
                   loading={publishing}
                   onClick={() => void handlePublish()}

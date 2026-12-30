@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Button, Segmented, Space } from 'antd'
 import { GithubOutlined, UploadOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
+import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
 import SkillsPanel from '../skills/SkillsPanel'
 import PluginsPanel from '../plugins/PluginsPanel'
@@ -74,6 +75,8 @@ export default function MarketPage({
 }): JSX.Element {
   const { settings } = useSettings()
   const { locale } = settings
+  const { store } = useSession()
+  const activeBotId = store.activeBotId ?? 'default'
   const [tab, setTab] = useState<MarketTab>('skills')
   // The Community Market is the default source: it works with or without Steam.
   const [source, setSource] = useState<MarketSource>('community')
@@ -310,6 +313,7 @@ export default function MarketPage({
       <CommunityPublishModal
         open={publishModalOpen}
         kind={kindForTab(tab)}
+        activeBotId={activeBotId}
         onClose={() => setPublishModalOpen(false)}
         onPublished={() => {
           setCommunityRefreshKey((k) => k + 1)
