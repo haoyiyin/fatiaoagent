@@ -296,7 +296,6 @@ async function publishWithToken(
     // 2. Read the current head of the default branch (new repos may need a short wait).
     let headSha = ''
     let lastRefStatus = 0
-    let existingEmptyRepo = false
     for (let attempt = 0; attempt <= 2; attempt++) {
       const refRes = await ghFetch(
         `${repoPath}/git/ref/heads/${encodeBranch(branch)}`,
@@ -309,12 +308,18 @@ async function publishWithToken(
         headSha = sha
         break
       }
-      // GitHub answers 409 "Git Repository is empty" for an existing public
-      // repo with no commits yet. Publishing into it needs a root commit and a
-      // new ref instead of treating the missing head as a failed lookup.
-      if (refRes.status === 409 && !createdRepo) {
-        existingEmptyRepo = true
-        break
+      // GitHub's documented response for an empty repository is a 409 with
+      // this exact message. A generic 409 is not proof of an empty repo and
+      // is retried below as transient. GitHub cannot create a ref in an empty
+      // repository (even when the commit object exists), so stop before any
+      // write and tell the user to initialize the repo first.
+      const refMessage =
+        typeof refRes.data?.['message'] === 'string' ? refRes.data['message'].trim() : ''
+      if (refRes.status === 409 && /^git repository is empty\.?$/i.test(refMessage)) {
+        throw new MarketError(
+          'E_MARKET_GITHUB_REF_FAILED',
+          `Repository ${owner}/${repoName} is empty. Initialize it with a first commit or README on GitHub before publishing; publishing cannot auto-initialize an empty repository.`,
+        )
       }
       if ((refRes.status === 404 || refRes.status === 409) && attempt < 2) {
         await sleep(retryDelayMs)
@@ -325,7 +330,7 @@ async function publishWithToken(
         `Failed to read branch ${branch} of ${owner}/${repoName}: HTTP ${lastRefStatus}`,
       )
     }
-    if (!headSha && !existingEmptyRepo) {
+    if (!headSha) {
       throw new MarketError(
         'E_MARKET_GITHUB_REF_FAILED',
         `Failed to read branch ${branch} of ${owner}/${repoName}: HTTP ${lastRefStatus}`,
@@ -377,7 +382,7 @@ async function publishWithToken(
       body: {
         message: commitMessage,
         tree: treeSha,
-        ...(headSha ? { parents: [headSha] } : {}),
+        parents: [headSha],
       },
     })
     const commitSha = commitRes.data?.['sha']
@@ -388,33 +393,19 @@ async function publishWithToken(
       )
     }
 
-    // 6. Fast-forward the branch ref (never force push), or create the first
-    //    ref when the existing public repository was empty.
-    if (existingEmptyRepo) {
-      const createRefRes = await ghFetch(`${repoPath}/git/refs`, {
-        method: 'POST',
-        body: { ref: `refs/heads/${branch}`, sha: commitSha },
-      })
-      if (!createRefRes.ok) {
-        throw new MarketError(
-          'E_MARKET_GITHUB_REF_UPDATE_FAILED',
-          `Failed to create branch ${branch}: HTTP ${createRefRes.status}`,
-        )
-      }
-    } else {
-      const updateRes = await ghFetch(
-        `${repoPath}/git/refs/heads/${encodeBranch(branch)}`,
-        {
-          method: 'PATCH',
-          body: { sha: commitSha, force: false },
-        },
+    // 6. Fast-forward the branch ref (never force push, never create a ref).
+    const updateRes = await ghFetch(
+      `${repoPath}/git/refs/heads/${encodeBranch(branch)}`,
+      {
+        method: 'PATCH',
+        body: { sha: commitSha, force: false },
+      },
+    )
+    if (!updateRes.ok) {
+      throw new MarketError(
+        'E_MARKET_GITHUB_REF_UPDATE_FAILED',
+        `Failed to update branch ${branch}: HTTP ${updateRes.status}`,
       )
-      if (!updateRes.ok) {
-        throw new MarketError(
-          'E_MARKET_GITHUB_REF_UPDATE_FAILED',
-          `Failed to update branch ${branch}: HTTP ${updateRes.status}`,
-        )
-      }
     }
 
     // 7. Attach the discovery topic, preserving the user's other topics.
