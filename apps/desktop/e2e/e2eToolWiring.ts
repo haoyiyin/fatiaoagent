@@ -1,6 +1,9 @@
 // Shared E2E tool-surface wiring. Mirrors the production boot registrations
 // (main/index.ts) without the window/IPC shell, then seeds the real bundled
 // plugin packs. No dummy packs and no legacy core stubs.
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { installVcRuntimePath, vcRuntimeDirs } from '../src/main/tools/vcRuntime'
 import {
   registerSkillTools,
   registerSkillAuthorTool,
@@ -20,6 +23,22 @@ import { registerFamilyToolsForTest, syncFamilyRegistrations } from '../src/main
 
 /** Register the implemented host tool families exactly once per process. */
 export function registerE2eHostTools(): void {
+  // Mirror main/index.ts: prepend the staged VC++ runtime dir before any
+  // native load (fff_c.dll imports VCRUNTIME140.dll → os error 126 on clean
+  // Windows machines without the redistributable).
+  //
+  // Here dir must work in BOTH modes:
+  //  - bundled CJS (out/main/toolsE2e.js): __dirname = apps/desktop/out/main
+  //  - unbundled ESM via tsx (e2e/e2eToolWiring.ts): import.meta.url =
+  //    apps/desktop/e2e/e2eToolWiring.ts; its own dir is one level up from
+  //    desktop, so map it onto the out/main layout vcRuntimeDirs expects.
+  const hereDir =
+    typeof __dirname === 'string'
+      ? __dirname
+      : join(dirname(fileURLToPath(import.meta.url)), '..', 'out', 'main')
+  installVcRuntimePath(
+    vcRuntimeDirs({ dirname: hereDir, resourcesPath: process.resourcesPath }),
+  )
   registerSkillTools()
   registerSkillAuthorTool()
   registerPluginTools()

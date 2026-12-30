@@ -60,6 +60,21 @@ try {
   check('bundled pack backends actually loaded', activePackBackends.has('computer-use') && activePackBackends.has('agent-phone'))
   check('family sync added no retired windows/web tools', !listTools().some((t) => /^(mouse|key|vision|window|web)\./.test(t.name)))
 
+  // The Windows E2E harnesses share the current-bundle wiring, including the
+  // VC++ runtime PATH prepend that main/index.ts performs at boot — without it
+  // fff_c.dll fails with os error 126 on a clean Windows box and file.search /
+  // file.grep break in toolsE2e and pluginStressE2e.
+  {
+    const wiringSrc = readFileSync(join(desktopRoot, 'e2e', 'e2eToolWiring.ts'), 'utf8')
+    check(
+      'e2eToolWiring installs the staged VC++ runtime before registering tools',
+      /installVcRuntimePath\s*\(/.test(wiringSrc) && /vcRuntimeDirs\s*\(/.test(wiringSrc) && /from '\.\.\/src\/main\/tools\/vcRuntime'/.test(wiringSrc),
+    )
+    const callIdx = wiringSrc.search(/installVcRuntimePath\s*\(/)
+    const skillIdx = wiringSrc.search(/registerSkillTools\s*\(/)
+    check('VC++ runtime install runs before tool registration', callIdx >= 0 && skillIdx > callIdx)
+  }
+
   // The three Windows E2E entries use the shared current-bundle wiring, not the
   // retired windows-pack lookup/core-stub path.
   for (const entry of ['agentFaceE2e.ts', 'pluginStressE2e.ts', 'toolsE2e.ts']) {

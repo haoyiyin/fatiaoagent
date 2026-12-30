@@ -25,12 +25,27 @@ app.whenReady().then(async () => {
     process.env['PI_CODING_AGENT_DIR'] = join(DR, 'agent')
     mkdirSync(join(DR, 'workspace'), { recursive: true })
 
-    let override: { providerId: string; modelId: string } | undefined
+    let rawSettings: any
     try {
-      const raw = JSON.parse(readFileSync(join(DR, 'settings.json'), 'utf8'))
-      const meta = (raw.customModels ?? []).find((m: any) => m.id === raw.llmProvider)
-      override = { providerId: raw.llmProvider, modelId: meta?.modelId || raw.llmModel }
-    } catch { /* probe without override */ }
+      rawSettings = JSON.parse(readFileSync(join(DR, 'settings.json'), 'utf8'))
+    } catch { /* probe without settings */ }
+    const customs: Array<{ id: string; modelId?: string }> = rawSettings?.customModels ?? []
+    const meta =
+      customs.find((m) => m.id === rawSettings?.llmProvider) ??
+      (customs.length === 1 ? customs[0] : undefined)
+    // E2E_PROVIDER / E2E_MODEL win over settings.json, mirroring runAgentE2e,
+    // stopQueueE2e and run-e2e-all.mjs.
+    const envProvider = process.env['E2E_PROVIDER']
+    const envModel = process.env['E2E_MODEL']
+    let override: { providerId: string; modelId: string } | undefined
+    if (envProvider) {
+      override = { providerId: envProvider, modelId: envModel ?? meta?.modelId ?? '' }
+    } else if (rawSettings?.llmProvider || meta?.id) {
+      override = {
+        providerId: (rawSettings?.llmProvider ?? meta?.id) as string,
+        modelId: (envModel || meta?.modelId || rawSettings?.llmModel) as string,
+      }
+    }
 
     const { runSandboxedWorker } = await import('../src/main/agent/sandbox/workerHost')
     // HITL mirror: ask-user host context on every path; no

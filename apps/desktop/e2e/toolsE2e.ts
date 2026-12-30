@@ -226,18 +226,34 @@ async function main(): Promise<number> {
   })
 
   if (artifactId) {
-    writeFileSync(seedMd, '# Hello v2', 'utf8')
-    const reseeded = await importSessionCwdFile({
+    // #158 content-hash dedupe: same path + same content reuses the card.
+    const reseededSame = await importSessionCwdFile({
       absPath: seedMd,
       sessionCwd: seedCwd,
       sessionId: artifactSessionId,
     })
     results.push({
       name: 'artifact.seedDedupe',
-      pass: reseeded?.id === artifactId,
-      expect: 're-import same path → same id',
-      observation: reseeded
-        ? { ok: true, value: { id: reseeded.id } }
+      pass: reseededSame?.id === artifactId,
+      expect: 're-import same path + same content → same id',
+      observation: reseededSame
+        ? { ok: true, value: { id: reseededSame.id } }
+        : { ok: false, message: 'reseed failed' },
+      ms: 0,
+    })
+    // Same path + changed content creates a NEW card, preserving history.
+    writeFileSync(seedMd, '# Hello v2', 'utf8')
+    const reseededChanged = await importSessionCwdFile({
+      absPath: seedMd,
+      sessionCwd: seedCwd,
+      sessionId: artifactSessionId,
+    })
+    results.push({
+      name: 'artifact.seedVersioned',
+      pass: !!reseededChanged?.id && reseededChanged.id !== artifactId,
+      expect: 're-import same path + changed content → new id',
+      observation: reseededChanged
+        ? { ok: true, value: { id: reseededChanged.id, previous: artifactId } }
         : { ok: false, message: 'reseed failed' },
       ms: 0,
     })

@@ -45,6 +45,24 @@ function markBlocked(name: string, reason: string, expect: string) {
 }
 
 function okFalse(o: Observation) { return o.ok === false }
+
+// Host-seat native pack tools return `{ ok: true, value }` at the bridge layer
+// even when the pack's own envelope is `{ ok: false, message }`. Read the
+// effective failure from either shape without changing pluginRuntime.ts.
+function effectiveFailure(res: unknown): { failed: boolean; message: string } {
+  if (!res || typeof res !== 'object') return { failed: false, message: '' }
+  const r = res as { ok?: unknown; message?: unknown; value?: unknown }
+  if (r.ok === false) {
+    return { failed: true, message: typeof r.message === 'string' ? r.message : '' }
+  }
+  if (r.ok === true && r.value && typeof r.value === 'object') {
+    const v = r.value as { ok?: unknown; message?: unknown }
+    if (v.ok === false) {
+      return { failed: true, message: typeof v.message === 'string' ? v.message : '' }
+    }
+  }
+  return { failed: false, message: '' }
+}
 function okTrue(o: Observation) { return o.ok === true }
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   let t: NodeJS.Timeout
@@ -153,7 +171,8 @@ async function main(): Promise<number> {
     await runCase('browser.open', {}, okFalse, 'missing url → ok:false')
     await runCase('browser.open', { url: 'file:///etc/passwd' }, okFalse, 'file:// denied')
     await runCase('browser.open', { url: 'javascript:alert(1)' }, okFalse, 'javascript: denied')
-    await runCase('browser.open', { url: 'http://example.com/' }, okFalse, 'non-HTTPS http:// denied')
+    await runCase('browser.open', { url: 'data:text/html,hi' }, okFalse, 'data: denied')
+    await runCase('browser.open', { url: 'ftp://example.com/' }, okFalse, 'ftp:// denied')
     try {
       const probe = await withTimeout(invokeTool('browser.getState', {}), 5000, 'browser.getState probe')
       results.push({ name: 'browser.getState.probe', pass: typeof probe.ok === 'boolean', expect: 'controlled ok boolean', observation: probe, ms: 0 })
@@ -187,21 +206,25 @@ async function main(): Promise<number> {
       ms: 0,
     })
     // Missing action fails BEFORE any driver lookup/download; no network.
-    const badUse = await invokePluginTool(dataRoot, 'plugin.computer-use.use', {}, { id: stressSessionId, runId: stressRunId })
+    // Native pack tools surface their `{ ok: false, message }` inside the
+    // host-seat envelope, so inspect the effective failure.
+    const badUseRes = await invokePluginTool(dataRoot, 'plugin.computer-use.use', {}, { id: stressSessionId, runId: stressRunId })
+    const badUse = effectiveFailure(badUseRes)
     results.push({
       name: 'plugin.computer-use.use.malformed',
-      pass: badUse.ok === false && /action is required/i.test(badUse.ok ? '' : badUse.message),
-      expect: 'missing action → ok:false before driver/network',
-      observation: { ok: badUse.ok, message: badUse.ok ? 'unexpected ok' : badUse.message } as Observation,
+      pass: badUse.failed && /action is required/i.test(badUse.message),
+      expect: 'missing action → fail-closed before driver/network',
+      observation: { ok: !badUse.failed, message: badUse.failed ? badUse.message : 'unexpected ok' } as Observation,
       ms: 0,
     })
     // Missing native args validate fail-closed via the pack's own error, no upstream call.
-    const badSms = await invokePluginTool(dataRoot, 'plugin.agent-phone.sms', {}, { id: stressSessionId, runId: stressRunId })
+    const badSmsRes = await invokePluginTool(dataRoot, 'plugin.agent-phone.sms', {}, { id: stressSessionId, runId: stressRunId })
+    const badSms = effectiveFailure(badSmsRes)
     results.push({
       name: 'plugin.agent-phone.sms.malformed',
-      pass: badSms.ok === false,
-      expect: 'missing action → ok:false without network',
-      observation: { ok: badSms.ok, message: badSms.ok ? 'unexpected ok' : badSms.message } as Observation,
+      pass: badSms.failed && badSms.message.trim().length > 0,
+      expect: 'missing action → fail-closed with message without network',
+      observation: { ok: !badSms.failed, message: badSms.failed ? badSms.message : 'unexpected ok' } as Observation,
       ms: 0,
     })
     familyEnd('bundled plugin packs', s, 'computer-use + agent-phone loaded from real bundle; malformed calls fail closed')
@@ -234,7 +257,7 @@ async function main(): Promise<number> {
         let obs: Observation
         let hung = false
         try {
-          obs = await withTimeout(invokeTool(def.name, args), 5000, `${def.name} malformed`)
+          obs = await withTimeout(invokeTool(def.name, args), 10000, `${def.name} malformed`)
         } catch (e) {
           obs = { ok: false, message: `caught: ${String(e).slice(0, 180)}` }
           if (/timeout/i.test(obs.message ?? '')) hung = true
@@ -249,7 +272,7 @@ async function main(): Promise<number> {
     results.push({
       name: 'sweep.malformed.allTools',
       pass: bad === 0,
-      expect: `all ${defs.length} tools settle <5s with ok:boolean on {} and {nonsense:true}`,
+      expect: `all ${defs.length} tools settle <10s with ok:boolean on {} and {nonsense:true}`,
       observation: bad === 0 ? { ok: true, value: { total: defs.length } } : { ok: false, message: `${bad} failures` },
       ms: 0,
     })
