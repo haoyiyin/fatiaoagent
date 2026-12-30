@@ -639,6 +639,36 @@ const api = {
   }): Promise<unknown> => ipcRenderer.invoke('workshop:upload', args),
   workshopOpenExternal: (payload: { url: string }): Promise<unknown> =>
     ipcRenderer.invoke('workshop:openExternal', payload),
+  // Route A Community Market publishing (GitHub Device Flow + sanitized upload).
+  market: {
+    githubAuthStatus: (): Promise<unknown> => ipcRenderer.invoke('market:githubAuthStatus'),
+    githubDeviceStart: (args?: { clientId?: string }): Promise<unknown> =>
+      ipcRenderer.invoke('market:githubDeviceStart', args),
+    githubDevicePoll: (args: { deviceCode: string; clientId?: string }): Promise<unknown> =>
+      ipcRenderer.invoke('market:githubDevicePoll', args),
+    githubDisconnect: (): Promise<unknown> => ipcRenderer.invoke('market:githubDisconnect'),
+    publishCandidates: (args: { kind: 'skill' | 'plugin' | 'bot' }): Promise<unknown> =>
+      ipcRenderer.invoke('market:publishCandidates', args),
+    previewPublish: (args: {
+      kind: 'skill' | 'plugin' | 'bot'
+      slug: string
+      repoName?: string
+      description?: string
+      license?: string
+      generateReadme?: boolean
+    }): Promise<unknown> => ipcRenderer.invoke('market:previewPublish', args),
+    publish: (args: {
+      kind: 'skill' | 'plugin' | 'bot'
+      slug: string
+      repoName: string
+      description?: string
+      license?: string
+      commitMessage?: string
+      generateReadme?: boolean
+      confirmHash: string
+      confirmed: true
+    }): Promise<unknown> => ipcRenderer.invoke('market:publish', args),
+  },
   marketList: (args: { kind: 'skill' | 'plugin' | 'bot'; forceRefresh?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('market:list', args),
   marketReadme: (args: { id: string; kind: 'skill' | 'plugin' | 'bot'; slug: string; official: boolean; repo?: string; subpath?: string; commitSha?: string }): Promise<unknown> =>
