@@ -48,6 +48,13 @@ async function claimSlot(key: string): Promise<void> {
       slotWaiters.set(key, parked)
     })
   }
+  // TAKE the slot in the same synchronous continuation as that last check. An
+  // `await` between the check and the claim (the old shape: `await claimSlot();
+  // inFlight.add(key)`) let a click that landed in the microtask gap hold the
+  // slot and then have the gesture delete the picker's lock when it finished —
+  // the dialog stayed open with `inFlight` clear, so the next paperclip click
+  // stacked a second native dialog while the gesture ingested beside it.
+  inFlight.add(key)
 }
 
 /**
@@ -68,8 +75,8 @@ export async function serializeAttachGesture<T>(key: string, run: () => Promise<
   // A failed gesture must not poison the ones queued behind it.
   const settled = previous ? previous.then(() => undefined, () => undefined) : Promise.resolve()
   const task = settled.then(async () => {
+    // `claimSlot` takes the slot itself, atomically with its last free-check.
     await claimSlot(key)
-    inFlight.add(key)
     try {
       return await run()
     } finally {

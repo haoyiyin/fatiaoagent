@@ -72,7 +72,8 @@ import {
   UPLOAD_TOAST_DURATION_S,
 } from './toast'
 import { openSettingsModelPage, openSettingsModelForOAuthLogin } from '../layout/settingsNav'
-import { collectDroppedFiles, type DroppedFile } from './composerDrop'
+import { collectDroppedFiles, snapshotDropFiles, type DroppedFile } from './composerDrop'
+import { resolveAttachTarget } from './composerAttachTarget'
 import { pastedFileList } from './composerPasteFiles'
 import { dropCarriedDraft, clearAdoptedDraft } from '../state/storage'
 import { draftClearedAfterSend, type ClearedDraft } from '../state/draftClear'
@@ -1159,6 +1160,17 @@ export default function ChatComposer({
 
   const modelTaken = useSlotHasOccupant('conversation.input.model')
 
+  // The draft a queued paste/drop belongs to — ALWAYS the session id it was queued
+  // for. Live chips only while this composer still owns that session; otherwise the
+  // original draft's stash. See `composerAttachTarget.ts`.
+  const resolveGestureDraft = useCallback((sid: string) => resolveAttachTarget({
+    sessionId: sid,
+    activeSessionId: activeSessionIdRef.current,
+    liveAttachments: chipInputRef.current?.getAttachments(),
+    stashedAttachments: composerStash.get(sid)?.attachments,
+    storedAttachments: storeRef.current.sessions.find((x) => x.id === sid)?.draftAttachments,
+  }), [])
+
   // ONE upload path for files that arrive by gesture (drop or clipboard paste).
   // Both call sites go through here so the two cannot drift apart: same attach
   // slot, same ATTACHMENT_MAX cap, same oversize/count warnings, same ingest IPC,
@@ -1170,29 +1182,45 @@ export default function ChatComposer({
   // a pasted screenshot or a dropped file away and toasted 「附件数量已达上限」 —
   // with the file the user just pasted still nowhere on disk. Only ATTACH_MAX below
   // may reject an attachment now. `prepare` runs when the gesture actually starts,
-  // so a paste queued behind another one is named against the live chips.
+  // so a paste queued behind another one is named against the current chips.
+  //
+  // A queued gesture also runs later in TIME, possibly after the user switched
+  // sessions: `ChatComposer` is keyed by session, so this instance is gone and the
+  // mounted chips belong to another draft. Every decision below therefore reads
+  // the ORIGINAL session's draft (`resolveAttachTarget`) — pruning the original
+  // session with the mounted composer's relPaths deleted that draft's staged
+  // uploads, and naming/counting against it used the wrong draft entirely.
   const attachFiles = useCallback(async (
     incoming: ArrayLike<DroppedFile>,
     prepare?: (existingNames: string[]) => ArrayLike<DroppedFile>,
   ) => {
     const sid = store.activeSessionId
+    // Snapshot the payload BEFORE the queue and before ANY await: a drop's
+    // `DataTransfer` is only readable during the event dispatch (Chromium empties
+    // the drag data store when the listener returns), while this gesture may not
+    // start until a slow ingest or the open picker dialog finishes. Reading
+    // `dataTransfer.files` inside the queued body yielded no files at all — the
+    // drop vanished with no chip and, the count being 0, not even a warning.
+    const payload = Array.from(incoming)
     if (!sid) {
       msg.warning(t(locale, 'composer.needTask'))
       return
     }
     await serializeAttachGesture(sid, async () => {
       // Sweep INSIDE the slot: outside it, a second drop/paste could delete the
-      // first batch's just-ingested staged files before its chips landed.
+      // first batch's just-ingested staged files before its chips landed. The keep
+      // list is the ORIGINAL draft's chips: another session's relPaths do not name
+      // anything here and would delete this draft's staged copies instead.
+      const before = resolveGestureDraft(sid)
       await window.api
-        .pruneStagedUploads({
-          sessionId: sid,
-          keep: chipInputRef.current?.getAttachments()?.map((a) => a.relPath) ?? [],
-        })
+        .pruneStagedUploads({ sessionId: sid, keep: before.attachments.map((a) => a.relPath) })
         .catch(() => {})
-      const attached = chipInputRef.current?.getAttachments() ?? attachmentsRef.current
-      const queued = prepare ? prepare(attached.map((a) => a.name)) : incoming
-      const currentCount = attached.length
-      const remaining = Math.max(0, ATTACHMENT_MAX - currentCount)
+      // Re-resolve AFTER the sweep: the user may have switched sessions while it
+      // was in flight, and the count/naming below must still come from the
+      // original draft, not from the composer that happens to be mounted now.
+      const target = resolveGestureDraft(sid)
+      const queued = prepare ? prepare(target.attachments.map((a) => a.name)) : payload
+      const remaining = Math.max(0, ATTACHMENT_MAX - target.attachments.length)
       const dropped = collectDroppedFiles({ files: queued }, remaining)
       if (dropped.rejectedOversize.length) {
         for (const file of dropped.rejectedOversize) {
@@ -1227,12 +1255,15 @@ export default function ChatComposer({
           )
         const atts = (result.value ?? []).map((file) => ({ id: crypto.randomUUID(), ...file }) as Attachment)
         if (atts.length) {
-          // Switched sessions mid-upload: this composer is keyed by session,
-          // so chipInputRef now belongs to ANOTHER session. Stash into the
-          // ORIGINAL session's draft instead of dropping or mis-filing.
-          if (activeSessionIdRef.current !== sid) {
+          // Switched sessions mid-upload: this composer is keyed by session, so the
+          // chips on screen now belong to ANOTHER session — and after unmount the
+          // old `activeSessionIdRef` is frozen on this id, which is why the check is
+          // `ownsComposer` (mounted AND still this session), not the raw id. Stash
+          // into the ORIGINAL session's draft instead of dropping or mis-filing.
+          const done = resolveGestureDraft(sid)
+          if (!done.ownsComposer) {
             const prev = composerStash.get(sid)
-            const nextAtts = [...(prev?.attachments ?? []), ...atts]
+            const nextAtts = [...done.attachments, ...atts]
             composerStash.set(sid, { text: prev?.text ?? '', attachments: nextAtts, mentions: prev?.mentions })
             persistDraft(prev?.text ?? '', nextAtts, sid, prev?.mentions ?? [])
           } else {
@@ -1244,12 +1275,15 @@ export default function ChatComposer({
         msg.error(error instanceof Error ? error.message : t(locale, 'chat.failed'), UPLOAD_TOAST_DURATION_S)
       }
     })
-  }, [store.activeSessionId, locale, msg])
+  }, [store.activeSessionId, locale, msg, resolveGestureDraft])
 
   const handleDrop = useCallback(async (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault()
     setDraggingFiles(false)
-    await attachFiles(e.dataTransfer.files)
+    // Snapshot SYNCHRONOUSLY, while the drop event still owns its data store: the
+    // file list is empty by the time the queued gesture body runs.
+    const dropped = snapshotDropFiles(e.dataTransfer)
+    await attachFiles(dropped)
   }, [attachFiles])
 
   // QA-1029b lane D / QA-1029c: a clipboard payload lands on the same upload path as a

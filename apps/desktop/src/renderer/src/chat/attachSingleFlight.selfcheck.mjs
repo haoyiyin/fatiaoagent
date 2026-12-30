@@ -222,5 +222,45 @@ await checkAsync('a drop queued behind the open picker runs after the dialog clo
   if (!ran) throw new Error('the drop was swallowed by the open picker')
 })
 
+// ── the claim itself must be atomic against a picker click ────────────────────
+// The gesture body is a promise continuation, and anything queued behind it in the
+// SAME microtask drain runs in the middle of it. `claimSlot` used to end at the
+// "is the slot free?" check and the caller did `inFlight.add(key)` one `await`
+// later: a paperclip click landing in that gap took the slot first, the gesture ran
+// inside the picker's slot, and its `finally` deleted the PICKER's lock — the
+// native dialog stayed open while `isAttachInFlight` read false, so the next click
+// stacked a second dialog beside a running ingest.
+await checkAsync('a picker click in the claim gap cannot steal the slot', async () => {
+  const key = 'sess-g5'
+  let pickerOpened = false
+  let pickerHeldSlot = false
+  let releasePicker = () => {}
+  let gestureRan = false
+  // Queue the gesture body first, the picker click second: the click runs between
+  // the body's free-check and its claim on the old implementation.
+  const gesture = serializeAttachGesture(key, async () => {
+    gestureRan = true
+  })
+  queueMicrotask(() => {
+    void withAttachLock(key, async () => {
+      pickerOpened = true
+      pickerHeldSlot = isAttachInFlight(key)
+      await new Promise((r) => {
+        releasePicker = r
+      })
+    })
+  })
+  await tick()
+  if (!gestureRan) throw new Error(`the gesture never ran (picker opened: ${pickerOpened})`)
+  if (pickerOpened && !isAttachInFlight(key)) {
+    throw new Error('the gesture released a lock it did not own; the picker dialog was still open')
+  }
+  if (pickerOpened) throw new Error('a picker click in the claim gap stole the busy slot')
+  releasePicker()
+  await gesture
+  if (isAttachInFlight(key)) throw new Error('slot leaked after the gesture')
+  if (pickerHeldSlot) throw new Error('picker was allowed to run while the gesture held the slot')
+})
+
 console.log(failed === 0 ? `ALL PASS (${checks})` : `${failed}/${checks} FAILED`)
 process.exit(failed === 0 ? 0 : 1)

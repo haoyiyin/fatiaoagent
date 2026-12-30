@@ -50,13 +50,27 @@ ok(!commit.includes('skipBlurRef.current = true'), 'empty-text submit does not a
 ok(act.includes('visible.length === 0 && pendingCount === 0'), 'empty state keyed on filtered visible rows')
 ok(!act.includes("textAlign: 'left'") && act.includes("textAlign: 'start'"), 'logical textAlign start for RTL')
 
-// ChatComposer: prune inside the attach slot; mid-switch ingest stashes to original session
-const attach = composer.slice(composer.indexOf('const attachFiles'), composer.indexOf('const attachFiles') + 1600)
+// ChatComposer: prune inside the attach slot, against the ORIGINAL session's draft;
+// mid-switch ingest stashes to that original session
+const attachStart = composer.indexOf('const attachFiles')
+const attachEnd = composer.indexOf('  }, [store.activeSessionId, locale, msg', attachStart)
+// No end marker would silently truncate the body (and every indexOf below with it).
+ok(attachStart !== -1 && attachEnd > attachStart, 'attachFiles body located')
+const attach = composer.slice(attachStart, attachEnd)
 const slotAt = attach.indexOf('serializeAttachGesture(sid')
 const pruneAt = attach.indexOf('pruneStagedUploads')
+const keepAt = attach.indexOf('keep: before.attachments.map((a) => a.relPath)')
 // Both indices must be real: `-1 < 109` used to satisfy this vacuously.
 ok(slotAt !== -1 && pruneAt !== -1 && slotAt < pruneAt, 'pruneStagedUploads inside serializeAttachGesture')
-ok(composer.includes('activeSessionIdRef.current !== sid'), 'mid-upload session switch detected')
+// The sweep deleted every staged copy the keep list did not name, so a keep list built
+// from whichever composer is mounted (another session after a switch) was data loss.
+ok(keepAt !== -1 && pruneAt < keepAt && slotAt < keepAt, 'prune keeps the ORIGINAL draft chips, inside the slot')
+ok(
+  composer.includes('const resolveGestureDraft = useCallback((sid: string) => resolveAttachTarget({'),
+  'count/naming/prune resolve the gesture\'s own session draft',
+)
+ok(attach.includes('const before = resolveGestureDraft(sid)'), 'the prune keep list comes from the original draft')
+ok(attach.includes('const done = resolveGestureDraft(sid)') && attach.includes('if (!done.ownsComposer)'), 'mid-upload session switch detected (mounted composer no longer owns the session)')
 ok(composer.includes('composerStash.set(sid'), 'ingested attachments stashed to original session')
 
 console.log(`composerAndListHardening.selfcheck: ${n} assertions passed`)
