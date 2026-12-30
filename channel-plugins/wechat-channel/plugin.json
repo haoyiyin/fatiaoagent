@@ -1,0 +1,16 @@
+{
+  "id": "wechat-channel",
+  "name": "微信渠道",
+  "nameEn": "WeChat Channel",
+  "description": "微信个人号渠道插件：扫码登录微信，一个 FatBot 可绑定多个微信号、多个号可分配给不同 Bot；支持白名单与审批回复、会话路由与出站文件发送。",
+  "descriptionEn": "WeChat channel plugin: sign in by scanning a QR code, bind several WeChat accounts per Fatiao bot and across bots, with allowlists, approval replies, session routing and outbound file sending.",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": [
+    "ui",
+    "i18n"
+  ],
+  "permissions": [
+    "net.https"
+  ]
+}
