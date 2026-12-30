@@ -47,7 +47,7 @@ import {
 } from './composerBridge'
 import { dropRemovedStaged } from './dropStagedUpload'
 import { isSendableText } from './sendableText'
-import { isAttachInFlight, withAttachLock } from './attachSingleFlight'
+import { isAttachInFlight, serializeAttachGesture, withAttachLock } from './attachSingleFlight'
 import QueueStrip from './QueueStrip'
 import VaultPromptCard from './VaultPromptCard'
 import { AskUserDockCard } from './AskUserDockCard'
@@ -1161,21 +1161,27 @@ export default function ChatComposer({
 
   // ONE upload path for files that arrive by gesture (drop or clipboard paste).
   // Both call sites go through here so the two cannot drift apart: same attach
-  // lock, same ATTACHMENT_MAX cap, same oversize/count warnings, same ingest IPC,
+  // slot, same ATTACHMENT_MAX cap, same oversize/count warnings, same ingest IPC,
   // same chips. `source` would only pick the toast wording — no paste-specific key
   // exists (i18n.ts belongs to another lane), so the wording is shared.
-  const attachFiles = useCallback(async (incoming: ArrayLike<DroppedFile>) => {
+  //
+  // The gesture is QUEUED behind whatever holds the attach lock (a slow ingest, or
+  // the native picker dialog, which holds it while open). The old early return threw
+  // a pasted screenshot or a dropped file away and toasted 「附件数量已达上限」 —
+  // with the file the user just pasted still nowhere on disk. Only ATTACH_MAX below
+  // may reject an attachment now. `prepare` runs when the gesture actually starts,
+  // so a paste queued behind another one is named against the live chips.
+  const attachFiles = useCallback(async (
+    incoming: ArrayLike<DroppedFile>,
+    prepare?: (existingNames: string[]) => ArrayLike<DroppedFile>,
+  ) => {
     const sid = store.activeSessionId
     if (!sid) {
       msg.warning(t(locale, 'composer.needTask'))
       return
     }
-    if (isAttachInFlight(sid)) {
-      msg.warning(t(locale, 'composer.attachLimit'))
-      return
-    }
-    await withAttachLock(sid, async () => {
-      // Prune INSIDE the lock: outside it, a second drop/paste could sweep the
+    await serializeAttachGesture(sid, async () => {
+      // Sweep INSIDE the slot: outside it, a second drop/paste could delete the
       // first batch's just-ingested staged files before its chips landed.
       await window.api
         .pruneStagedUploads({
@@ -1183,9 +1189,11 @@ export default function ChatComposer({
           keep: chipInputRef.current?.getAttachments()?.map((a) => a.relPath) ?? [],
         })
         .catch(() => {})
-      const currentCount = chipInputRef.current?.getAttachments()?.length ?? attachmentsRef.current.length
+      const attached = chipInputRef.current?.getAttachments() ?? attachmentsRef.current
+      const queued = prepare ? prepare(attached.map((a) => a.name)) : incoming
+      const currentCount = attached.length
       const remaining = Math.max(0, ATTACHMENT_MAX - currentCount)
-      const dropped = collectDroppedFiles({ files: incoming }, remaining)
+      const dropped = collectDroppedFiles({ files: queued }, remaining)
       if (dropped.rejectedOversize.length) {
         for (const file of dropped.rejectedOversize) {
           msg.warning(uploadErrorText(locale, {
@@ -1194,7 +1202,7 @@ export default function ChatComposer({
           }), UPLOAD_TOAST_DURATION_S)
         }
       }
-      if (dropped.rejectedCount || (remaining === 0 && incoming.length)) {
+      if (dropped.rejectedCount || (remaining === 0 && queued.length)) {
         msg.warning(t(locale, 'composer.attachLimit'))
       }
       if (!dropped.accepted.length) return
@@ -1247,11 +1255,11 @@ export default function ChatComposer({
   // QA-1029b lane D / QA-1029c: a clipboard payload lands on the same upload path as a
   // drop — images (bitmaps) and copied files alike. Named non-images keep their name;
   // only the cap/oversize guards in `attachFiles` decide what is really accepted.
+  // Naming runs when the gesture starts, not when it is queued, so two pastes inside
+  // the same second still become `pasted-<HHMMSS>.png` and `pasted-<HHMMSS>-2.png`
+  // instead of one of them being dropped behind the attach lock.
   const handlePasteFiles = useCallback((files: File[]) => {
-    const existingNames = (chipInputRef.current?.getAttachments() ?? attachmentsRef.current).map((a) => a.name)
-    const pasted = pastedFileList(files, Date.now(), existingNames)
-    if (!pasted.length) return
-    void attachFiles(pasted)
+    void attachFiles(files, (existingNames) => pastedFileList(files, Date.now(), existingNames))
   }, [attachFiles])
 
   // Warmup the agent sandbox on focus or first printable key while empty.

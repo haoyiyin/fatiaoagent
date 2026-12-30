@@ -7,8 +7,14 @@
  * `session:uploadFiles` calls for the same draft session, whose copies raced the
  * first one's materialisation. Main resolves the target at copy time now; the
  * renderer must simply not start a second picker.
+ *
+ * Second gate (bottom half): a PICKER may be swallowed, a GESTURE (paste/drop) may
+ * not. `attachFiles` used to early-return on `isAttachInFlight(sid)` with
+ * 「附件数量已达上限」, so a screenshot pasted while another ingest ran — or while the
+ * native picker dialog was open — was thrown away. `serializeAttachGesture` queues
+ * those FIFO instead; the picker-side swallow above is unchanged.
  */
-import { isAttachInFlight, withAttachLock, DRAFT_ATTACH_KEY } from './attachSingleFlight.ts'
+import { isAttachInFlight, withAttachLock, serializeAttachGesture, DRAFT_ATTACH_KEY } from './attachSingleFlight.ts'
 
 let checks = 0
 let failed = 0
@@ -125,6 +131,95 @@ await checkAsync('the New Task draft key is shared by every click on that page',
     throw new Error(`draft page allowed ${calls} concurrent pickers (${a}/${b})`)
   }
   await tick()
+})
+
+// ── gestures (paste / drop) queue instead of being swallowed ──────────────────
+// The bug this pins: `attachFiles` used to return early on `isAttachInFlight(sid)`
+// with 「附件数量已达上限」, so a screenshot pasted (or a file dropped) while another
+// ingest — or the native picker dialog, which holds the lock while it is open — was
+// running was thrown away: no chip, no staged bytes, nothing to recover. A gesture
+// carries the file itself, so losing it is data loss; it must wait instead.
+await checkAsync('a paste landing while another attach runs is queued, not dropped', async () => {
+  let release
+  const gate = new Promise((r) => {
+    release = r
+  })
+  const ran = []
+  const picker = withAttachLock('sess-g1', async () => {
+    ran.push('picker')
+    await gate
+  })
+  const g1 = serializeAttachGesture('sess-g1', async () => {
+    ran.push('paste-1')
+  })
+  const g2 = serializeAttachGesture('sess-g1', async () => {
+    ran.push('paste-2')
+  })
+  await tick()
+  if (ran.join(',') !== 'picker') throw new Error(`a gesture ran while the attach slot was held: ${ran.join(',')}`)
+  release()
+  await Promise.all([picker, g1, g2])
+  if (ran.join(',') !== 'picker,paste-1,paste-2') throw new Error(`gestures were reordered or lost: ${ran.join(',')}`)
+  if (isAttachInFlight('sess-g1')) throw new Error('gesture queue leaked the attach slot')
+})
+
+await checkAsync('every queued paste runs exactly once (two pastes in flight)', async () => {
+  let release
+  const gate = new Promise((r) => {
+    release = r
+  })
+  const seen = []
+  const blocker = serializeAttachGesture('session-g2', async () => {
+    await gate
+  })
+  const a = serializeAttachGesture('session-g2', async () => {
+    seen.push('a')
+  })
+  const b = serializeAttachGesture('session-g2', async () => {
+    seen.push('b')
+  })
+  const c = serializeAttachGesture('session-g2', async () => {
+    seen.push('c')
+  })
+  release()
+  await Promise.all([blocker, a, b, c])
+  if (seen.join(',') !== 'a,b,c') throw new Error(`queued pastes ran as ${seen.join(',') || '(none)'}`)
+})
+
+await checkAsync('a throwing gesture does not wedge the ones queued behind it', async () => {
+  const seen = []
+  const boom = serializeAttachGesture('sess-g3', async () => {
+    throw new Error('ingest exploded')
+  })
+  const after = serializeAttachGesture('sess-g3', async () => {
+    seen.push('after')
+  })
+  await boom.catch(() => {})
+  await after
+  if (seen.join(',') !== 'after') throw new Error('a failed paste wedged the queue')
+  if (isAttachInFlight('sess-g3')) throw new Error('lock leaked after a failed gesture')
+})
+
+await checkAsync('a drop queued behind the open picker runs after the dialog closes', async () => {
+  // The picker dialog holds the attach lock for as long as it is open (minutes on a
+  // real machine). A drop/paste in that window used to be swallowed; it must run
+  // once the dialog closes, and it must NOT touch the picker's staged copies before
+  // that.
+  let closeDialog
+  const dialog = withAttachLock('sess-g4', async () => {
+    await new Promise((r) => {
+      closeDialog = r
+    })
+  })
+  let ran = false
+  const drop = serializeAttachGesture('sess-g4', async () => {
+    ran = true
+  })
+  await tick()
+  if (ran) throw new Error('the drop ran while the picker dialog was still open')
+  closeDialog()
+  await Promise.all([dialog, drop])
+  if (!ran) throw new Error('the drop was swallowed by the open picker')
 })
 
 console.log(failed === 0 ? `ALL PASS (${checks})` : `${failed}/${checks} FAILED`)

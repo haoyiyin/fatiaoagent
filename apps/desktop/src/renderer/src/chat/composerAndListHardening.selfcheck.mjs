@@ -50,9 +50,12 @@ ok(!commit.includes('skipBlurRef.current = true'), 'empty-text submit does not a
 ok(act.includes('visible.length === 0 && pendingCount === 0'), 'empty state keyed on filtered visible rows')
 ok(!act.includes("textAlign: 'left'") && act.includes("textAlign: 'start'"), 'logical textAlign start for RTL')
 
-// ChatComposer: prune inside lock; mid-switch ingest stashes to original session
-const attach = composer.slice(composer.indexOf('const attachFiles'), composer.indexOf('const attachFiles') + 1200)
-ok(attach.indexOf('withAttachLock') < attach.indexOf('pruneStagedUploads'), 'pruneStagedUploads inside withAttachLock')
+// ChatComposer: prune inside the attach slot; mid-switch ingest stashes to original session
+const attach = composer.slice(composer.indexOf('const attachFiles'), composer.indexOf('const attachFiles') + 1600)
+const slotAt = attach.indexOf('serializeAttachGesture(sid')
+const pruneAt = attach.indexOf('pruneStagedUploads')
+// Both indices must be real: `-1 < 109` used to satisfy this vacuously.
+ok(slotAt !== -1 && pruneAt !== -1 && slotAt < pruneAt, 'pruneStagedUploads inside serializeAttachGesture')
 ok(composer.includes('activeSessionIdRef.current !== sid'), 'mid-upload session switch detected')
 ok(composer.includes('composerStash.set(sid'), 'ingested attachments stashed to original session')
 
