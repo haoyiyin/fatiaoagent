@@ -670,9 +670,10 @@ export default function CommunityPublishModal({
             {showAddToken || !selectedBotHasCredentials ? (
               <div
                 style={{
-                  border: '1px solid var(--ft-border, #d9d9d9)',
-                  borderRadius: 6,
-                  padding: 10,
+                  border: 'var(--ft-border-strong)',
+                  background: 'var(--ft-bg-muted)',
+                  borderRadius: 8,
+                  padding: 12,
                   marginTop: 8,
                   marginBottom: 8,
                 }}
