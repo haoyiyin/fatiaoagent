@@ -420,13 +420,13 @@ try {
   check(workflow.includes('/api/auth/login'), 'workflow compose smoke test must verify /api/auth/login')
   check(workflow.includes('fatiao_session='), 'workflow compose smoke test must verify the session cookie')
   check(workflow.includes('/api/rpc'), 'workflow compose smoke test must verify /api/rpc')
-  check(workflow.includes('channels:catalog'), 'workflow compose smoke test must verify channels:catalog')
+  check(workflow.includes('plugins:list'), 'workflow compose smoke test must verify plugins:list')
   check(workflow.includes('skills:list'), 'workflow compose smoke test must verify skills:list')
   check(workflow.includes('receipt.json'), 'workflow compose smoke test must verify the staged Linux office receipt')
   check(workflow.includes('steamclient.so'), 'workflow compose smoke test must reject steamclient.so dlopen noise')
   check(
     workflow.includes('"${compose[@]}" exec -T -e HEALTH_JSON="$health" fatiao-agent node -e') &&
-      workflow.includes('"${compose[@]}" exec -T -e CHANNELS_JSON="$channels_json" -e SKILLS_JSON="$skills_json" fatiao-agent node -e') &&
+      workflow.includes('"${compose[@]}" exec -T -e PLUGINS_JSON="$plugins_json" -e SKILLS_JSON="$skills_json" fatiao-agent node -e') &&
       !workflow.includes('HEALTH_JSON="$health" node -e'),
     'workflow compose smoke test must run exec -T ... fatiao-agent node -e, not bare host node -e'
   )

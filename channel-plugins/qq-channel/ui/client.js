@@ -1082,7 +1082,7 @@ return (ctx) => {
           })
         : null,
       loading && !status ? h(Spin, { size: 'small' }) : null,
-      h(Title, { level: 6, style: { marginTop: 8, marginBottom: 8 } }, tx('accountsTitle')),
+      h(Title, { level: 5, style: { marginTop: 12, marginBottom: 8, fontSize: 14 } }, tx('accountsTitle')),
       accountList,
     )
   }
