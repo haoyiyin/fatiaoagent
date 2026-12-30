@@ -58,7 +58,11 @@ import { t } from '../i18n/i18n'
 import { ModelVendorIcon } from './ModelVendorIcon'
 import { isAddModelValue } from './composerModelOptions'
 import { SHORTCUT_OPEN_MODEL_PICKER_EVENT } from '../shortcuts/shortcutModel'
-import { extractModelPickerProviders, filterModelPickerOptions } from './modelPickerSearch'
+import {
+  extractModelPickerProviders,
+  filterModelPickerOptions,
+  stripRedundantFreeSuffix,
+} from './modelPickerSearch'
 import { placePopupHorizontally } from './popupGeometry'
 
 export type ModelPickerOption = {
@@ -123,7 +127,7 @@ type PickerBadge = { text: string; tone: 'discount' | 'free' }
 type PickerOptionLike = { label: string; value: string; badge?: PickerBadge }
 
 function normalizePickerOption<T extends PickerOptionLike>(option: T): T {
-  const cleanLabel = stripEmptyParentheses(option.label)
+  const cleanLabel = stripRedundantFreeSuffix(stripEmptyParentheses(option.label), option.badge)
   const label = cleanLabel || option.value
   const badgeText = option.badge ? stripEmptyParentheses(option.badge.text) : ''
   const badge = option.badge && badgeText ? { ...option.badge, text: badgeText } : undefined

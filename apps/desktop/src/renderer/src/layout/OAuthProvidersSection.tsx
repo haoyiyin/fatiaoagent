@@ -1659,7 +1659,11 @@ export function OAuthProvidersSection(
         </div>
       )}
       {fatiaoActiveConnected && (
-        <FatiaoFreeQuotaCard locale={locale} openExternal={openExternal} />
+        <FatiaoFreeQuotaCard
+          key={fatiaoStatusInfo?.accountLabel || fatiaoStatusInfo?.status || 'connected'}
+          locale={locale}
+          openExternal={openExternal}
+        />
       )}
       {fatiaoLoginOpen && !fatiaoActiveConnected && (
         <div className="ft-oauth-login-card ft-fatiao-login-card" data-ft-fatiao-login-form="1" data-ft-oauth-fatiao-form="1">

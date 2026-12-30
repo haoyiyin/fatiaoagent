@@ -148,6 +148,12 @@ check('OAuthProvidersSection dropdown distinguishes expired/action_required', ()
   assert.match(oauth, /oauth\.status\.expired/)
   assert.match(oauth, /oauth\.status\.actionRequired/)
 })
+check('OAuthProvidersSection keys FatiaoFreeQuotaCard by signed-in Fatiao AI account', () => {
+  const at = oauth.indexOf('<FatiaoFreeQuotaCard')
+  assert.ok(at >= 0, 'FatiaoFreeQuotaCard mount not found')
+  const tag = oauth.slice(at, oauth.indexOf('/>', at) + 2)
+  assert.match(tag, /key=\{[^}]*fatiaoStatusInfo\?\.accountLabel[^}]*\|\|[^}]*fatiaoStatusInfo\?\.status[^}]*\|\|[^}]*'connected'/)
+})
 check('QuotaRing key uses idx not constant -1', () => {
   assert.match(oauth, /key=\{w\.id \?\? w\.name \?\? idx\}/)
   assert.doesNotMatch(oauth, /\?\? -1/)

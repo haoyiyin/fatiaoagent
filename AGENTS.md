@@ -503,6 +503,12 @@ easier.
   `FATIAOAI_OPENAI_COMPAT = { supportsDeveloperRole: false }` across its multi-upstream gateway
   (`sharing/relayProtocol.selfcheck.mjs`, `providers/kimi.selfcheck.mjs`,
   `providers/fatiaoai.selfcheck.mjs`).
+- **Headless E2E wiring uses the current bundle, and ACP fast-wait requires a same-generation cursor.**
+  Headless Electron E2E harnesses wire host tools and the current bundled plugin packs via
+  `apps/desktop/e2e/e2eToolWiring.ts` (`registerE2eHostTools`, `prepareE2ePluginBundle`, verified by
+  `src/main/tools/e2eBundleWiring.selfcheck.mjs`) rather than probing retired `windows`/`web` packs;
+  `acpSessionPool.ts` only enters the same-generation fast wait (`stepUsageSameGenWaitMs`) when
+  `startCursor.idx >= 0`.
 
 ### Anti-patterns
 
