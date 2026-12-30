@@ -7,7 +7,11 @@
  * #6 plan-quota banner + retry-noise stripping, #11 prompt normalization +
  * digest stability).
  *
- * Run: node --import ./node_modules/tsx/dist/loader.mjs apps/desktop/src/main/agent/acp/acpP0Hardening.selfcheck.mjs
+ * Run: node --import tsx apps/desktop/src/main/agent/acp/acpP0Hardening.selfcheck.mjs
+ *      node apps/desktop/src/main/agent/acp/acpP0Hardening.selfcheck.mjs
+ *      (plain node relies on Node 24 native type stripping plus the
+ *      registerHooks resolver below, which rewrites tsc-style `.js` and
+ *      extensionless relative specifiers to sibling `.ts` files)
  *
  * Pure Node harness. Spawns a real temp `fake-agy` Node script speaking ACP
  * JSON-RPC 2.0 on stdio and stdio MCP relay calls, with zero hardcoded
@@ -24,21 +28,43 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { existsSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { deflateSync } from 'node:zlib';
 
-import { createAcpSessionPool } from './acpSessionPool.ts';
-import { createAntigravityAcpAdapter } from '../oauth/providers/antigravityAcp.ts';
-import {
+const HERE = dirname(fileURLToPath(import.meta.url));
+
+// The .mjs harness imports .ts modules whose own relative imports use tsc's
+// `.js` specifier convention. Map those to the sibling `.ts` file so both
+// `node --import tsx` and plain `node` (native type stripping) can run this.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith('./') || specifier.startsWith('../')) {
+      const parent = context.parentURL ? dirname(fileURLToPath(context.parentURL)) : HERE;
+      if (specifier.endsWith('.js')) {
+        const candidate = join(parent, specifier.slice(0, -3) + '.ts');
+        if (existsSync(candidate)) return nextResolve(pathToFileURL(candidate).href, context);
+      } else if (!/\.(ts|mts|cts|mjs|cjs|js|json)$/.test(specifier)) {
+        const candidate = join(parent, specifier + '.ts');
+        if (existsSync(candidate)) return nextResolve(pathToFileURL(candidate).href, context);
+      }
+    }
+    return nextResolve(specifier, context);
+  }
+});
+
+const { createAcpSessionPool } = await import('./acpSessionPool.ts');
+const { createAntigravityAcpAdapter } = await import('../oauth/providers/antigravityAcp.ts');
+const {
   ACP_MADE_SESSIONS_FILE,
   recordMadeAcpSession
-} from './acpHistoryGc.ts';
-import { ACP_SUMMARIES_FILENAME } from './acpQuietSummaries.ts';
-import { ACP_SELF_POLL_GAVE_UP_NOTE } from './acpToolDefer.ts';
-import { ACP_EARLIER_IMAGE_OMITTED_NOTE } from './acpPromptContent.ts';
-
-const HERE = dirname(fileURLToPath(import.meta.url));
+} = await import('./acpHistoryGc.ts');
+const { ACP_SUMMARIES_FILENAME } = await import('./acpQuietSummaries.ts');
+const { ACP_SELF_POLL_GAVE_UP_NOTE } = await import('./acpToolDefer.ts');
+const { ACP_EARLIER_IMAGE_OMITTED_NOTE } = await import('./acpPromptContent.ts');
 
 // ---------------------------------------------------------------------------
 // Minimal fake `agy` script. CLI modes: --version, models. ACP stdio mode:
@@ -111,12 +137,18 @@ function sessionDbPath() {
   if (!home || !currentSessionId) return '';
   return join(home, '.gemini', 'antigravity-cli', 'conversations', currentSessionId + '.db');
 }
+function openFixtureUsageDb(dbPath) {
+  // The delayed write races the pool's read-only poller. A busy timeout is
+  // standard SQLite lock handling (not a test sleep); without it the writer
+  // fails immediately with SQLITE_BUSY and no row is ever committed.
+  return new DatabaseSync(dbPath, { timeout: 1000 });
+}
 function ensureUsageDb() {
   const dbPath = sessionDbPath();
   if (!dbPath) return '';
   const home = process.env.HOME || '';
   mkdirSync(join(home, '.gemini', 'antigravity-cli', 'conversations'), { recursive: true });
-  const db = new DatabaseSync(dbPath);
+  const db = openFixtureUsageDb(dbPath);
   db.exec(
     'CREATE TABLE IF NOT EXISTS gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);' +
       'CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);'
@@ -126,7 +158,7 @@ function ensureUsageDb() {
 }
 function insertBilledRow(dbPath, idx, usage, context) {
   if (!dbPath) return;
-  const db = new DatabaseSync(dbPath);
+  const db = openFixtureUsageDb(dbPath);
   db.prepare('INSERT OR REPLACE INTO gen_metadata (idx, data) VALUES (?, ?)').run(
     idx,
     generationMessageForUsage(usage, context)
@@ -2250,6 +2282,37 @@ async function testPoolWiringWave2A() {
       const comp = await readCompletion(res);
       check(
         '7h fresh delayed gen_metadata write was captured',
+        res.status === 200 &&
+          comp.json?.usage?.prompt_tokens === 14 &&
+          comp.json?.usage?.completion_tokens === 7,
+        `status=${res.status} usage=${JSON.stringify(comp.json?.usage)} raw=${comp.raw.slice(0, 300)}`
+      );
+    } finally {
+      await rig.cleanup();
+    }
+  }
+  {
+    const rig = await makeRig('step-usage-schema-fresh');
+    try {
+      rig.setEnv('AGY_FIXED_SESSION_ID', 'poll-sid-schema');
+      const conversationsDir = join(rig.agyDataDir, 'conversations');
+      await mkdir(conversationsDir, { recursive: true });
+      const db = new DatabaseSync(join(conversationsDir, 'poll-sid-schema.db'));
+      db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);');
+      db.close();
+      rig.makePool({
+        stepUsageFreshGenWaitMs: 1500,
+        stepUsageSameGenWaitMs: 45,
+        stepUsagePollIntervalMs: 15
+      });
+      const res = await callPool(rig, {
+        sessionId: 'poll-schema-fresh',
+        messages: [{ role: 'user', content: 'DB_DELAY_FRESH_MARK' }],
+        stream: false
+      });
+      const comp = await readCompletion(res);
+      check(
+        '7h fresh delayed gen_metadata write captured with preexisting schema',
         res.status === 200 &&
           comp.json?.usage?.prompt_tokens === 14 &&
           comp.json?.usage?.completion_tokens === 7,

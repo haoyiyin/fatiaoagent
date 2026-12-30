@@ -5177,7 +5177,11 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               let batch = readAcpUsageAfter(dbPath, startCursor);
               if ((!batch || batch.pending || batch.steps.length === 0) && !aggregate.cancelled) {
                 let budgetMs: number;
-                if (startCursor.source === 'gen_metadata' && batch?.pending !== true) {
+                if (
+                  startCursor.source === 'gen_metadata' &&
+                  startCursor.idx >= 0 &&
+                  batch?.pending !== true
+                ) {
                   budgetMs = stepUsageSameGenWaitMs;
                 } else if (
                   firstResumed &&
