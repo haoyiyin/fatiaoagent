@@ -105,7 +105,11 @@ export default function CommunityPublishModal({
   const { locale } = settings
 
   const aliveRef = useRef(true)
+  const sessionRef = useRef(0)
   const loadSeqRef = useRef(0)
+  const scanSeqRef = useRef(0)
+  const verifySeqRef = useRef(0)
+  const publishInFlightRef = useRef(false)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const repoNameEditedRef = useRef(false)
 
@@ -160,16 +164,30 @@ export default function CommunityPublishModal({
     setPreview(null)
     setConfirmedPublic(false)
     setPublishError(null)
+    scanSeqRef.current += 1
+    setScanning(false)
   }
+
+  const cancelVerify = () => {
+    verifySeqRef.current += 1
+    setVerifying(false)
+  }
+
+  const isCurrentSession = (session: number): boolean =>
+    aliveRef.current && session === sessionRef.current
 
   const runVerify = async (botId: string, credentialId: string) => {
     if (!botId || !credentialId) return
+    const session = sessionRef.current
+    const verifyId = ++verifySeqRef.current
+    const stillCurrent = (): boolean =>
+      isCurrentSession(session) && verifyId === verifySeqRef.current
     setVerifying(true)
     setVerifyError(null)
     setVerifyResult(null)
     try {
       const res = await api().market.verifyGitHubCredential({ botId, credentialId })
-      if (!aliveRef.current) return
+      if (!stillCurrent()) return
       const value = unwrap<MarketGitHubVerifyResult>(res)
       if (!value) {
         setVerifyError(
@@ -185,15 +203,18 @@ export default function CommunityPublishModal({
         setVerifyError(value.message || t(locale, 'market.publish.verifyFailed'))
       }
     } catch {
-      if (aliveRef.current) setVerifyError(t(locale, 'market.publish.verifyFailed'))
+      if (stillCurrent()) setVerifyError(t(locale, 'market.publish.verifyFailed'))
     } finally {
-      if (aliveRef.current) setVerifying(false)
+      if (stillCurrent()) setVerifying(false)
     }
   }
 
   // Load Bot Credentials Vault choices + publishable candidates when the modal
   // opens (or kind changes).
   useEffect(() => {
+    sessionRef.current += 1
+    scanSeqRef.current += 1
+    verifySeqRef.current += 1
     if (!open) return
     const runId = ++loadSeqRef.current
     let cancelled = false
@@ -225,7 +246,7 @@ export default function CommunityPublishModal({
     setPreview(null)
     setPreviewError(null)
     setConfirmedPublic(false)
-    setPublishing(false)
+    setPublishing(publishInFlightRef.current)
     setPublishError(null)
     setResult(null)
     setCopied(null)
@@ -276,7 +297,7 @@ export default function CommunityPublishModal({
             const first = list[0]
             setSelectedSlug(first.slug)
             const previous = first.lastPublished?.repo?.split('/')[1]
-            setRepoName(previous || `fatiao-${kind}-${first.slug}`)
+            setRepoName((previous || `fatiao-${kind}-${first.slug}`).slice(0, 100))
             setDescription(
               pickItemDescription(first, locale) || first.description || '',
             )
@@ -306,14 +327,15 @@ export default function CommunityPublishModal({
 
   const copyText = async (target: CopyTarget, value: string) => {
     if (!value) return
+    const session = sessionRef.current
     try {
       if (typeof navigator === 'undefined' || !navigator.clipboard) return
       await navigator.clipboard.writeText(value)
-      if (!aliveRef.current) return
+      if (!isCurrentSession(session)) return
       setCopied(target)
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
       copyTimerRef.current = setTimeout(() => {
-        if (aliveRef.current) setCopied(null)
+        if (isCurrentSession(session)) setCopied(null)
       }, 2000)
     } catch {
       // Clipboard failures are non-fatal; the value stays visible/selectable.
@@ -321,22 +343,24 @@ export default function CommunityPublishModal({
   }
 
   const openExternalUrl = async (url: string) => {
+    const session = sessionRef.current
     try {
       const res = await api().marketOpenExternal({ url })
-      if (!aliveRef.current) return
+      if (!isCurrentSession(session)) return
       if (ipcFailed(res)) {
         setActionError(
           describeFailure(ipcError(res), t(locale, 'market.openExternalFailed')),
         )
       }
     } catch {
-      if (aliveRef.current) setActionError(t(locale, 'market.openExternalFailed'))
+      if (isCurrentSession(session)) setActionError(t(locale, 'market.openExternalFailed'))
     }
   }
 
   const botCredentials = credentials.filter((c) => c.botId === selectedBotId)
 
   const handleSelectBot = (nextBotId: string) => {
+    cancelVerify()
     setSelectedBotId(nextBotId)
     const nextCreds = credentials.filter((c) => c.botId === nextBotId)
     setSelectedCredentialId(nextCreds[0]?.credentialId ?? '')
@@ -348,6 +372,7 @@ export default function CommunityPublishModal({
   }
 
   const handleSelectCredential = (nextCredentialId: string) => {
+    cancelVerify()
     setSelectedCredentialId(nextCredentialId)
     setVerifyResult(null)
     setVerifyError(null)
@@ -360,6 +385,7 @@ export default function CommunityPublishModal({
       setSaveTokenError(t(locale, 'market.publish.tokenRequired'))
       return
     }
+    const session = sessionRef.current
     setSavingToken(true)
     setSaveTokenError(null)
     try {
@@ -371,7 +397,7 @@ export default function CommunityPublishModal({
         allowBashEnv: false,
         apiKey: secret,
       })
-      if (!aliveRef.current) return
+      if (!isCurrentSession(session)) return
       const created = unwrap<{ id?: string }>(res)
       if (!created) {
         setSaveTokenError(
@@ -382,7 +408,7 @@ export default function CommunityPublishModal({
       setNewTokenSecret('')
       setShowAddToken(false)
       const reloadRes = await api().market.githubCredentials({})
-      if (!aliveRef.current) return
+      if (!isCurrentSession(session)) return
       const reloaded = unwrap<MarketGitHubCredentialsResponse>(reloadRes)
       if (!reloaded) {
         setCredentialsError(
@@ -408,9 +434,9 @@ export default function CommunityPublishModal({
         await runVerify(selectedBotId, nextCredentialId)
       }
     } catch {
-      if (aliveRef.current) setSaveTokenError(t(locale, 'market.publish.saveTokenError'))
+      if (isCurrentSession(session)) setSaveTokenError(t(locale, 'market.publish.saveTokenError'))
     } finally {
-      if (aliveRef.current) setSavingToken(false)
+      if (isCurrentSession(session)) setSavingToken(false)
     }
   }
 
@@ -421,15 +447,21 @@ export default function CommunityPublishModal({
     setResult(null)
     repoNameEditedRef.current = false
     const previous = candidate.lastPublished?.repo?.split('/')[1]
-    setRepoName(previous || `fatiao-${kind}-${candidate.slug}`)
+    setRepoName((previous || `fatiao-${kind}-${candidate.slug}`).slice(0, 100))
     setDescription(pickItemDescription(candidate, locale) || candidate.description || '')
   }
 
   const handleScanPreview = async () => {
     if (!selectedSlug || !repoName.trim() || scanning) return
+    const session = sessionRef.current
+    const scanId = ++scanSeqRef.current
+    const stillCurrent = (): boolean =>
+      isCurrentSession(session) && scanId === scanSeqRef.current
     setScanning(true)
     setPreviewError(null)
     setPublishError(null)
+    setPreview(null)
+    setConfirmedPublic(false)
     try {
       const res = await api().market.previewPublish({
         kind,
@@ -439,7 +471,7 @@ export default function CommunityPublishModal({
         ...(license === 'none' ? {} : { license }),
         generateReadme,
       })
-      if (!aliveRef.current) return
+      if (!stillCurrent()) return
       const value = unwrap<MarketPublishPreview>(res)
       if (!value) {
         setPreview(null)
@@ -451,21 +483,22 @@ export default function CommunityPublishModal({
       }
       setPreview(value)
       setConfirmedPublic(false)
-      if (!repoNameEditedRef.current && value.suggestedRepoName) {
+      if (!repoNameEditedRef.current && !repoName.trim() && value.suggestedRepoName) {
         setRepoName(value.suggestedRepoName)
       }
     } catch {
-      if (aliveRef.current) {
+      if (stillCurrent()) {
         setPreview(null)
         setConfirmedPublic(false)
         setPreviewError(t(locale, 'market.publish.previewError'))
       }
     } finally {
-      if (aliveRef.current) setScanning(false)
+      if (stillCurrent()) setScanning(false)
     }
   }
 
   const handlePublish = async () => {
+    if (publishInFlightRef.current) return
     if (
       !preview ||
       !preview.passed ||
@@ -476,6 +509,8 @@ export default function CommunityPublishModal({
     ) {
       return
     }
+    const session = sessionRef.current
+    publishInFlightRef.current = true
     setPublishing(true)
     setPublishError(null)
     setActionError(null)
@@ -493,7 +528,7 @@ export default function CommunityPublishModal({
         confirmHash: preview.packageHash,
         confirmed: true,
       })
-      if (!aliveRef.current) return
+      if (!isCurrentSession(session)) return
       const value = unwrap<MarketPublishResult>(res)
       if (!value) {
         setPublishError(
@@ -504,14 +539,25 @@ export default function CommunityPublishModal({
       setResult(value)
       onPublished?.()
     } catch {
-      if (aliveRef.current) setPublishError(t(locale, 'market.publish.publishError'))
+      if (isCurrentSession(session)) setPublishError(t(locale, 'market.publish.publishError'))
     } finally {
+      publishInFlightRef.current = false
       if (aliveRef.current) setPublishing(false)
     }
   }
 
+  const handleToggleAddToken = () => {
+    const next = !showAddToken
+    setShowAddToken(next)
+    setSaveTokenError(null)
+    if (!next) setNewTokenSecret('')
+  }
+
   const handleClose = () => {
+    sessionRef.current += 1
     loadSeqRef.current += 1
+    scanSeqRef.current += 1
+    verifySeqRef.current += 1
     setNewTokenSecret('')
     setSaveTokenError(null)
     onClose()
@@ -626,10 +672,7 @@ export default function CommunityPublishModal({
                   <Button
                     size="small"
                     disabled={savingToken}
-                    onClick={() => {
-                      setShowAddToken((current) => !current)
-                      setSaveTokenError(null)
-                    }}
+                    onClick={handleToggleAddToken}
                   >
                     {t(
                       locale,

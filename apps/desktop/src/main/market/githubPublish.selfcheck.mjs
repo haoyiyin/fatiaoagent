@@ -12,6 +12,7 @@
  * credential rejection and token redaction on network errors. Fully offline.
  */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -252,6 +253,237 @@ try {
     check('new repo result sets createdRepo true', result.createdRepo === true && result.repo === 'octocat/brand-new')
     check('ref 404 propagation retried then succeeded', refCalls === 2, refCalls)
     check('default topic attached on new repo', JSON.stringify(result.topics) === JSON.stringify(['fatiao-skill']), result.topics)
+  }
+
+  // ──────────────────────────────────────────────────────────────────────
+  // 2b. Existing public repository with no commits (409 empty-repo ref)
+  // ──────────────────────────────────────────────────────────────────────
+  {
+    const root = makeRoot('existing-empty')
+    const credentialId = seedCredential(root)
+    makeSkill(root, 'empty-skill')
+    const staged = stageAndScanForPublish(root, {
+      kind: 'skill',
+      slug: 'empty-skill',
+      generateReadme: false,
+    })
+    const confirmHash = staged.preview.packageHash
+    const previewFiles = staged.preview.files.map((f) => ({ path: f.path, sha256: f.sha256 }))
+    staged.cleanup()
+
+    const requests = []
+    const blobs = []
+    let treeBody = null
+    let commitBody = null
+    let createRefBody = null
+    let refLookups = 0
+    const mockFetch = async (url, init = {}) => {
+      const u = new URL(String(url))
+      const method = init.method ?? 'GET'
+      const body = init.body ? JSON.parse(init.body) : undefined
+      requests.push({ method, path: u.pathname, body })
+      if (method === 'GET' && u.pathname === '/user') return res(200, { login: 'octocat' })
+      if (method === 'GET' && u.pathname === '/repos/octocat/existing-empty') {
+        return res(200, { owner: { login: 'octocat' }, private: false, default_branch: 'main' })
+      }
+      if (method === 'GET' && u.pathname === '/repos/octocat/existing-empty/git/ref/heads/main') {
+        refLookups++
+        return res(409, { message: 'Git Repository is empty.' })
+      }
+      if (method === 'POST' && u.pathname === '/repos/octocat/existing-empty/git/blobs') {
+        blobs.push(body)
+        return res(201, { sha: `blob-${blobs.length}` })
+      }
+      if (method === 'POST' && u.pathname === '/repos/octocat/existing-empty/git/trees') {
+        treeBody = body
+        return res(201, { sha: 'tree-empty-existing' })
+      }
+      if (method === 'POST' && u.pathname === '/repos/octocat/existing-empty/git/commits') {
+        commitBody = body
+        return res(201, { sha: '9'.repeat(40) })
+      }
+      if (method === 'POST' && u.pathname === '/repos/octocat/existing-empty/git/refs') {
+        createRefBody = body
+        return res(201, { ref: body.ref, object: { sha: body.sha } })
+      }
+      if (method === 'PATCH' && u.pathname.includes('/git/refs/heads/')) {
+        return res(422, { message: 'should not patch a missing ref' })
+      }
+      if (method === 'GET' && u.pathname === '/repos/octocat/existing-empty/topics') {
+        return res(200, { names: [] })
+      }
+      if (method === 'PUT' && u.pathname === '/repos/octocat/existing-empty/topics') {
+        return res(200, { names: body.names })
+      }
+      return res(404, { message: 'not found' })
+    }
+
+    const result = await publishToGitHub(
+      root,
+      {
+        botId: 'default',
+        credentialId,
+        kind: 'skill',
+        slug: 'empty-skill',
+        repoName: 'existing-empty',
+        generateReadme: false,
+        confirmHash,
+        confirmed: true,
+      },
+      { fetch: mockFetch, apiBaseUrl: 'https://api.github.test', retryDelayMs: 0, sleep: async () => {} },
+    )
+    check(
+      'existing empty public repo publishes with a root commit',
+      result.createdRepo === false && result.repo === 'octocat/existing-empty' && result.branch === 'main' && result.commitSha === '9'.repeat(40) && result.fileCount === previewFiles.length,
+      result,
+    )
+    check('existing empty repo ref is read once (409 is terminal, not retried)', refLookups === 1, refLookups)
+    check(
+      'root commit omits parents (empty repo has no head)',
+      Boolean(commitBody) && commitBody.tree === 'tree-empty-existing' && commitBody.message === 'Publish skill empty-skill via Fatiao Agent' && (!('parents' in commitBody) || (Array.isArray(commitBody.parents) && commitBody.parents.length === 0)),
+      commitBody,
+    )
+    check(
+      'branch ref is created with POST /git/refs and no PATCH ref request',
+      JSON.stringify(createRefBody) === JSON.stringify({ ref: 'refs/heads/main', sha: '9'.repeat(40) }) && requests.every((r) => r.method !== 'PATCH' || !r.path.includes('/git/refs/heads/')),
+      { createRefBody, patches: requests.filter((r) => r.method === 'PATCH') },
+    )
+    check(
+      'tree file paths exactly match the preview manifest order',
+      Boolean(treeBody) && JSON.stringify(treeBody.tree.map((e) => e.path)) === JSON.stringify(previewFiles.map((f) => f.path)),
+      { tree: treeBody?.tree?.map((e) => e.path), preview: previewFiles.map((f) => f.path) },
+    )
+    check(
+      'uploaded blob bytes match every preview file sha256',
+      blobs.length === previewFiles.length &&
+        previewFiles.every((f, i) => {
+          const bytes = Buffer.from(blobs[i].content, 'base64')
+          const digest = createHash('sha256').update(bytes).digest('hex')
+          return blobs[i].encoding === 'base64' && digest === f.sha256
+        }),
+      { blobs: blobs.length, previewFiles: previewFiles.length },
+    )
+  }
+
+  // ──────────────────────────────────────────────────────────────────────
+  // 2c. Retry after a post-ref failure builds on the new branch head
+  // ──────────────────────────────────────────────────────────────────────
+  {
+    const root = makeRoot('retry-existing')
+    const credentialId = seedCredential(root)
+    makeSkill(root, 'retry-skill')
+    const staged = stageAndScanForPublish(root, {
+      kind: 'skill',
+      slug: 'retry-skill',
+      generateReadme: false,
+    })
+    const confirmHash = staged.preview.packageHash
+    const previewPaths = staged.preview.files.map((f) => f.path)
+    staged.cleanup()
+
+    let headSha = '1'.repeat(40)
+    let commits = 0
+    let topicsPuts = 0
+    const commitsBodies = []
+    const refPatches = []
+    const trees = []
+    const mockFetch = async (url, init = {}) => {
+      const u = new URL(String(url))
+      const method = init.method ?? 'GET'
+      const body = init.body ? JSON.parse(init.body) : undefined
+      if (method === 'GET' && u.pathname === '/user') return res(200, { login: 'octocat' })
+      if (method === 'GET' && u.pathname === '/repos/octocat/retry-repo') {
+        return res(200, { owner: { login: 'octocat' }, private: false, default_branch: 'main' })
+      }
+      if (method === 'GET' && u.pathname === '/repos/octocat/retry-repo/git/ref/heads/main') {
+        return res(200, { object: { sha: headSha } })
+      }
+      if (method === 'POST' && u.pathname === '/repos/octocat/retry-repo/git/blobs') {
+        return res(201, { sha: 'blob-retry' })
+      }
+      if (method === 'POST' && u.pathname === '/repos/octocat/retry-repo/git/trees') {
+        trees.push(body)
+        return res(201, { sha: `tree-retry-${trees.length}` })
+      }
+      if (method === 'POST' && u.pathname === '/repos/octocat/retry-repo/git/commits') {
+        commits++
+        commitsBodies.push(body)
+        return res(201, { sha: `${commits}`.repeat(40).slice(0, 40) })
+      }
+      if (method === 'PATCH' && u.pathname === '/repos/octocat/retry-repo/git/refs/heads/main') {
+        refPatches.push(body)
+        headSha = body.sha
+        return res(200, { object: { sha: body.sha } })
+      }
+      if (method === 'GET' && u.pathname === '/repos/octocat/retry-repo/topics') {
+        return res(200, { names: ['keep-topic'] })
+      }
+      if (method === 'PUT' && u.pathname === '/repos/octocat/retry-repo/topics') {
+        topicsPuts++
+        if (topicsPuts === 1) return res(500, { message: 'temporary topics failure' })
+        return res(200, { names: body.names })
+      }
+      return res(404, { message: 'not found' })
+    }
+    const args = {
+      botId: 'default',
+      credentialId,
+      kind: 'skill',
+      slug: 'retry-skill',
+      repoName: 'retry-repo',
+      generateReadme: false,
+      confirmHash,
+      confirmed: true,
+    }
+    await expectReject(
+      'first publish fails at topics after advancing the branch',
+      () =>
+        publishToGitHub(root, args, {
+          fetch: mockFetch,
+          apiBaseUrl: 'https://api.github.test',
+          retryDelayMs: 0,
+          sleep: async () => {},
+        }),
+      'E_MARKET_GITHUB_TOPICS_FAILED',
+    )
+    check(
+      'failed publish leaves the branch at the first commit and writes no published record',
+      headSha === '1'.repeat(40) &&
+        !readMarketPublishedMap(root)['skill:retry-skill'] &&
+        commits === 1,
+      { headSha, commits },
+    )
+    const retry = await publishToGitHub(root, args, {
+      fetch: mockFetch,
+      apiBaseUrl: 'https://api.github.test',
+      retryDelayMs: 0,
+      sleep: async () => {},
+    })
+    check(
+      'retry reads the advanced branch head and creates a second commit on top of it',
+      commits === 2 &&
+        commitsBodies[1].parents.length === 1 &&
+        commitsBodies[1].parents[0] === '1'.repeat(40) &&
+        commitsBodies[1].tree === 'tree-retry-2' &&
+        retry.branch === 'main' &&
+        retry.createdRepo === false,
+      { commits, secondCommit: commitsBodies[1], retry },
+    )
+    check(
+      'both attempts fast-forward without force and keep identical file manifests',
+      refPatches.length === 2 &&
+        refPatches.every((p) => p.force === false) &&
+        trees.length === 2 &&
+        JSON.stringify(trees[0].tree.map((e) => e.path)) === JSON.stringify(previewPaths) &&
+        JSON.stringify(trees[1].tree.map((e) => e.path)) === JSON.stringify(previewPaths),
+      { refPatches, tree0: trees[0]?.tree?.map((e) => e.path), previewPaths },
+    )
+    check(
+      'retry persists the second commit as the published record',
+      readMarketPublishedMap(root)['skill:retry-skill']?.commitSha === retry.commitSha &&
+        retry.commitSha === '2'.repeat(40),
+      readMarketPublishedMap(root)['skill:retry-skill'],
+    )
   }
 
   // ──────────────────────────────────────────────────────────────────────
