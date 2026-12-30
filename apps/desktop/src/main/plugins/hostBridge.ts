@@ -18,10 +18,63 @@ import { pathToFileURL } from 'node:url'
 // ── Types ──
 
 export type PluginLifecycleEvent = {
-  type: 'app-ready' | 'before-quit' | 'plugin-enabled' | 'plugin-disabled'
-  /** When set, deliver only to this pack; absent = broadcast (app-ready / before-quit). */
+  type:
+    | 'app-ready'
+    | 'before-quit'
+    | 'plugin-enabled'
+    | 'plugin-disabled'
+    | 'bot-deleted'
+    | 'bot-updated'
+    | 'bot-plugin-changed'
+  /** Set when the event concerns exactly one pack; absent = broadcast. */
   slug?: string
+  /** Set on bot-deleted / bot-updated / bot-plugin-changed. */
+  botId?: string
+  /** Set on bot-plugin-changed: the new per-bot enablement state. */
+  enabled?: boolean
 }
+
+// ── Channel adapters (plugin-provided) ─────────────────────────────────────
+
+/**
+ * The outbound hooks a channel plugin registers for the run lifecycle. They are
+ * slug-bound at the bridge: the host calls only the adapter registered under the
+ * session's channel id, and the pack only ever sees its own hooks.
+ */
+export interface PluginChannelHooks {
+  beforeAgentStart?: (hookCtx: Record<string, unknown>) => unknown | Promise<unknown>
+  messageEnd?: (hookCtx: Record<string, unknown>) => unknown | Promise<unknown>
+  toolStart?: (hookCtx: Record<string, unknown>) => unknown | Promise<unknown>
+  toolEnd?: (hookCtx: Record<string, unknown>) => unknown | Promise<unknown>
+  toolResult?: (hookCtx: Record<string, unknown>) => unknown | Promise<unknown>
+  agentSettled?: (hookCtx: Record<string, unknown>) => unknown | Promise<unknown>
+  approvalPrompt?: (hookCtx: Record<string, unknown>) => unknown | Promise<unknown>
+  approvalResolved?: (hookCtx: Record<string, unknown>) => unknown | Promise<unknown>
+}
+
+/**
+ * The protocol-agnostic channel surface a standalone IM pack registers through
+ * `bridge.registerChannel`. The host never knows QQ/Telegram/WeChat: it only
+ * exposes the adapter's prompt appendix, drains its hooks around a run and calls
+ * its `sendFile` for `channel.send_file`. Credentials stay inside the pack.
+ */
+export interface PluginChannelAdapter {
+  /** Short channel id, e.g. 'qq' | 'telegram' | 'wechat'. */
+  id: string
+  /** Optional system prompt appendix injected into runs originating from this channel. */
+  promptAppendix?: string
+  /** Run-lifecycle outbound delivery & approval hooks. */
+  hooks?: PluginChannelHooks
+  /** Outbound file sender invoked by host tool `channel.send_file`. */
+  sendFile?: (args: { path: string; caption?: string }, ctx: { sessionId: string }) => Promise<unknown>
+  /** Optional lookup for non-main-chat session context when explicit channelContext was omitted. */
+  sessionContext?: (sessionId: string) => Record<string, unknown> | null
+}
+
+const CHANNEL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
+
+/** Process-level channel registry: channel id → owning pack slug + adapter. */
+export const channelAdapters = new Map<string, { slug: string; adapter: PluginChannelAdapter }>()
 
 /**
  * Tool ctx an agent-seat (seat:'agent') tool receives as its second argument.
@@ -73,6 +126,10 @@ export type HostBridge = {
     handler: PluginIpcHandler,
   ): void
   registerService(name: string, fn: PluginServiceHandler): void
+  // Register this pack's IM channel adapter (protocol-agnostic). Validates the
+  // channel id and discloses the adapter only to host modules, never to other
+  // packs. Unloading/disabling the pack unregisters its adapter automatically.
+  registerChannel(adapter: PluginChannelAdapter): void
   registerRetrieval(fn: PluginRetrievalHandler): void
   onLifecycle(fn: PluginLifecycleHandler): void
   // Controlled host-services port (S7b). Packs CALL host functions through this
@@ -302,7 +359,7 @@ type HostServiceFn = (args: unknown, callerSlug?: string) => unknown | Promise<u
 // `plugin_<its own slug>`.
 // The allowlist stays ONE LINE per name on purpose: packPiExtensions.selfcheck's
 // S14 assertions match `HOST_SERVICE_ALLOWLIST[^\n]*'<name>'`.
-const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'memoryOps', 'completeOnce', 'modelStoreChanged', 'annotateMessage', 'agentCancel', 'toolApproval', 'setSessionTitle', 'saveProviderKey', 'providerKeyStatus'] as const
+const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'memoryOps', 'completeOnce', 'modelStoreChanged', 'annotateMessage', 'agentCancel', 'toolApproval', 'setSessionTitle', 'saveProviderKey', 'providerKeyStatus', 'botsList', 'botGet', 'channelApproval'] as const
 const hostServices = new Map<string, HostServiceFn>()
 
 // ── LLM host-service guard (runaway spend, TASK C) ──
@@ -527,6 +584,44 @@ export function createHostBridge(slug: string, _manifest: PluginManifest | null)
       })
     },
 
+    registerChannel(adapter) {
+      if (!adapter || typeof adapter !== 'object') {
+        throw new Error(`[hostBridge ${slug}] registerChannel requires an adapter object`)
+      }
+      const id = typeof adapter.id === 'string' ? adapter.id : ''
+      if (!CHANNEL_ID_RE.test(id)) {
+        throw new Error(
+          `[hostBridge ${slug}] invalid channel id (must match ${CHANNEL_ID_RE.source}): ${JSON.stringify(adapter.id)}`,
+        )
+      }
+      if (adapter.hooks !== undefined && (adapter.hooks === null || typeof adapter.hooks !== 'object')) {
+        throw new Error(`[hostBridge ${slug}] channel '${id}' hooks must be an object when present`)
+      }
+      if (adapter.sendFile !== undefined && typeof adapter.sendFile !== 'function') {
+        throw new Error(`[hostBridge ${slug}] channel '${id}' sendFile must be a function when present`)
+      }
+      if (
+        adapter.sessionContext !== undefined &&
+        typeof adapter.sessionContext !== 'function'
+      ) {
+        throw new Error(`[hostBridge ${slug}] channel '${id}' sessionContext must be a function when present`)
+      }
+      const existing = channelAdapters.get(id)
+      if (existing && existing.slug !== slug) {
+        throw new Error(
+          `[hostBridge ${slug}] channel '${id}' is already registered by pack '${existing.slug}'`,
+        )
+      }
+      channelAdapters.set(id, { slug, adapter })
+      // Idempotent re-registration by the same pack: the disposer below belongs
+      // to the latest adapter. Only delete when the entry still points at it.
+      const registered = channelAdapters.get(id)!.adapter
+      addDisposer(() => {
+        const cur = channelAdapters.get(id)
+        if (cur && cur.slug === slug && cur.adapter === registered) channelAdapters.delete(id)
+      })
+    },
+
     registerRetrieval(fn) {
       if (e.retrieval) {
         throw new Error(`[hostBridge ${slug}] retrieval already registered`)
@@ -605,6 +700,30 @@ export async function disposePackBackend(slug: string): Promise<void> {
     }
   }
   activePackBackends.delete(slug)
+}
+
+// ── Channel adapter accessors (host wiring) ────────────────────────────────
+
+/** The adapter registered for one channel id, or undefined (fail-closed). */
+export function getRegisteredChannelAdapter(
+  channelId: string,
+): PluginChannelAdapter | undefined {
+  const id = typeof channelId === 'string' ? channelId : ''
+  if (!id) return undefined
+  return channelAdapters.get(id)?.adapter
+}
+
+/** Every registered adapter, in registration order, with its owning slug. */
+export function listRegisteredChannelAdapters(): Array<{
+  slug: string
+  adapter: PluginChannelAdapter
+}> {
+  return [...channelAdapters.values()].map((entry) => ({ slug: entry.slug, adapter: entry.adapter }))
+}
+
+/** Test seam: forget every channel adapter (never used by production code). */
+export function clearRegisteredChannelAdaptersForTest(): void {
+  channelAdapters.clear()
 }
 
 // ── Agent hooks accessor (host wiring, plan §3) ──

@@ -859,6 +859,41 @@ export function setHostRuntimeHooks(hooks: typeof hostRuntimeHooks): void {
   hostRuntimeHooks = { ...hostRuntimeHooks, ...hooks }
 }
 
+/** Safe public bot metadata for a channel pack — never a soul, secret or model key. */
+function publicBotView(
+  dataRoot: string,
+  bot: { id: string; name: string },
+  callerSlug: string | undefined,
+  isEnabled: (dataRoot: string, slug: string, botId: string) => boolean,
+): { id: string; name: string; locale?: string; progressLevel?: string; pluginEnabled: boolean } {
+  const rec = bot as unknown as Record<string, unknown>
+  const view: {
+    id: string
+    name: string
+    locale?: string
+    progressLevel?: string
+    pluginEnabled: boolean
+  } = {
+    id: String(bot.id),
+    name: String(bot.name),
+    pluginEnabled: callerSlug ? isEnabled(dataRoot, callerSlug, bot.id) : true,
+  }
+  const locale = typeof rec.locale === 'string' ? rec.locale : ''
+  if (locale) view.locale = locale
+  // Field name preserved from the retired host registry (`progressLevelFor` →
+  // `progressLevel`); legacy records carried `replyProgress`.
+  const progress =
+    typeof rec.progressLevel === 'string'
+      ? rec.progressLevel
+      : typeof rec.replyProgress === 'string'
+        ? rec.replyProgress
+        : typeof rec.processMessageLevel === 'string'
+          ? rec.processMessageLevel
+          : ''
+  if (progress) view.progressLevel = progress
+  return view
+}
+
 export async function provideHostServices(): Promise<void> {
   const { runAgentGoal } = await import('./agent/runAgentGoal')
   const { ensureSessionDir, sessionBotId } = await import('./session/store')
@@ -1074,6 +1109,85 @@ export async function provideHostServices(): Promise<void> {
   provideHostService('providerKeyStatus', async (args, callerSlug) => {
     const { providerKeyStatus } = await import('./agent/credentials/providerKeyHost')
     return providerKeyStatus(args, callerSlug)
+  })
+  // ── Channel-pack host surface (Lane 1A) ──
+  // External IM channels are standalone Community Market plugins now. They need
+  // a SAFE bot directory (never a soul or credential) and the host approval bridge;
+  // retired `bots/channels/manager` is gone.
+  provideHostService('botsList', async (_args, callerSlug) => {
+    const { listBots } = await import('./bots/store')
+    const { isPluginEnabledForBot } = await import('./pluginsStore')
+    const dataRoot = getAutomationsDataRoot()
+    return listBots(dataRoot).map((bot) =>
+      publicBotView(dataRoot, bot, callerSlug, isPluginEnabledForBot),
+    )
+  })
+  provideHostService('botGet', async (args, callerSlug) => {
+    const a = (args && typeof args === 'object' ? args : {}) as { botId?: unknown }
+    const raw = typeof a.botId === 'string' ? a.botId.trim() : ''
+    if (!raw) return null
+    const { assertSafeBotId } = await import('./bots/types')
+    let botId: string
+    try {
+      botId = assertSafeBotId(raw)
+    } catch {
+      return null
+    }
+    const { getBot } = await import('./bots/store')
+    const { isPluginEnabledForBot } = await import('./pluginsStore')
+    const dataRoot = getAutomationsDataRoot()
+    const bot = getBot(dataRoot, botId)
+    return bot ? publicBotView(dataRoot, bot, callerSlug, isPluginEnabledForBot) : null
+  })
+  provideHostService('channelApproval', async (args) => {
+    const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>
+    const action = typeof a.action === 'string' ? a.action : ''
+    const approvals = await import('./bots/channels/approvalBridge')
+    const lookup = {
+      channel: typeof a.channel === 'string' ? a.channel : '',
+      botId: typeof a.botId === 'string' ? a.botId : '',
+      peerKey: typeof a.peerKey === 'string' ? a.peerKey : '',
+    }
+    const explicitSession = typeof a.sessionId === 'string' ? a.sessionId : ''
+    if (action === 'handleReply') {
+      const sessionId = explicitSession || approvals.findChannelApprovalSession(lookup)
+      if (!sessionId) return { handled: false }
+      return approvals.tryHandleChannelApprovalReply({
+        sessionId,
+        ...lookup,
+        text: typeof a.text === 'string' ? a.text : '',
+        ...(typeof a.locale === 'string' ? { locale: a.locale } : {}),
+      })
+    }
+    if (action === 'handleAction') {
+      const sessionId = explicitSession || approvals.findChannelApprovalSession(lookup)
+      if (!sessionId) return { handled: false }
+      return approvals.tryHandleChannelApprovalAction({
+        sessionId,
+        ...lookup,
+        ...(typeof a.callbackData === 'string' ? { callbackData: a.callbackData } : {}),
+        ...(typeof a.requestId === 'string' ? { requestId: a.requestId } : {}),
+        ...(typeof a.choice === 'string' ? { choice: a.choice as never } : {}),
+        ...(typeof a.reason === 'string' ? { reason: a.reason } : {}),
+        ...(typeof a.locale === 'string' ? { locale: a.locale } : {}),
+      })
+    }
+    if (action === 'setMessageMeta') {
+      const requestId = typeof a.requestId === 'string' ? a.requestId : ''
+      if (!requestId) throw new Error('channelApproval setMessageMeta requires requestId')
+      const meta =
+        a.meta && typeof a.meta === 'object' && !Array.isArray(a.meta)
+          ? (a.meta as Record<string, unknown>)
+          : {}
+      approvals.setChannelApprovalMessageMeta(requestId, meta)
+      return { ok: true }
+    }
+    if (action === 'hasPending') {
+      return { pending: approvals.hasPendingChannelApproval(lookup) }
+    }
+    throw new Error(
+      `channelApproval: unknown action '${action}' (expected handleReply | handleAction | setMessageMeta | hasPending)`,
+    )
   })
   // #177（用户决定）：主动消息（proactive）功能已删除，所以这里**不再**提供
   // `proactiveTick` —— automation pack 也不再每 30 分钟问一次「值不值得打扰」。

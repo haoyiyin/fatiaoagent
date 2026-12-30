@@ -10,7 +10,10 @@
  *  2. ipcSender/index: IPC senders with a URL must be the packaged renderer (or
  *     configured dev origin); main window navigation/webview attachment is
  *     guarded.
- *  3. WeChat login: only https: URLs may be stored or passed to openExternal.
+ *  3. Channel protocol code (WeChat login included) is no longer host code:
+ *     external IM channels live in standalone plugins, so no channel transport
+ *     directory may exist under bots/channels/. (The WeChat https-only login
+ *     gate now lives in channel-plugins/wechat-channel/backend.selfcheck.mjs.)
  *  4. darwinProfile: SBPL protected-path regexes match case variants on
  *     case-insensitive APFS.
  *  5. before-quit: workspace/desktopView teardown is awaited centrally by
@@ -232,40 +235,18 @@ try {
     )
   }
 
-  // ── 3. WeChat https-only login URL ───────────────────────────────────────
+  // ── 3. host channel protocol code is gone (Lane 1A) ─────────────────────
   {
-    const { assertSafeLoginUrl } = await import('./bots/channels/wechat/login.js')
-    const good = 'https://ilinkai.weixin.qq.com/verify?qrcode=abc'
-    check('WeChat https login URL accepted', assertSafeLoginUrl(good) === good)
-    for (const bad of [
-      'http://example.com/qr',
-      'file:///etc/passwd',
-      'smb://server/share/qr',
-      'javascript:alert(1)',
-      'custom-scheme://host/qr',
-      'not a url',
-      '',
-    ]) {
-      let err = null
-      try {
-        assertSafeLoginUrl(bad)
-      } catch (e) {
-        err = e
-      }
+    for (const dir of ['qq', 'telegram', 'wechat']) {
       check(
-        `WeChat rejects unsafe login URL: ${JSON.stringify(bad)}`,
-        err instanceof Error && typeof err.code === 'string' && err.code.startsWith('E_WECHAT_LOGIN_URL'),
+        `host channel protocol ${dir}/ is not bundled`,
+        !existsSync(join(HERE, 'bots', 'channels', dir)),
       )
     }
-    const loginSrc = read('bots/channels/wechat/login.js')
-    const wechatIndexSrc = read('bots/channels/wechat/index.js')
     check(
-      'login.js validates both initial and refreshed login URLs before storing',
-      (loginSrc.match(/assertSafeLoginUrl\(content\)/g) || []).length >= 2,
-    )
-    check(
-      'wechat index validates before shell.openExternal',
-      /assertSafeLoginUrl\(snap\.url\)[\s\S]{0,300}shell\.openExternal\(safeUrl\)/.test(wechatIndexSrc),
+      'host channel manager/registry are not present',
+      !existsSync(join(HERE, 'bots', 'channels', 'manager.ts')) &&
+        !existsSync(join(HERE, 'bots', 'channels', 'registry.js')),
     )
   }
 

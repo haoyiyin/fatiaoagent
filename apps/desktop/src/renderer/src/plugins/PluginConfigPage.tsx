@@ -216,9 +216,12 @@ function seedValues(detail: PluginDetail): PluginConfig {
 
 export default function PluginConfigPage({
   pluginId,
+  botId,
   onBack: onBackProp,
 }: {
   pluginId: string
+  /** Bot whose Plugins tab opened this page; omitted from global Plugins management. */
+  botId?: string
   onBack: () => void
 }): JSX.Element {
   const { message: msg } = App.useApp()
@@ -554,7 +557,11 @@ export default function PluginConfigPage({
               )
             })}
           </Space>          {detail?.slug ? (
-            <HostSlotOutlet name="plugin.config" opts={{ filterId: detail.slug }} />
+            <HostSlotOutlet
+              name="plugin.config"
+              owner={botId ? { botId } : undefined}
+              opts={{ filterId: detail.slug }}
+            />
           ) : null}
         </>
       )}

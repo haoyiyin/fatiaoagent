@@ -893,6 +893,51 @@ function earliestEntry(sessionId: string): ChannelApprovalEntry | null {
   return null
 }
 
+/** Routing facts a channel pack may send without knowing the host session id. */
+export interface ChannelApprovalLookupArgs {
+  channel?: string
+  botId?: string
+  peerKey?: string
+  /** Optional narrowing when the pack already knows the session. */
+  sessionId?: string
+}
+
+/**
+ * Resolve the host session id owning a channel approval from the routing facts.
+ * A channel pack receives `channel`/`account`/`peer` from its transport but not
+ * necessarily the host's session id, so the `channelApproval` host service can
+ * ask here instead. Returns '' when nothing matches (fail-closed).
+ */
+export function findChannelApprovalSession(args: ChannelApprovalLookupArgs): string {
+  const channel = String(args?.channel || '')
+  const botId = String(args?.botId || '')
+  const peerKey = String(args?.peerKey || '')
+  const sessionId = String(args?.sessionId || '')
+  for (const entry of entries.values()) {
+    if (sessionId && entry.sessionId !== sessionId) continue
+    if (channel && entry.channel !== channel) continue
+    if (botId && entry.botId !== botId) continue
+    if (peerKey && entry.peerKey !== peerKey) continue
+    return entry.sessionId
+  }
+  return ''
+}
+
+/**
+ * Is a host approval still pending for this channel conversation? Looks up the
+ * routing facts (and optionally the session id) and verifies the bridge's
+ * earliest entry IS the pending approval, so a stale/expired entry reads as
+ * `false`.
+ */
+export function hasPendingChannelApproval(args: ChannelApprovalLookupArgs): boolean {
+  const sessionId = findChannelApprovalSession(args)
+  if (!sessionId) return false
+  const entry = earliestEntry(sessionId)
+  if (!entry) return false
+  const pending = getPendingApprovalForSession(sessionId)
+  return !!pending && pending.requestId === entry.requestId
+}
+
 export function tryHandleChannelApprovalReply(
   args: ChannelApprovalReplyArgs,
 ): ChannelApprovalReplyResult {

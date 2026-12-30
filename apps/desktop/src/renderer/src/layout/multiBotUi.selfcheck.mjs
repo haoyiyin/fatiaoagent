@@ -176,10 +176,11 @@ check('2 the window Settings page is still reachable, from the rail', () => {
 })
 
 // ── 3. main stage: Bot Config ────────────────────────────────────────────────
-check('3 Bot Config has the seven product tabs, in order', () => {
+check('3 Bot Config has the six product tabs, in order', () => {
   // #265 — `plugins` sits beside `skills`: bot A toggling a pack must not move A's
   // neighbour B, so each tab paints the shared catalog through its own bot's switches.
-  assert.deepEqual([...cfg.BOT_CONFIG_TABS], ['general', 'memory', 'skills', 'plugins', 'cron', 'credentials', 'channels'])
+  // Channels moved to their standalone marketplace plugins, so the host tab is gone.
+  assert.deepEqual([...cfg.BOT_CONFIG_TABS], ['general', 'memory', 'skills', 'plugins', 'cron', 'credentials'])
   const labels = cfg.botConfigTabs().map((t) => t.labelKey)
   assert.deepEqual(labels, [
     'bot.tab.general',
@@ -188,7 +189,6 @@ check('3 Bot Config has the seven product tabs, in order', () => {
     'bot.tab.plugins',
     'bot.tab.cron',
     'bot.tab.credentials',
-    'bot.tab.channels',
   ])
 })
 
@@ -217,8 +217,8 @@ check('3 deleting the active bot lands on a surviving bot’s main chat (never a
   assert.equal(cfg.mainChatAfterBotDelete('bot_a', [{ id: 'bot_a' }, { id: 'bot_b' }]), 'main_bot_b')
 })
 
-check('3 the delete confirmation lists the real cascade (sessions/memory/skills/cron/channels/credentials)', () => {
-  assert.deepEqual([...cfg.DELETE_IMPACT_KEYS], ['sessions', 'memory', 'skills', 'cron', 'channels', 'credentials'])
+check('3 the delete confirmation lists the real cascade (sessions/memory/skills/cron/credentials)', () => {
+  assert.deepEqual([...cfg.DELETE_IMPACT_KEYS], ['sessions', 'memory', 'skills', 'cron', 'credentials'])
 })
 
 check('3 cron times are validated before they reach the automation pack', () => {

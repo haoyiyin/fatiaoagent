@@ -117,7 +117,6 @@ ok(notices.includes('licenses/'), 'THIRD_PARTY_NOTICES documents the bundled not
     ['tslib', 'THIRD_PARTY_NOTICES', 'tslib'],
     ['LibreOffice engine kit runtime closure', 'apps/desktop/scripts/stage-office-engine.mjs', 'collectRuntimeClosure'],
     ['open-slide', 'apps/desktop/src/main/artifact/tools.ts', '@open-slide/core'],
-    ['Project Nayuki QR Code Generator', 'apps/desktop/src/main/bots/channels/qr.js', 'nayuki'],
     ['@juicesharp/rpiv-todo', 'apps/desktop/src/main/agent/todo/envelope.ts', '@juicesharp/rpiv-todo'],
     ['Vercel Geist Font', 'THIRD_PARTY_NOTICES', 'geist-latin-wght-normal.woff2'],
     ['trycua/cua (cua-driver)', 'apps/desktop/resources/plugins/computer-use/backend.js', 'trycua/cua'],
@@ -141,12 +140,6 @@ ok(notices.includes('licenses/'), 'THIRD_PARTY_NOTICES documents the bundled not
 // 这些条目没有 package.json 可查，唯一证据就是随包文件本身 + 根声明。
 {
   const byName = new Map(OPEN_SOURCE_NOTICES.map((i) => [i.name, i]))
-
-  const qr = byName.get('Project Nayuki QR Code Generator')
-  ok(!!qr, 'the QR encoder is listed on the About page')
-  ok(qr.license === 'MIT', `the QR encoder carries the MIT licence (got ${qr && qr.license})`)
-  ok(/nayuki/i.test(notices), 'THIRD_PARTY_NOTICES names the Nayuki QR generator')
-  ok(/Copyright \(c\) Project Nayuki/.test(notices), 'THIRD_PARTY_NOTICES keeps the Nayuki copyright line')
 
   const rpiv = byName.get('@juicesharp/rpiv-todo')
   ok(!!rpiv, 'rpiv-todo is listed on the About page')

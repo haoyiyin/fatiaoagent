@@ -97,10 +97,9 @@ import { registerDesktopTools, registerChatReactionTools, registerMarketPublishT
 // (`bots/a2aIpc.ts`) plus the two agent tools.
 import { registerA2aTools } from './bots/a2a'
 import { registerA2aIpc } from './bots/a2aIpc'
-// #251 — the retired `agents` pack's channels are host code under `bots/channels/`.
-import { registerChannelsIpc } from './bots/channels/ipc'
-import { registerChannelTools } from './bots/channels/agentBridge'
-import { shutdownChannelManager } from './bots/channels/manager'
+// Lane 1A — external IM channels are standalone plugins. The host only owns the
+// protocol-agnostic bridge (channel adapters register through `hostBridge`).
+import { registerChannelTools, setChannelBridgeDataRoot } from './bots/channels/agentBridge'
 import {
   registerDesktopViewIpc,
   disposeDesktopView,
@@ -1006,7 +1005,10 @@ function bootstrap(): void {
     // allowlisted (Tier-1); every write goes through the approval gate, and
     // destructive actions fail closed on unattended runs.
     registerBotTools()
-    // #253 — external IM channel outbound file tool (`channel.send_file`).
+    // Lane 1A — external IM channel bridge (`channel.send_file`) + the data
+    // root it resolves relative paths against. The packs themselves are loaded
+    // by the plugin host and register through `bridge.registerChannel`.
+    setChannelBridgeDataRoot(() => dataRoot)
     registerChannelTools()
     // Route A — Community Market publish tools (`market.prepare_publish` /
     // `market.publish`, the latter behind a mandatory non-skippable human gate).
@@ -1163,12 +1165,6 @@ function bootstrap(): void {
     // a bot, so the bus has nothing to say until the registry (and `default`)
     // exists.
     registerA2aIpc(() => mainWindow, () => dataRoot)
-    // #251 — the retired `agents` pack's five channel adapters are host code now.
-    // One gateway per data root: it adopts a legacy pack install, then starts the
-    // enabled channel runtimes (fire-and-forget: a channel that cannot start must
-    // never keep the window from opening). `bots:delete` reaches the teardown
-    // through `bots/hooks.ts#disconnectChannels`.
-    registerChannelsIpc(() => mainWindow, () => dataRoot)
     // #254: the right sidebar is a live desktop viewport (observe / take over).
     registerDesktopViewIpc(() => mainWindow)
     // Slides workbench (PLAN §6): probe/open/close/getState + workspace:state
@@ -1374,9 +1370,6 @@ app.on('before-quit', (e) => {
             ),
             emitHostLifecycle({ type: 'before-quit' }).catch((err) =>
               console.error('[before-quit] lifecycle emit failed:', err),
-            ),
-            shutdownChannelManager().catch((err) =>
-              console.error('[before-quit] channel shutdown failed:', err),
             ),
           ]),
           delay(2500),

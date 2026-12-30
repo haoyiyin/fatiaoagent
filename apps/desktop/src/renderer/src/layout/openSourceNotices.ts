@@ -89,11 +89,6 @@ export const OPEN_SOURCE_NOTICES: readonly OssNotice[] = [
   // --- bundled third-party source that is *not* an npm dependency -------------------------
   // Ported verbatim into the host; the copyright line rides in THIRD_PARTY_NOTICES.
   {
-    name: 'Project Nayuki QR Code Generator',
-    license: 'MIT',
-    note: 'Copyright (c) Project Nayuki — qr.js is a plain-ESM port of the reference encoder (bot login QR codes)',
-  },
-  {
     name: '@juicesharp/rpiv-todo',
     license: 'MIT',
     note: 'Copyright (c) juicesharp — todo plugin response envelope + state reducer are ports of 2.4.0',
