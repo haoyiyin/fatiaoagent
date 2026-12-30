@@ -39,7 +39,7 @@ function resolveDesktopVersion(desktopRoot: string): string {
   } catch {
     // fall through to the pinned fallback
   }
-  return '3.6.6'
+  return '3.6.7'
 }
 
 function writeReadyFileAtomic(

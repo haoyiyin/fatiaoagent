@@ -99,7 +99,7 @@ export function setElectronRuntimeDataRoot(dataRoot: string): void {
 const runtimeShimConfig = {
   appPath: process.cwd(),
   isPackaged: process.env.FATIAO_WEB_PACKAGED === '1',
-  version: '3.6.6',
+  version: '3.6.7',
 }
 
 export function configureElectronRuntimeShim(opts: {
