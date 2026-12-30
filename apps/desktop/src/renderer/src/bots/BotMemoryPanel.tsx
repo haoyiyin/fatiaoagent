@@ -150,6 +150,7 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
   const factsSeqRef = useRef(0)
   const historySeqRef = useRef(0)
   const scheduleSeqRef = useRef(0)
+  const scheduleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const [tab, setTab] = useState<MemorySubTab>('core')
   const [loading, setLoading] = useState(true)
@@ -203,6 +204,10 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       seqRef.current++
       factsSeqRef.current++
       historySeqRef.current++
+      if (scheduleTimerRef.current !== null) {
+        clearTimeout(scheduleTimerRef.current)
+        scheduleTimerRef.current = null
+      }
     }
   }, [botId])
 
@@ -227,6 +232,10 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
     setHistoryFact(null)
     setHistoryRows([])
     scheduleSeqRef.current++
+    if (scheduleTimerRef.current !== null) {
+      clearTimeout(scheduleTimerRef.current)
+      scheduleTimerRef.current = null
+    }
     setScheduleSaving(false)
     setScheduleEnabled(true)
     setScheduleTime('03:00')
@@ -317,6 +326,18 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
     const unsubscribe = window.api.bots.onChanged((payload) => {
       if (!payload || payload.kind !== 'memory' || payload.botId !== botId) return
       if (!aliveRef.current) return
+      if (payload.action === 'bot.memory.schedule') {
+        if (scheduleTimerRef.current !== null) return
+        const seq = scheduleSeqRef.current
+        void window.api.bots
+          .memoryConsolidationStatus(botId)
+          .then((res) => {
+            if (!aliveRef.current || scheduleSeqRef.current !== seq) return
+            if ((res as { ok?: boolean })?.ok) setStatus(valueOf<BotConsolidationStatus>(res))
+          })
+          .catch(() => {})
+        return
+      }
       loadMain()
       loadFacts()
     })
@@ -400,6 +421,16 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
     } finally {
       if (aliveRef.current && seq === scheduleSeqRef.current) setScheduleSaving(false)
     }
+  }
+
+  const commitScheduleTime = (raw: string): void => {
+    if (scheduleTimerRef.current !== null) {
+      clearTimeout(scheduleTimerRef.current)
+      scheduleTimerRef.current = null
+    }
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(raw)) return
+    if (raw === (status?.schedule?.dailyAt ?? '03:00')) return
+    void updateSchedule({ dailyAt: raw })
   }
 
   const resolveSuggestion = async (id: number, decision: 'accept' | 'dismiss'): Promise<void> => {
@@ -682,23 +713,35 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
               checked={scheduleEnabled}
               loading={scheduleSaving}
               aria-label={t(locale, 'bot.memory.schedule.toggleAria')}
-              onChange={(checked) => void updateSchedule({ enabled: checked })}
+              onChange={(checked) => {
+                if (scheduleTimerRef.current !== null) {
+                  clearTimeout(scheduleTimerRef.current)
+                  scheduleTimerRef.current = null
+                }
+                void updateSchedule({ enabled: checked })
+              }}
             />
             <input
               type="time"
               className="ft-bot-memory-time"
               value={scheduleTime}
-              disabled={!scheduleEnabled || scheduleSaving}
+              disabled={!scheduleEnabled}
               aria-label={t(locale, 'bot.memory.schedule.timeAria')}
               onChange={(e) => {
                 const next = e.target.value
                 setScheduleTime(next)
-                if (
-                  /^([01]\d|2[0-3]):[0-5]\d$/.test(next) &&
-                  next !== (status?.schedule?.dailyAt ?? '03:00')
-                ) {
-                  void updateSchedule({ dailyAt: next })
+                if (scheduleTimerRef.current !== null) {
+                  clearTimeout(scheduleTimerRef.current)
+                  scheduleTimerRef.current = null
                 }
+                scheduleTimerRef.current = setTimeout(() => {
+                  scheduleTimerRef.current = null
+                  commitScheduleTime(next)
+                }, 500)
+              }}
+              onBlur={(e) => commitScheduleTime(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitScheduleTime(e.currentTarget.value)
               }}
             />
             {!scheduleEnabled ? (

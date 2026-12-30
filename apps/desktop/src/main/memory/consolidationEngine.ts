@@ -48,6 +48,8 @@ export const PROMOTE_MIN_SCORE = 0.72
 export const CORE_PRESSURE_RATIO = 0.85
 export const STALE_AGE_DAYS = 45
 export const REJECTION_COOLDOWN_DAYS = 30
+
+let _scheduleWriteSeq = 0
 export const MAX_CONSOLIDATION_LOG_ENTRIES = 50
 /** Default daily auto-consolidation time (local wall clock). */
 export const DEFAULT_CONSOLIDATION_DAILY_AT = '03:00'
@@ -223,7 +225,7 @@ export function writeConsolidationSchedule(
 
   mkdirSync(dir, { recursive: true })
   const file = join(dir, CONSOLIDATION_SCHEDULE_FILE)
-  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${++_scheduleWriteSeq}`
   try {
     writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
     renameSync(tmp, file)

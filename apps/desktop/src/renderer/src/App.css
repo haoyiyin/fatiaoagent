@@ -7050,7 +7050,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-size: 12px;
   line-height: 1.4;
   padding: 1px 6px;
-  min-width: 84px;
+  min-width: 112px;
   border: 1px solid var(--ft-border-color);
   border-radius: var(--ft-radius-sm);
   background: var(--ft-bg);

@@ -83,13 +83,22 @@ check('auto-consolidation schedule is interactive: Switch + <input type="time"> 
   assert.match(panelSrc, /checked=\{scheduleEnabled\}/, 'Switch must bind scheduleEnabled')
   assert.match(
     panelSrc,
-    /onChange=\{\(checked\) => void updateSchedule\(\{ enabled: checked \}\)\}/,
+    /void updateSchedule\(\{ enabled: checked \}\)/,
     'Switch must persist the enabled toggle',
   )
   assert.match(panelSrc, /type="time"/, 'missing native time input')
   assert.match(panelSrc, /className="ft-bot-memory-time"/, 'missing time input class')
-  assert.match(panelSrc, /disabled=\{!scheduleEnabled \|\| scheduleSaving\}/, 'time input must be disabled when the schedule is off/saving')
-  assert.match(panelSrc, /void updateSchedule\(\{ dailyAt: next \}\)/, 'time input must persist dailyAt')
+  const timeIdx = panelSrc.indexOf('type="time"')
+  const timeEnd = panelSrc.indexOf('/>', timeIdx)
+  assert.ok(timeIdx >= 0 && timeEnd > timeIdx, 'could not isolate <input type="time"> block')
+  const timeInput = panelSrc.slice(timeIdx, timeEnd + 2)
+  assert.match(timeInput, /disabled=\{!scheduleEnabled\}/, 'time input must be disabled only when the schedule is off')
+  assert.doesNotMatch(timeInput, /scheduleSaving/, 'time input must stay enabled while saving to preserve focus/popup')
+  assert.doesNotMatch(panelSrc, /disabled=\{!scheduleEnabled \|\| scheduleSaving\}/, 'time input must never disable on scheduleSaving')
+  assert.match(panelSrc, /const commitScheduleTime = \(raw: string\): void => \{/, 'missing commitScheduleTime helper')
+  assert.match(panelSrc, /void updateSchedule\(\{ dailyAt: raw \}\)/, 'commitScheduleTime must persist dailyAt')
+  assert.match(panelSrc, /onBlur=\{\(e\) => commitScheduleTime\(e\.currentTarget\.value\)\}/, 'time input must commit on blur')
+  assert.match(panelSrc, /setTimeout\(\(\) => \{[\s\S]*?commitScheduleTime\(next\)[\s\S]*?\}, 500\)/, 'time input must debounce commitScheduleTime')
   assert.match(panelSrc, /'bot\.memory\.schedule\.autoLabel'/, 'missing schedule label key')
   assert.match(panelSrc, /'bot\.memory\.schedule\.toggleAria'/, 'missing switch aria key')
   assert.match(panelSrc, /'bot\.memory\.schedule\.timeAria'/, 'missing time aria key')
@@ -107,6 +116,7 @@ check('auto-consolidation schedule is interactive: Switch + <input type="time"> 
   assert.match(timeRule[1], /background:\s*var\(--ft-bg\)/)
   assert.match(timeRule[1], /color:\s*var\(--ft-text\)/)
   assert.match(timeRule[1], /border:\s*1px solid var\(--ft-border-color\)/)
+  assert.match(timeRule[1], /min-width:\s*112px/, 'time input must be at least 112px wide to avoid Linux/12h glyph clipping')
   assert.match(panelSrc, /<ClockCircleOutlined \/>/, 'missing ClockCircleOutlined icon')
 })
 
@@ -163,7 +173,11 @@ const DYNAMIC_KEYS = [
 
 const usedKeys = new Set(DYNAMIC_KEYS)
 for (const src of [panelSrc, toolDisplaySrc]) {
-  for (const m of src.matchAll(/'(bot\.memory\.[A-Za-z0-9_.]+)'/g)) usedKeys.add(m[1])
+  for (const m of src.matchAll(/'(bot\.memory\.[A-Za-z0-9_.]+)'/g)) {
+    // `bot.memory.schedule` is the onChanged IPC action id, not a UI string.
+    if (m[1] === 'bot.memory.schedule') continue
+    usedKeys.add(m[1])
+  }
   for (const m of src.matchAll(/'(toolRow\.action\.fact[A-Za-z]+)'/g)) usedKeys.add(m[1])
 }
 assert.ok(usedKeys.size > 40, `expected many memory keys, found ${usedKeys.size}`)
