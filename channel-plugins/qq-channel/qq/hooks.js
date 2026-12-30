@@ -50,7 +50,6 @@ export const CHANNEL_APPENDIX = [
   '5. 工具被阻止时，用一句话告诉用户原因。',
 ].join('\n')
 
-const SESSION_CACHE_MS = 3000
 const PROGRESS_COALESCE_MS = 3000
 const REASON_MAX = 200
 
@@ -204,46 +203,35 @@ export function createHooks(host) {
     })
   }
 
-  const channelCache = new Map()
-
   /**
    * Resolves this session's QQ destination: the session record gives the bot id
    * and the peer; bots.json gives the credentials and the per-bot policies.
    * Returns null (→ nothing is sent) when the session is not a QQ session or the
    * bot has been deleted/disabled since the message arrived.
    *
-   * Cached per session for a moment, but the stamp is the bots.json mtime, so an
-   * edit (disable / delete / new secret) invalidates it on the very next call.
-   * Misses are never cached: a bot may be added right after a message arrives.
+   * Always read fresh: peers sharing the bot's main chat rewrite the SAME
+   * session file without touching bots.json, so a sessionId-only cache routed
+   * the next reply to the previous peer/msg_id.
    */
   function channelTarget(hookCtx) {
     const sid = hookCtx?.session?.sessionId
     if (!sid) return null
-    const now = Date.now()
-    const stamp = bots.botsFileMtime(host.dataDir)
-    const cached = channelCache.get(sid)
-    if (cached && cached.stamp === stamp && now - cached.at < SESSION_CACHE_MS) return cached.target
-    let target = null
     try {
       const session = sessionmap.readSession(host.dataDir, sid)
-      if (session && typeof session === 'object' && session.botId && session.peerId) {
-        const bot = bots.findBot(bots.readBots(host.dataDir), session.botId)
-        if (bot && bot.enabled !== false) {
-          target = {
-            session,
-            bot,
-            scope: session.scope === 'group' ? 'group' : 'c2c',
-            peer: String(session.peerId).replace(/^[ug]:/, ''),
-            msgId: String(session.lastMsgId || ''),
-            receivedAt: Number(session.lastInboundAt) || 0,
-          }
-        }
+      if (!session || typeof session !== 'object' || !session.botId || !session.peerId) return null
+      const bot = bots.findBot(bots.readBots(host.dataDir), session.botId)
+      if (!bot || bot.enabled === false) return null
+      return {
+        session,
+        bot,
+        scope: session.scope === 'group' ? 'group' : 'c2c',
+        peer: String(session.peerId).replace(/^[ug]:/, ''),
+        msgId: String(session.lastMsgId || ''),
+        receivedAt: Number(session.lastInboundAt) || 0,
       }
     } catch {
-      target = null
+      return null
     }
-    channelCache.set(sid, { at: now, stamp, target })
-    return target
   }
 
   /** Gateway ON + channel ON + this bot enabled with credentials. */

@@ -8,14 +8,22 @@
 // makes the migration run once per data root; a second call is a no-op so a
 // later user edit in the pack dir can never be clobbered by stale legacy files.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { bindAccount, isSafeAccountId, isSafeBotId, readBindings } from './lib/bindings.js'
 
 const MARKER = 'migrated-v1.json'
-const LEGACY_FILES = ['bots.json', 'config.json', 'session-ids.json', 'rooms.json', 'outbox.json']
-const LEGACY_DIRS = ['accounts']
+const LEGACY_FILES = [
+  'bots.json',
+  'config.json',
+  'session-ids.json',
+  'rooms.json',
+  'outbox.json',
+  'state.json',
+  'delivered.json',
+]
+const LEGACY_DIRS = ['accounts', 'sessions']
 
 function writeAtomic(file, content) {
   mkdirSync(dirname(file), { recursive: true })
@@ -47,7 +55,7 @@ function copyDirSkipExisting(srcDir, dstDir) {
     const dst = join(dstDir, ent.name)
     let st
     try {
-      st = statSync(src)
+      st = lstatSync(src)
     } catch {
       continue
     }
@@ -78,6 +86,33 @@ function readJsonSafe(file) {
 }
 
 /**
+ * The old combined store kept every channel's session contexts in one
+ * `<dataRoot>/bots/channels/sessions.json`. Partition this channel's rows into
+ * `<packDataDir>/sessions.json` without clobbering contexts already owned by
+ * the pack.
+ */
+function importSharedSessionContexts(root, pack, channel) {
+  const legacy = readJsonSafe(join(root, 'bots', 'channels', 'sessions.json'))
+  const legacySessions = legacy && typeof legacy.sessions === 'object' && !Array.isArray(legacy.sessions) ? legacy.sessions : {}
+  const currentFile = join(pack, 'sessions.json')
+  const current = readJsonSafe(currentFile)
+  const existing = current && typeof current.sessions === 'object' && !Array.isArray(current.sessions) ? current.sessions : {}
+  const next = { ...existing }
+  let importedContexts = 0
+  for (const [sid, rec] of Object.entries(legacySessions)) {
+    if (!/^[A-Za-z0-9._-]{1,128}$/.test(sid)) continue
+    if (!rec || typeof rec !== 'object' || rec.channel !== channel) continue
+    if (Object.prototype.hasOwnProperty.call(existing, sid)) continue
+    next[sid] = rec
+    importedContexts++
+  }
+  if (importedContexts > 0) {
+    writeAtomic(currentFile, JSON.stringify({ version: 1, sessions: next }, null, 2))
+  }
+  return importedContexts
+}
+
+/**
  * Runs the v1 legacy migration once (guarded by `<packDataDir>/migrated-v1.json`).
  * Returns a summary; never throws for malformed legacy files.
  */
@@ -102,7 +137,7 @@ export function migrateLegacyQqData({ dataRoot, packDataDir } = {}) {
       const dst = join(pack, name)
       if (!existsSync(src) || existsSync(dst)) continue
       try {
-        if (!statSync(src).isFile()) continue
+        if (!lstatSync(src).isFile()) continue
         copyFileAtomic(src, dst)
         copied.push(name)
       } catch {
@@ -114,7 +149,7 @@ export function migrateLegacyQqData({ dataRoot, packDataDir } = {}) {
       const dst = join(pack, name)
       if (!existsSync(src)) continue
       try {
-        if (!statSync(src).isDirectory()) continue
+        if (!lstatSync(src).isDirectory()) continue
         copyDirSkipExisting(src, dst)
         copied.push(`${name}/`)
       } catch {
@@ -122,6 +157,8 @@ export function migrateLegacyQqData({ dataRoot, packDataDir } = {}) {
       }
     }
   }
+
+  const importedContexts = importSharedSessionContexts(root, pack, 'qq')
 
   // Import host bindings where channel === 'qq' into the pack-local bindings file.
   // `<dataRoot>/bots/channels/bindings.json` stays untouched.
@@ -157,6 +194,7 @@ export function migrateLegacyQqData({ dataRoot, packDataDir } = {}) {
           legacyPresent,
           copied,
           importedBindings,
+          importedContexts,
         },
         null,
         2,
