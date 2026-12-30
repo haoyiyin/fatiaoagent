@@ -1,20 +1,21 @@
-// bots/channels/agentBridge.ts — the host-side bridge between the agent loop
-// and the five IM channel adapters.
+// bots/channels/agentBridge.ts — the protocol-agnostic host ↔ channel-plugin
+// bridge.
 //
-// The channel runtimes live in the main process and own the outbound
-// transports. The agent loop (inproc or sandboxed worker) only emits generic
-// AgentEvents. This module:
-//   * resolves the channel runtime owning a session context;
-//   * feeds the adapter's PORT B hooks (beforeAgentStart / messageEnd /
-//     toolStart / toolEnd / toolResult / agentSettled) in strict run order;
-//   * exposes that channel's prompt appendix (+ pending onboarding guidance)
-//     so both agent seats can append it to the system prompt;
-//   * registers the host `channel.send_file` tool that routes a file to the
-//     active channel's `tools['send-file']` for the current session.
+// External IM channels are NOT host features any more: QQ / Telegram / WeChat
+// live in standalone Community Market packs and hold their own transports,
+// credentials and account state. This module is the host half of the contract:
+//   * `registerChannel(adapter)` (hostBridge) publishes a pack's channel;
+//   * this bridge resolves the adapter owning a session context and feeds its
+//     PORT B hooks (beforeAgentStart / messageEnd / toolStart / toolEnd /
+//     toolResult / agentSettled / approvalPrompt / approvalResolved) in strict
+//     run order;
+//   * `channelPromptAppendixForSession` exposes the adapter's prompt appendix so
+//     both agent seats can append it to the system prompt;
+//   * `registerChannelTools` registers `channel.send_file`, routing a file to the
+//     active adapter's `sendFile` for the current session.
 //
-// Secrets never cross this boundary: hooks run in the host process (or in the
-// sandboxed worker's hook lookalike only when the pack itself runs there), and
-// the worker only receives the public prompt appendix string.
+// Secrets never cross this boundary: hook ctx carries only public session facts,
+// and the sandboxed worker receives the public prompt appendix string only.
 
 import { isAbsolute, resolve } from 'node:path'
 
@@ -24,11 +25,12 @@ import { getCurrentAgentSessionId } from '../../agent/runContext'
 import { getTool, register } from '../../tools/registry'
 import { resolveSessionCwd } from '../../session/store'
 import { isMainChatId } from '../../session/paths'
+import { getBot } from '../store'
 import {
-  channelOnboardingState,
-  currentManager,
-  type ChannelRuntimeLike,
-} from './manager'
+  getRegisteredChannelAdapter,
+  listRegisteredChannelAdapters,
+  type PluginChannelHooks,
+} from '../../plugins/hostBridge'
 import {
   buildChannelApprovalButtons,
   clearChannelApproval,
@@ -41,22 +43,6 @@ import {
   takeChannelApprovalMessageMeta,
 } from './approvalBridge'
 
-interface ChannelHooks {
-  beforeAgentStart?: (hookCtx: unknown) => unknown
-  messageEnd?: (hookCtx: unknown) => unknown
-  toolStart?: (hookCtx: unknown) => unknown
-  toolEnd?: (hookCtx: unknown) => unknown
-  toolResult?: (hookCtx: unknown) => unknown
-  agentSettled?: (hookCtx: unknown) => unknown
-  approvalPrompt?: (hookCtx: unknown) => unknown
-  approvalResolved?: (hookCtx: unknown) => unknown
-}
-
-interface ChannelRuntimeWithHooks extends ChannelRuntimeLike {
-  hooks?: ChannelHooks
-  tools?: Record<string, (args: unknown, ctx?: { sessionId?: string }) => unknown>
-}
-
 export interface ChannelRunObserver {
   active: boolean
   channel: string
@@ -66,42 +52,33 @@ export interface ChannelRunObserver {
   onSettled: () => Promise<void>
 }
 
-interface OnboardingGuidanceView {
-  locale?: string
-  question?: string
-  resolution?: string[]
+// ── Data root (for `channel.send_file` relative paths) ─────────────────────
+//
+// The host publishes its data root at boot (`main/index.ts`). A plain-node
+// harness falls back to the env var so `resolveSessionCwd` still works without
+// a ChannelManager (which no longer exists).
+
+let dataRootFor: () => string = () => process.env.FATIAO_DATA_ROOT ?? ''
+
+export function setChannelBridgeDataRoot(getter: () => string): void {
+  dataRootFor = getter
 }
 
-function onboardingGuidance(view: OnboardingGuidanceView): string {
-  const lines: string[] = []
-  const en = String(view.locale ?? '').trim().toLowerCase().startsWith('en')
-  const question = typeof view.question === 'string' ? view.question.trim() : ''
-  if (question) {
-    lines.push(
-      en
-        ? 'Onboarding for this bot is pending. Ask this ONE question in your reply, then wait for the user:'
-        : '这个 Bot 的新手引导还没完成。请在回复里只问下面这一个问题，然后等用户回答：',
-    )
-    lines.push(question)
+function channelBridgeDataRoot(): string {
+  try {
+    return String(dataRootFor() || '')
+  } catch {
+    return ''
   }
-  const resolution = Array.isArray(view.resolution)
-    ? view.resolution.filter((line): line is string => typeof line === 'string' && line.trim() !== '')
-    : []
-  if (resolution.length > 0) {
-    lines.push(en ? 'When the user answers, apply the matching instruction:' : '用户回答后按对应说明处理：')
-    lines.push(...resolution)
-  }
-  return lines.join('\n')
 }
 
 // ── Run-scoped active channel context ───────────────────────────────────────
 //
-// Channel conversations now share the Bot's main chat (`main` / `main_<botId>`)
-// with the desktop UI. A persisted channel record in `sessions.json` for that
-// id must NEVER activate channel hooks / prompt appendix / send_file for a
-// desktop run. The context is therefore scoped to the live channel run through
-// this in-memory map, while legacy non-main sessions keep their persisted
-// fallback.
+// Channel conversations share the Bot's main chat (`main` / `main_<botId>`) with
+// the desktop UI. A persisted channel record for that id must NEVER activate
+// channel hooks / prompt appendix / send_file for a desktop run. The context is
+// therefore scoped to the live channel run through this in-memory map, while
+// non-main sessions may still be resolved through a registered adapter.
 const activeChannelContexts = new Map<
   string,
   { token: symbol; ctx: Record<string, unknown> }
@@ -121,7 +98,12 @@ export function endActiveChannelContext(sessionId: string, token: symbol): void 
   if (active && active.token === token) activeChannelContexts.delete(sessionId)
 }
 
-function resolveSessionContext(
+/**
+ * The channel context for one session: explicit argument first, then the live
+ * run-scoped map, then a registered adapter's optional `sessionContext`.
+ * Desktop runs on a shared Bot main chat are always inert.
+ */
+export function resolveSessionContext(
   sessionId: string,
   explicitContext?: Record<string, unknown> | null,
 ): Record<string, unknown> | null {
@@ -131,50 +113,34 @@ function resolveSessionContext(
   // Shared Bot main chat: desktop runs must never inherit a persisted channel
   // record left behind by an earlier channel conversation.
   if (isMainChatId(sessionId)) return null
-  try {
-    const mgr = currentManager()
-    const ctx = mgr?.deps?.sessionContext?.(sessionId)
-    return ctx && typeof ctx === 'object' ? (ctx as Record<string, unknown>) : null
-  } catch {
-    return null
+  for (const { adapter } of listRegisteredChannelAdapters()) {
+    try {
+      const ctx = adapter.sessionContext?.(sessionId)
+      if (ctx && typeof ctx === 'object') return ctx
+    } catch {
+      /* a broken adapter lookup must not hide the others */
+    }
   }
+  return null
 }
 
 /**
  * The channel system-prompt appendix for one session, or '' for a non-channel
- * session / an uninitialised manager. Pending onboarding guidance is appended
- * while the bot is mid-onboarding. Fail-soft: never throws.
+ * session / no registered adapter. Fail-soft: never throws.
  */
 export function channelPromptAppendixForSession(
   sessionId: string,
-  botId?: string,
+  _botId?: string,
   explicitContext?: Record<string, unknown>,
 ): string {
   try {
-    const mgr = currentManager()
-    if (!mgr) return ''
     const sessionCtx = resolveSessionContext(sessionId, explicitContext)
     if (!sessionCtx) return ''
-    const ctx = sessionCtx
-    const channel = typeof ctx.channel === 'string' ? ctx.channel : ''
-    const mod = channel ? mgr.modules?.get(channel) : undefined
-    const parts: string[] = []
-    if (typeof mod?.promptAppendix === 'string' && mod.promptAppendix.trim() !== '') {
-      parts.push(mod.promptAppendix)
-    }
-    const resolvedBotId = String(botId || ctx.agentId || '').trim()
-    if (resolvedBotId) {
-      try {
-        const view = channelOnboardingState(resolvedBotId)
-        if (view && view.pending === true) {
-          const guidance = onboardingGuidance(view)
-          if (guidance) parts.push(guidance)
-        }
-      } catch {
-        /* onboarding state unavailable — keep the channel appendix */
-      }
-    }
-    return parts.join('\n\n')
+    const channel = typeof sessionCtx.channel === 'string' ? sessionCtx.channel : ''
+    if (!channel) return ''
+    const adapter = getRegisteredChannelAdapter(channel)
+    const appendix = adapter?.promptAppendix
+    return typeof appendix === 'string' && appendix.trim() !== '' ? appendix : ''
   } catch {
     return ''
   }
@@ -192,8 +158,29 @@ function noOpObserver(): ChannelRunObserver {
 }
 
 /**
- * Create a per-run observer bound to one session. A non-channel session, an
- * uninitialised manager or a runtime without hooks yields an inert observer.
+ * Progress level for a run's bot, preserving the retired host registry's
+ * mapping: bots report only the final result unless a record explicitly opts
+ * into progress (`progressLevel` / legacy `replyProgress`).
+ */
+function progressLevelForBot(bot: unknown): 'off' | 'chat' | 'verbose' {
+  if (!bot || typeof bot !== 'object') return 'off'
+  const rec = bot as Record<string, unknown>
+  const raw =
+    typeof rec.progressLevel === 'string'
+      ? rec.progressLevel
+      : typeof rec.replyProgress === 'string'
+        ? rec.replyProgress
+        : typeof rec.processMessageLevel === 'string'
+          ? rec.processMessageLevel
+          : ''
+  const value = raw.trim().toLowerCase()
+  if (value === 'chat' || value === 'verbose') return value
+  return 'off'
+}
+
+/**
+ * Create a per-run observer bound to one session. A non-channel session, no
+ * registered adapter or an adapter without hooks yields an inert observer.
  */
 export function createChannelRunObserver(opts: {
   sessionId: string
@@ -202,40 +189,31 @@ export function createChannelRunObserver(opts: {
   channelContext?: Record<string, unknown>
 }): ChannelRunObserver {
   try {
-    const mgr = currentManager()
-    if (!mgr) return noOpObserver()
     const sessionCtxRaw = resolveSessionContext(opts.sessionId, opts.channelContext)
     if (!sessionCtxRaw || typeof sessionCtxRaw !== 'object') return noOpObserver()
     const sessionCtx = sessionCtxRaw as Record<string, unknown>
     const channel = typeof sessionCtx.channel === 'string' ? sessionCtx.channel : ''
     if (!channel) return noOpObserver()
-    const runtime = mgr.runtimes?.get(channel) as ChannelRuntimeWithHooks | undefined
-    const hooks = runtime?.hooks
-    if (!runtime || !hooks || typeof hooks !== 'object') return noOpObserver()
+    const adapter = getRegisteredChannelAdapter(channel)
+    const hooks = adapter?.hooks as PluginChannelHooks | undefined
+    if (!adapter || !hooks || typeof hooks !== 'object') return noOpObserver()
 
     const agentId = String(sessionCtx.agentId || opts.botId || '').trim()
     let agent: unknown = null
-    try {
-      const getBot = (mgr.deps as { getBot?: (id: string) => unknown } | undefined)?.getBot
-      if (agentId && typeof getBot === 'function') agent = getBot(agentId) ?? null
-    } catch {
-      agent = null
-    }
-    if (agent === null && agentId) agent = { id: agentId }
-
-    const progressLevel = (): unknown => {
+    if (agentId) {
       try {
-        const fn = (mgr.deps as { progressLevelFor?: (a: unknown) => unknown } | undefined)?.progressLevelFor
-        return typeof fn === 'function' ? fn(agent) : undefined
+        agent = getBot(channelBridgeDataRoot(), agentId) ?? null
       } catch {
-        return undefined
+        agent = null
       }
+      if (agent === null) agent = { id: agentId }
     }
+    const progress = progressLevelForBot(agent)
 
     const makeHookCtx = (event?: Record<string, unknown>): Record<string, unknown> => ({
       session: { ...sessionCtx, sessionId: opts.sessionId },
       agent,
-      progress: progressLevel(),
+      progress,
       api: { cwd: opts.cwd || '', sessionId: opts.sessionId, seat: 'host' },
       ...(event !== undefined ? { event } : {}),
     })
@@ -452,6 +430,7 @@ const SendFileSchema = z.object({
 })
 
 const NOT_CHANNEL_MESSAGE = '当前会话不是外部渠道会话，无法通过渠道发送文件'
+const SEND_FILE_UNSUPPORTED = '当前渠道不支持发送文件'
 
 /** Idempotent host-tool registration for `channel.send_file`. */
 export function registerChannelTools(): void {
@@ -459,20 +438,17 @@ export function registerChannelTools(): void {
   register({
     name: 'channel.send_file',
     description:
-      '在当前外部渠道会话（QQ、Telegram、微信）里把本地文件发给当前聊天。仅渠道会话可用；桌面对话不可用。 / Send a local file to the current external IM channel chat. Only available in an external channel session.',
+      '在当前外部渠道会话里把本地文件发给当前聊天。仅渠道会话可用；桌面对话不可用。 / Send a local file to the current external IM channel chat. Only available in an external channel session.',
     schema: SendFileSchema,
     fn: async (args: unknown) => {
       const sessionId = getCurrentAgentSessionId()
       if (!sessionId) return { ok: false as const, message: NOT_CHANNEL_MESSAGE }
-      const mgr = currentManager()
-      if (!mgr) return { ok: false as const, message: NOT_CHANNEL_MESSAGE }
       const sessionCtx = resolveSessionContext(sessionId)
       const channel = typeof sessionCtx?.channel === 'string' ? sessionCtx.channel : ''
       if (!sessionCtx || !channel) return { ok: false as const, message: NOT_CHANNEL_MESSAGE }
-      const runtime = mgr.runtimes?.get(channel) as ChannelRuntimeWithHooks | undefined
-      const sendFile = runtime?.tools?.['send-file']
-      if (typeof sendFile !== 'function') {
-        return { ok: false as const, message: '当前渠道不支持发送文件' }
+      const adapter = getRegisteredChannelAdapter(channel)
+      if (typeof adapter?.sendFile !== 'function') {
+        return { ok: false as const, message: SEND_FILE_UNSUPPORTED }
       }
       let sendArgs = args
       const argsObj =
@@ -480,14 +456,20 @@ export function registerChannelTools(): void {
       const rawPath = typeof argsObj?.path === 'string' ? argsObj.path : ''
       if (rawPath && !isAbsolute(rawPath)) {
         try {
-          const cwd = resolveSessionCwd(sessionId, mgr.dataRoot)
-          if (cwd) sendArgs = { ...argsObj, path: resolve(cwd, rawPath) }
+          const dataRoot = channelBridgeDataRoot()
+          if (dataRoot) {
+            const cwd = resolveSessionCwd(sessionId, dataRoot)
+            if (cwd) sendArgs = { ...argsObj, path: resolve(cwd, rawPath) }
+          }
         } catch {
           /* keep the raw path on cwd resolution failure; the channel decides */
         }
       }
       try {
-        const result = await sendFile(sendArgs, { sessionId })
+        const result = await adapter.sendFile(
+          sendArgs as { path: string; caption?: string },
+          { sessionId },
+        )
         return { ok: true as const, value: result }
       } catch (error) {
         return {

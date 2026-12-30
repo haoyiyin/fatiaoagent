@@ -23,17 +23,16 @@
 //   5. audit            one line per mutation — ok, denied AND error — in
 //                       `<dataRoot>/bots/audit.jsonl`
 //
-// SECRETS. No tool here returns a channel token, a cookie or an API key. Channel
-// rows are rebuilt from an explicit field allowlist and then pass through
-// `channels/manager.ts#sanitize` (deny-by-key, recursive) — the same authority
-// the renderer channel UI uses, so a NEW secret field is dropped rather than
-// leaked. Free text (a soul) additionally has secret-SHAPED tokens redacted.
+// SECRETS. No tool here returns a channel token, a cookie or any API key. Channel
+// rows are owned by standalone channel packs now; this module only redacts
+// secret-SHAPED tokens inside free text (a soul) and strips secret-looking keys
+// from any value it forwards.
 //
 // ELECTRON-FREE. `botTools.selfcheck.mjs` drives this exact code under plain
-// node. The three things that need the app — the delete cascade hooks, the
-// automation pack's job store and the channel gateway — are injectable ports
-// (`setBotToolPorts`) whose defaults resolve them lazily, so neither the module
-// graph nor the selfcheck pays for them.
+// node. The things that need the app — the delete cascade hooks and the
+// automation pack's job store — are injectable ports (`setBotToolPorts`) whose
+// defaults resolve them lazily, so neither the module graph nor the selfcheck
+// pays for them.
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -50,7 +49,6 @@ import { isMainChatId } from '../session/paths'
 import { isSafeSlug, listSkills, removeSkill, setSkillEnabled, skillsRoot } from '../skillsStore'
 import { summarizeSoul } from './a2a'
 import { isBuiltinAvatarId } from './builtinAvatars'
-import { sanitize } from './channels/manager'
 import {
   E_BOT_DEFAULT_IMMUTABLE,
   E_BOT_LAST_ONE,
@@ -167,9 +165,37 @@ export function redactSecretText(text: string): string {
 }
 
 /**
+ * Secret detection for values that leave this module. Deny-by-key and
+ * recursive, so a NEW secret field is dropped rather than leaked. The host
+ * channel manager that owned this rule is gone; the bot tools keep it because
+ * a cross-bot payload must never echo a credential.
+ */
+const SECRET_KEY = /(^|_|-|\.)?(token|secret|password|passwd|credential|credentials|cookie|cookies|authorization|auth|apikey|api_key|privatekey|private_key|signature|nonce|salt|ciphertext|sessionkey|session_key|accesstoken|access_token|refresh|webhook)$/i
+const SAFE_METADATA_KEYS = new Set(['hasToken', 'hasSecret', 'hasAccount', 'tokenHint', 'appIdHint'])
+
+function isSecretKey(key: string): boolean {
+  const k = String(key)
+  if (SAFE_METADATA_KEYS.has(k)) return false
+  return SECRET_KEY.test(k)
+}
+
+function sanitize(value: unknown, depth = 0): unknown {
+  if (depth > 8) return undefined
+  if (value === null || value === undefined) return value
+  if (Array.isArray(value)) return value.map((item) => sanitize(item, depth + 1))
+  if (typeof value !== 'object') return value
+  const out: Record<string, unknown> = {}
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (isSecretKey(key)) continue
+    const clean = sanitize(raw, depth + 1)
+    if (clean !== undefined) out[key] = clean
+  }
+  return out
+}
+
+/**
  * Deep copy with every secret-looking KEY removed (`token`, `cookie`,
- * `apiKey`, `password`, …). `channels/manager.ts#sanitize` is the one authority
- * for that judgement — this is only the bot-tool entry point to it.
+ * `apiKey`, `password`, …). Never throws.
  */
 export function stripSecrets(value: unknown): unknown {
   return sanitize(value)
@@ -326,7 +352,6 @@ export type BotApprovalGate = (req: BotApprovalRequest) => BotApprovalDecision |
 export const DESTRUCTIVE_BOT_ACTIONS: ReadonlySet<string> = new Set([
   'bot.delete',
   'bot.memory.clear',
-  'bot.channels.unbind',
   'bot.sessions.clear_inactive_sessions',
 ])
 
@@ -423,35 +448,10 @@ export interface BotCronPort {
   remove(id: string): Promise<boolean>
 }
 
-export interface BotChannelAccountView {
-  id: string
-  label: string
-  enabled: boolean
-  connected: boolean
-  state: string
-  brand: string
-}
-
-export interface BotChannelSummary {
-  bound: boolean
-  channel: string
-  accountId: string
-  enabled: boolean
-  connected: boolean
-  accountCount: number
-  accounts: BotChannelAccountView[]
-}
-
-export interface BotChannelsPort {
-  status(botId: string): Promise<BotChannelSummary>
-  unbind(botId: string): Promise<unknown>
-}
-
 export interface BotToolPorts {
   /** Ordered cascade deletion (`lifecycle.deleteBot` + the real hooks). */
   deleteBot?: (dataRoot: string, botId: string) => Promise<DeleteBotResult>
   cron?: BotCronPort
-  channels?: BotChannelsPort
 }
 
 let ports: BotToolPorts = {}
@@ -482,46 +482,6 @@ async function defaultDeleteBot(dataRoot: string, botId: string): Promise<Delete
   return cascadeDeleteBot(dataRoot, botId, deps)
 }
 
-/** Rebuild one channel row from an EXPLICIT field list — never a spread. */
-function channelSummary(raw: unknown): BotChannelSummary {
-  const row = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-  const accounts = Array.isArray(row.accounts) ? (row.accounts as unknown[]) : []
-  const out: BotChannelAccountView[] = []
-  for (const account of accounts) {
-    if (!account || typeof account !== 'object') continue
-    const a = stripSecrets(account) as Record<string, unknown>
-    out.push({
-      id: typeof a.id === 'string' ? a.id : '',
-      label: typeof a.label === 'string' ? a.label : '',
-      enabled: a.enabled === true,
-      connected: a.connected === true,
-      state: typeof a.state === 'string' ? a.state : '',
-      brand: typeof a.brand === 'string' ? a.brand : '',
-    })
-  }
-  return {
-    bound: row.bound === true,
-    channel: typeof row.channel === 'string' ? row.channel : '',
-    accountId: typeof row.accountId === 'string' ? row.accountId : '',
-    enabled: row.enabled === true,
-    connected: row.connected === true,
-    accountCount: out.length,
-    accounts: out,
-  }
-}
-
-const managerChannelsPort: BotChannelsPort = {
-  async status(botId) {
-    const manager = await import('./channels/manager')
-    return channelSummary(manager.channelStatusForBot(botId))
-  },
-  async unbind(botId) {
-    const manager = await import('./channels/manager')
-    const result = await manager.unbindBotChannel(botId)
-    return stripSecrets(result)
-  },
-}
-
 const automationCronPort: BotCronPort = createHostBotCronPort()
 
 function cronPort(): BotCronPort {
@@ -531,10 +491,6 @@ function cronPort(): BotCronPort {
 /** The live cron store seam (host IPC uses the same port as `bot.cron`). */
 export function getBotCronPort(): BotCronPort {
   return cronPort()
-}
-
-function channelsPort(): BotChannelsPort {
-  return ports.channels ?? managerChannelsPort
 }
 
 // ── Runtime state (quotas) ──────────────────────────────────────────────────
@@ -670,7 +626,6 @@ export interface BotListRow {
   defaultModel: { providerId: string; modelId: string } | null
   skills: { count: number; names: string[] }
   cron: { count: number; names: string[]; available: boolean }
-  channels: BotChannelSummary
 }
 
 export interface BotDetail extends BotListRow {
@@ -688,14 +643,6 @@ async function summariseCron(botId: string): Promise<{ jobs: BotCronJobView[]; a
     // A disabled / not-yet-loaded automation pack is not an error: the bot has
     // no scheduled work, and saying so honestly beats failing the listing.
     return { jobs: [], available: false }
-  }
-}
-
-async function summariseChannels(botId: string): Promise<BotChannelSummary> {
-  try {
-    return await channelsPort().status(botId)
-  } catch {
-    return { bound: false, channel: '', accountId: '', enabled: false, connected: false, accountCount: 0, accounts: [] }
   }
 }
 
@@ -724,7 +671,6 @@ async function botListRowFor(dataRoot: string, bot: BotRecord): Promise<BotListR
     defaultModel: bot.defaultModel ?? null,
     skills: { count: skills.length, names: skills.slice(0, 50).map((s) => s.slug) },
     cron: { count: cron.jobs.length, names: cron.jobs.slice(0, 50).map((j) => j.name ?? j.id), available: cron.available },
-    channels: await summariseChannels(bot.id),
   }
   if (bot.avatar) row.avatar = bot.avatar
   return row
@@ -942,10 +888,6 @@ const CronArgsSchema = z
     schedule: ScheduleSchema.optional(),
     enabled: z.boolean().optional(),
   })
-  .strict()
-
-const ChannelsArgsSchema = z
-  .object({ botId: BotIdSchema, action: z.enum(['status', 'unbind']) })
   .strict()
 
 const SessionsArgsSchema = z
@@ -1419,40 +1361,6 @@ async function opCron(ctx: BotToolCtx, args: z.infer<typeof CronArgsSchema>): Pr
   return unknownAction('bot.cron', action)
 }
 
-// ── Channels ────────────────────────────────────────────────────────────────
-
-async function opChannels(ctx: BotToolCtx, args: z.infer<typeof ChannelsArgsSchema>): Promise<unknown> {
-  const bot = await requireBot(ctx.dataRoot, args.botId)
-  const port = channelsPort()
-  if (args.action === 'status') {
-    return { botId: bot.id, channel: await port.status(bot.id) }
-  }
-  if (args.action === 'unbind') {
-    const current = await port.status(bot.id)
-    const result = await mutate(
-      ctx,
-      {
-        toolName: 'bot.channels',
-        action: 'bot.channels.unbind',
-        targetBotId: bot.id,
-        summary: `unbind bot "${bot.name}" from ${current.channel || 'its channel'}`,
-        kind: 'channels',
-      },
-      async () => {
-        await confirmDestructiveAction(ctx, {
-          toolName: 'bot.channels',
-          action: 'bot.channels.unbind',
-          targetBotId: bot.id,
-          summary: `Unbind bot "${bot.name}" from ${current.channel || 'its channel'} and delete the stored channel credentials (the bot stops receiving messages there).`,
-        })
-        return port.unbind(bot.id)
-      },
-    )
-    return { botId: bot.id, unbind: result, channel: await port.status(bot.id) }
-  }
-  return unknownAction('bot.channels', args.action)
-}
-
 // ── Sessions ────────────────────────────────────────────────────────────────
 
 async function opSessions(ctx: BotToolCtx, args: z.infer<typeof SessionsArgsSchema>): Promise<unknown> {
@@ -1602,13 +1510,6 @@ export const BOT_TOOL_SPECS: readonly BotToolSpec[] = [
       'Manage ONE bot’s scheduled tasks (the automation pack’s own job store), actions: list | create | update | set_enabled | trigger | delete. Rows are scoped to the target bot; a job that belongs to another bot is refused.',
     schema: CronArgsSchema,
     run: (ctx, args) => opCron(ctx, args as z.infer<typeof CronArgsSchema>),
-  },
-  {
-    name: 'bot.channels',
-    description:
-      'Inspect or unbind ONE bot’s external channel. status returns the channel, account ids and live flags with EVERY token/cookie/secret stripped. unbind is DESTRUCTIVE (it deletes the stored channel credentials) and needs a human approval; unattended runs get E_BOT_APPROVAL_UNATTENDED.',
-    schema: ChannelsArgsSchema,
-    run: (ctx, args) => opChannels(ctx, args as z.infer<typeof ChannelsArgsSchema>),
   },
   {
     name: 'bot.sessions',

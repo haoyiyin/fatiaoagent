@@ -622,10 +622,11 @@ export const RETIRED_BUNDLED_SLUGS: ReadonlySet<string> = new Set([
   'decisions',
   'phone',
   'feishu-channel',
-  'qq-channel',
+  // `qq-channel`, `telegram-channel` and `wechat-channel` are ACTIVE standalone
+  // Community Market plugins (Lane 1A). They are NOT retired and must never be
+  // tombstoned or parked here: `retireBundledSlugs` would rename their install
+  // aside and the channel would disappear for existing users.
   'signal-channel',
-  'telegram-channel',
-  'wechat-channel',
   'clipboard',
   'notify',
   'jev',

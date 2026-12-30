@@ -109,7 +109,6 @@ const slugs = readdirSync(PACKS_DIR, { withFileTypes: true })
 assert(slugs.length > 0, 'no packs found under resources/plugins')
 
 const pythonenvHashes = new Map()
-const filekeyHashes = new Map()
 const workers = []
 
 for (const slug of slugs) {
@@ -208,136 +207,19 @@ check('pythonenv.mjs copies are byte-identical', () => {
   assert(unique.size <= 1, `drifted copies: ${[...pythonenvHashes.entries()].map(([s, h]) => `${s}=${h.slice(0, 8)}`).join(', ')}`)
 })
 
-check('filekey.js and qr.js exist exactly once, at the host channels root', () => {
-  // The five channel packs each carried their own copy, then the `agents` pack
-  // kept ONE of each at its root. Since #251 both files live in the HOST:
-  // `src/main/bots/channels/<filekey|qr>.js`, and the adapters import
-  // `../filekey.js` / `../qr.js`. A second copy is what re-introduced the
-  // double-send / drifted QR encoder in the pack era.
-  const found = []
-  const walkPack = (dir, rel) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name === 'node_modules' || entry.name === 'data') continue
-      const abs = join(dir, entry.name)
-      const relPath = rel ? `${rel}/${entry.name}` : entry.name
-      if (entry.isDirectory()) walkPack(abs, relPath)
-      else if (entry.name === 'filekey.js' || entry.name === 'qr.js') found.push(relPath)
+check('channel packs are not bundled in the desktop resources', () => {
+  // Lane 1A: external IM channels are standalone Community Market packs. The
+  // desktop bundle ships the protocol-agnostic host bridge only, so neither a
+  // channel pack directory nor a host filekey/qr helper may come back here.
+  for (const slug of ['telegram-channel', 'wechat-channel', 'qq-channel', 'feishu-channel', 'signal-channel']) {
+    if (existsSync(join(PACKS_DIR, slug))) {
+      throw new Error(`channel pack '${slug}' must not be bundled under resources/plugins`)
     }
   }
-  walkPack(CHANNELS_DIR, '')
-  assert(
-    JSON.stringify(found.sort()) === JSON.stringify(['filekey.js', 'qr.js']),
-    `the host channels dir must ship exactly one filekey.js + one qr.js at its root (found: ${found.join(', ') || 'none'})`,
-  )
-  const seenFilekeys = [...readdirSync(PACKS_DIR, { withFileTypes: true })]
-    .filter((entry) => entry.isDirectory() && existsSync(join(PACKS_DIR, entry.name, 'filekey.js')))
-    .map((entry) => entry.name)
-  assert(
-    seenFilekeys.length === 0,
-    `no pack may ship its own filekey.js any more (found: ${seenFilekeys.join(', ')})`,
-  )
-  for (const channel of ['wechat', 'telegram', 'qq']) {
-    const dir = join(CHANNELS_DIR, channel)
-    const consumers = readdirSync(dir).filter((n) => n.endsWith('.js'))
-    const usesFilekey = consumers.some((n) => /from '(\.\.\/)+filekey\.js'/.test(readFileSync(join(dir, n), 'utf8')))
-    assert(usesFilekey, `${channel}: no adapter imports the shared filekey.js`)
-  }
-})
-
-// The helper itself: the dedupe key must fold `./` segments and symlinks so a
-// relative `artifact.import` and an absolute `MEDIA:` line collide. One copy is
-// exercised here; the single-copy guard above keeps it that way.
-const { absoluteFilePath, canonicalFilePath } = await import(pathToFileURL(join(CHANNELS_DIR, 'filekey.js')).href)
-// The SEND path must be absolute (a relative one only resolves when the process
-// cwd is the session cwd — true in the sandbox seat, not in the inproc seat), but
-// it must NOT be realpath-folded: logs, jail checks and outbox entries should show
-// the path as it is spelled on disk (macOS /var vs /private/var).
-check('filekey.js resolves the send path without folding symlinks', () => {
-  const base = mkdtempSync(join(tmpdir(), 'fatiao-filekey-'))
-  try {
-    writeFileSync(join(base, 'note.md'), 'x')
-    const rel = absoluteFilePath('note.md', base)
-    assert(isAbsolute(rel) && rel.endsWith('note.md'), `relative path resolved for the send (${rel})`)
-    assert(rel === join(base, 'note.md'), 'the resolved spelling is kept (no realpath fold)')
-    const abs = join(base, 'note.md')
-    assert(absoluteFilePath(abs, base) === abs, 'an absolute path is passed through untouched')
-    assert(absoluteFilePath('', base) === '', 'no path means no send')
-  } finally {
-    rmSync(base, { recursive: true, force: true })
-  }
-})
-check('filekey.js folds ./ segments and symlinks', () => {
-  const base = mkdtempSync(join(tmpdir(), 'fatiao-filekey-'))
-  try {
-    const abs = join(base, 'note.md')
-    writeFileSync(abs, 'x')
-    const rel = canonicalFilePath('note.md', base)
-    assert(rel.endsWith('note.md'), `relative path resolves under the base (${rel})`)
-    assert(rel === canonicalFilePath(abs, base), 'relative and absolute spellings fold')
-    assert(rel === canonicalFilePath('./note.md', base), './ segments fold')
-    try {
-      const link = join(base, 'link.md')
-      symlinkSync(abs, link)
-      assert(canonicalFilePath(link, base) === rel, 'a symlink folds to its target')
-    } catch {
-      /* symlink creation can be denied on some Windows setups: skip that probe */
+  for (const file of ['manager.ts', 'registry.js', 'staticChannels.ts', 'filekey.js', 'qr.js']) {
+    if (existsSync(join(CHANNELS_DIR, file))) {
+      throw new Error(`retired host channel file '${file}' must not return to bots/channels/`)
     }
-    assert(canonicalFilePath('', base) === '', 'no path means no key')
-  } finally {
-    rmSync(base, { recursive: true, force: true })
-  }
-})
-
-// The harder foldings the first pass missed: a basename-keyed dedupe would drop
-// a genuine file; macOS realpath() keeps the asked-for case on a case-insensitive
-// volume; a file replaced between import and flush must keep its key (a content
-// key would re-send).
-check('filekey.js folds case on case-insensitive volumes and keeps basenames distinct', () => {
-  const base = mkdtempSync(join(tmpdir(), 'fatiao-filekey-'))
-  try {
-    mkdirSync(join(base, 'a'))
-    mkdirSync(join(base, 'b'))
-    mkdirSync(join(base, 'sub'))
-    writeFileSync(join(base, 'a', 'note.md'), 'a')
-    writeFileSync(join(base, 'b', 'note.md'), 'b')
-    writeFileSync(join(base, '我的 报告.md'), 'cjk')
-    assert(
-      canonicalFilePath('a/note.md', base) !== canonicalFilePath('b/note.md', base),
-      'same basename in different dirs must not collapse',
-    )
-    assert(
-      canonicalFilePath('./我的 报告.md', base) === canonicalFilePath('我的 报告.md', base),
-      'CJK/space path folds across spellings',
-    )
-    try {
-      symlinkSync(join(base, 'sub'), join(base, 'linkdir'))
-      writeFileSync(join(base, 'sub', 'f.txt'), 's')
-      assert(
-        canonicalFilePath(join(base, 'linkdir', 'f.txt'), base) === canonicalFilePath(join(base, 'sub', 'f.txt'), base),
-        'a symlinked directory folds to its target',
-      )
-    } catch {
-      /* symlink creation can be denied on some Windows setups: skip that probe */
-    }
-    // Replacement between the import and the flush: same path, new content.
-    const abs = join(base, 'sub', 'f.txt')
-    const before = canonicalFilePath(abs, base)
-    writeFileSync(abs, 'REPLACED')
-    assert(canonicalFilePath(abs, base) === before, 'a replaced file keeps its key (path identity, not content)')
-    // A Windows-style string must never accidentally fold onto a POSIX file.
-    assert(
-      canonicalFilePath('C:\\Users\\example\\note.md', base) !== before,
-      'a Windows-style path is not folded onto a POSIX file on this host',
-    )
-    // Case-only variant: fold only when the volume really is case-insensitive.
-    writeFileSync(join(base, 'report.md'), 'r')
-    const report = canonicalFilePath(join(base, 'report.md'), base)
-    const ci = existsSync(join(base, 'REPORT.md'))
-    const upper = canonicalFilePath(join(base, 'REPORT.md'), base)
-    if (ci) assert(upper === report, 'case-insensitive volume: REPORT.md folds onto report.md')
-    else assert(upper !== report, 'case-sensitive volume: REPORT.md stays a distinct key')
-  } finally {
-    rmSync(base, { recursive: true, force: true })
   }
 })
 

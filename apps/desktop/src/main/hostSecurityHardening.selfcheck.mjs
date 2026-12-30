@@ -108,10 +108,10 @@ const quitBlock = quitStart >= 0 ? indexSrc.slice(quitStart) : ''
 const raceMatch = quitBlock.match(
   /await Promise\.race\(\[\s*Promise\.allSettled\(\[([\s\S]*?)\]\),\s*delay\(2500\),\s*\]\)/,
 )
-check('A6 before-quit bounded-awaits lifecycle emit + channel shutdown',
-  !!raceMatch &&
-    /emitHostLifecycle\(\{\s*type:\s*'before-quit'\s*\}\)/.test(raceMatch[1]) &&
-    /shutdownChannelManager\(\)/.test(raceMatch[1]))
+check('A6 before-quit bounded-awaits the lifecycle emit',
+  !!raceMatch && /emitHostLifecycle\(\{\s*type:\s*'before-quit'\s*\}\)/.test(raceMatch[1]))
+check('A6 the retired host channel manager is gone (Lane 1A)',
+  !/shutdownChannelManager/.test(quitBlock))
 check('A6 before-quit no longer fire-and-forgets lifecycle/channel shutdown',
   !/void\s+emitHostLifecycle\(\{\s*type:\s*'before-quit'\s*\}\)/.test(quitBlock) &&
     !/void\s+shutdownChannelManager\(\)/.test(quitBlock))

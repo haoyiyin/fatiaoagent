@@ -17,7 +17,7 @@
 //      matching desktop receipt.
 
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -37,9 +37,8 @@ const policy = await import('../../agent/approvalPolicy.ts')
 const mem = await import('../../agent/approvalMemory.ts')
 const askUi = await import('../../agent/askUserUi.ts')
 const vaultUi = await import('../credentials/vaultPromptUi.ts')
-const manager = await import('./manager.ts')
 const bridge = await import('./agentBridge.ts')
-const qqHooksModule = await import(pathToFileURL(join(HERE, 'qq', 'hooks.js')).href)
+const hostBridge = await import('../../plugins/hostBridge.ts')
 
 let pass = 0
 let fail = 0
@@ -744,98 +743,116 @@ try {
     assert.equal(approvalBridge.takeChannelApprovalMessageMeta('req-reset'), undefined, 'reset must clear side map')
   })
 
+  await check('C11 findChannelApprovalSession / hasPendingChannelApproval back the channelApproval host service', async () => {
+    resetApproval()
+    const SID = 's-lookup'
+    approvalUi.beginApprovalRunContext(SID, 'run-lookup', () => {})
+    const pendingPromise = approvalUi.requestUserApproval({
+      sessionId: SID,
+      runId: 'run-lookup',
+      toolName: 'bash',
+      title: 'Lookup',
+      command: 'ls',
+      description: 'selfcheck',
+      allowSession: true,
+      allowPermanent: true,
+    })
+    await tick()
+    const request = approvalUi.getPendingApprovalForSession(SID)
+    assert.ok(request, 'pending approval missing')
+    approvalBridge.registerChannelApproval({
+      sessionId: SID,
+      channel: 'qq',
+      botId: 'acc1',
+      peerKey: 'peer-1',
+      request,
+    })
+
+    assert.equal(
+      approvalBridge.findChannelApprovalSession({ channel: 'qq', botId: 'acc1', peerKey: 'peer-1' }),
+      SID,
+    )
+    assert.equal(
+      approvalBridge.findChannelApprovalSession({ channel: 'telegram', botId: 'acc1', peerKey: 'peer-1' }),
+      '',
+      'a different channel must not resolve the session',
+    )
+    assert.equal(approvalBridge.hasPendingChannelApproval({ channel: 'qq', botId: 'acc1', peerKey: 'peer-1' }), true)
+    assert.equal(
+      approvalBridge.hasPendingChannelApproval({ channel: 'qq', botId: 'acc1', peerKey: 'peer-2' }),
+      false,
+      'a different peer must not read a pending approval',
+    )
+
+    const reply = approvalBridge.tryHandleChannelApprovalReply({
+      sessionId: SID,
+      channel: 'qq',
+      botId: 'acc1',
+      peerKey: 'peer-1',
+      text: '1',
+    })
+    assert.equal(reply.handled, true)
+    assert.equal((await pendingPromise).outcome, 'approved_once')
+    assert.equal(
+      approvalBridge.hasPendingChannelApproval({ channel: 'qq', botId: 'acc1', peerKey: 'peer-1' }),
+      false,
+      'a resolved approval must not read as pending',
+    )
+    approvalUi.endApprovalRunContext(SID)
+
+    // The host service delegates these four actions to this bridge (source
+    // assertion keeps the wiring honest without booting the Electron host).
+    const runtime = readFileSync(join(HERE, '..', '..', 'pluginRuntime.ts'), 'utf8')
+    assert.match(runtime, /provideHostService\('channelApproval'/)
+    for (const action of ['handleReply', 'handleAction', 'setMessageMeta', 'hasPending']) {
+      assert.ok(runtime.includes(`action === '${action}'`), `channelApproval must route ${action}`)
+    }
+    assert.ok(runtime.includes('hasPendingChannelApproval'))
+  })
+
   // ══════════════════════════════════════════════════════════════════════
-  // D. agentBridge dispatch with real QQ hooks at progress 'off'
+  // D. agentBridge dispatch with a registered channel adapter at progress 'off'
   // ══════════════════════════════════════════════════════════════════════
   await check('D1 approvalPrompt/approvalResolved dispatch at level off without tool progress', async () => {
     resetApproval()
     const dataRoot = mkdtempSync(join(tmpdir(), 'fatiao-approval-bridge-chan-'))
-    const dataDir = join(dataRoot, 'bots', 'channels', 'qq')
-    mkdirSync(dataDir, { recursive: true })
-    writeFileSync(
-      join(dataRoot, 'bots', 'channels', 'config.json'),
-      JSON.stringify({ enabled: false }),
-      'utf8',
-    )
     const sent = []
-    const qqBot = { id: 'acc1', enabled: true, appId: 'qq-app', appSecret: 'qq-secret', maxFileMB: 10 }
-    const sessionRecord = {
-      sessionId: 'plugin_sess_bot_approval_off',
-      botId: 'acc1',
-      peerId: 'peer-1',
-      scope: 'c2c',
-      lastMsgId: 'msg-1',
-      lastInboundAt: Date.now(),
-    }
-    const hooks = qqHooksModule.createHooks({
-      channel: 'qq',
-      dataDir,
-      dataRoot,
-      readPackConfig: () => ({ enabled: true }),
-      readChannelConfig: () => ({ enabled: true, baseUrl: 'https://example.invalid' }),
-      drain: async () => {},
-      log: () => {},
-      bots: {
-        botsFileMtime: () => 1,
-        readBots: () => [qqBot],
-        findBot: (bots, id) => bots.find((b) => b.id === id) || null,
-      },
-      sessionmap: { readSession: () => sessionRecord },
-      outbox: { enqueue: (_dir, entry) => (sent.push(entry), 1) },
-      outbound: {
-        sendText: async (arg) => (sent.push(arg), {}),
-        sendMediaFile: async (arg) => (sent.push(arg), {}),
-        isDeniedSendPath: () => false,
-        passiveUsable: () => true,
+    const host = hostBridge.createHostBridge('qq-channel', null)
+    host.registerChannel({
+      id: 'qq',
+      promptAppendix: 'QQ_APPENDIX',
+      hooks: {
+        approvalPrompt(ctx) {
+          const ev = (ctx && typeof ctx === 'object' ? ctx.event : null) ?? {}
+          if (typeof ev.text === 'string' && ev.text) sent.push({ text: ev.text })
+          if (typeof ev.markdownText === 'string' && ev.markdownText) {
+            sent.push({ text: ev.markdownText })
+          }
+          sent.push({ kind: 'buttons', count: Array.isArray(ev.buttons) ? ev.buttons.length : 0 })
+        },
+        approvalResolved(ctx) {
+          const ev = (ctx && typeof ctx === 'object' ? ctx.event : null) ?? {}
+          if (typeof ev.text === 'string' && ev.text) sent.push({ text: ev.text })
+        },
       },
     })
-    const staticChannels = {
-      qq: {
-        id: 'qq',
-        label: { zh: 'QQ', en: 'QQ' },
-        caps: { multiAccount: true },
-        promptAppendix: qqHooksModule.CHANNEL_APPENDIX,
-        createRuntime: () => ({
-          start: async () => {},
-          stop: async () => {},
-          status: () => ({ enabled: false, bots: [] }),
-          service: () => ({}),
-          hooks,
-          tools: {},
-        }),
-      },
+    const SID = 'plugin_sess_bot_approval_off'
+    const channelCtx = {
+      roomKey: 'bot-a|qq|acc1|peer-1',
+      agentId: 'bot-a',
+      channel: 'qq',
+      botId: 'acc1',
+      peerKey: 'peer-1',
+      chatId: 'chat-1',
+      chatType: 'private',
+      sessionId: SID,
+      lastInboundAt: Date.now(),
     }
+    const token = bridge.beginActiveChannelContext(SID, channelCtx)
     try {
-      await manager.initChannelManager({
-        dataRoot,
-        channelsDir: '',
-        staticChannels,
-        ports: {
-          runAgent: async () => ({ ok: true }),
-          cancelAgent: () => ({ ok: true }),
-          ensureSession: (args) => ({ sessionId: args.sessionId }),
-          setSessionTitle: () => ({ ok: true }),
-        },
-        log: () => {},
-        warn: () => {},
-      })
-      await manager.setGatewayEnabled(false)
-      const deps = manager.channelDeps()
-      assert.equal(deps.progressLevelFor(), 'off', 'channel progress level must be off')
-      const SID = sessionRecord.sessionId
-      deps.rememberSession({
-        sessionId: SID,
-        roomKey: 'bot-a|qq|acc1|peer-1',
-        agentId: 'bot-a',
-        channel: 'qq',
-        botId: 'acc1',
-        peerKey: 'peer-1',
-        chatId: 'chat-1',
-        chatType: 'private',
-        lastInboundAt: Date.now(),
-      })
       const observer = bridge.createChannelRunObserver({ sessionId: SID, botId: 'bot-a', cwd: dataRoot })
       assert.equal(observer.active, true)
+      assert.equal(observer.promptAppendix, 'QQ_APPENDIX')
       await observer.onBeforeStart()
 
       const events = []
@@ -862,6 +879,10 @@ try {
         await waitFor(() => sent.some((e) => typeof e.text === 'string' && e.text.includes('需要审批：Run command'))),
         'approval prompt was not sent to the channel',
       )
+      assert.ok(
+        sent.some((e) => e.kind === 'buttons' && e.count >= 1),
+        'approval prompt must carry platform-neutral buttons',
+      )
 
       // Tool progress stays silent at level off.
       observer.onEvent({
@@ -879,15 +900,6 @@ try {
         call: { toolCallId: 'tc1', name: 'bash' },
         ok: true,
         result: 'ok',
-      })
-      observer.onEvent({
-        sessionId: SID,
-        runId,
-        kind: 'tool_end',
-        ts: 3,
-        call: { toolCallId: 'tc2', name: 'bash' },
-        ok: false,
-        message: '已被阻止：denied blocked',
       })
       await new Promise((r) => setTimeout(r, 20))
       assert.equal(
@@ -976,11 +988,12 @@ try {
       approvalUi.endApprovalRunContext(SID)
       await observer.onSettled()
     } finally {
-      await manager.shutdownChannelManager()
-      manager.__resetChannelManager()
+      bridge.endActiveChannelContext(SID, token)
+      await hostBridge.disposePackBackend('qq-channel')
       rmSync(dataRoot, { recursive: true, force: true })
     }
   })
+
 } finally {
   rmSync(root, { recursive: true, force: true })
   rmSync(ws, { recursive: true, force: true })

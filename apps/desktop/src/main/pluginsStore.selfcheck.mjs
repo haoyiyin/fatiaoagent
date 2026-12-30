@@ -2393,8 +2393,12 @@ check(badCapMsg.includes('plugin manifest invalid'), 'unknown capability error n
   check(racePing === 'v2', 'FIFO toggle: rapid disable→enable leaves the backend active')
   const raceEvents = fs.readFileSync(join(raceDir, 'lifecycle.log'), 'utf-8').trim().split('\n')
   check(
-    raceEvents[raceEvents.length - 1] === 'plugin-enabled',
+    raceEvents.filter((event) => event !== 'bot-plugin-changed').at(-1) === 'plugin-enabled',
     'FIFO toggle: the last lifecycle delivered is plugin-enabled',
+  )
+  check(
+    raceEvents.at(-1) === 'bot-plugin-changed',
+    'FIFO toggle: the per-bot channel toggle follows plugin-enabled',
   )
   await disposePackBackend('race')
   rmSync(raceRoot, { recursive: true, force: true })
