@@ -41,7 +41,7 @@ Two habits follow from this table:
 | **A** — `registerService(name, fn)` | your UI half calls it with `ctx.host.call(name, args)` (`plugins:call` → `invokePluginService`). Envelope: the returned value becomes `{ok:true,value}`, a thrown `Error` becomes `{ok:false,message}`. Slug-bound and gated on the pack being enabled. |
 | **B** — `extension.js` → `createExtensions(api)` returning `{ agentHooks: [(agent) => {…}] }` | runtime-native hooks inside whatever process hosts the run. See below. |
 | **C** — `bridge.require('better-sqlite3')` | a pack may keep its own SQLite store (asar-unpacked, bundle-relative). |
-| `bridge.host.call(name, args)` | the 15 reviewed host services below. Unknown names throw. |
+| `bridge.host.call(name, args)` | the 18 reviewed host services below. Unknown names throw. |
 
 Every `register*` call returns a disposer; the function your `register(bridge)` returns is the **pack
 disposer** the host runs on disable / uninstall / reload — clean up timers, sockets, child processes and
@@ -58,7 +58,8 @@ injected globals there.
 | `registerService(name, fn)` | **PORT A** for your own UI. The name must match `/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/` — a dotted name (`bots.list`) throws **during register()**, which kills the whole pack's tools and services, so keep it camelCase. Duplicates throw. |
 | `registerIpcChannel(channel, handler)` | a dedicated IPC channel; the name **must** start with `<slug>:`. |
 | `registerRetrieval(fn)` | **PORT C-adjacent**: the retrieval brick — `kind:'retrieval'` tools route here. `fn(sessionId, args)`; may return an `Observation` (`{ok,value|message}`) or a raw value (the host normalizes). One per pack, main seat only, needs `capabilities.retrieval`. |
-| `onLifecycle(fn)` | `app-ready` / `plugin-enabled` / `plugin-disabled` / `before-quit` / `plugin-uninstalled`. Lifecycle events are **addressed per slug**: disabling one pack never stops another pack's timers. |
+| `registerChannel(adapter)` | main seat only: publishes this pack's protocol-agnostic external-IM adapter (`{ id, promptAppendix?, hooks?, sendFile?, sessionContext? }`) to the host channel bridge. The channel id must match `/^[a-z0-9][a-z0-9_-]{0,31}$/` and be unique across packs; unloading/disabling the pack removes it automatically. |
+| `onLifecycle(fn)` | `app-ready` / `plugin-enabled` / `plugin-disabled` / `before-quit` / `plugin-uninstalled`, plus bot-scoped `bot-deleted` (`botId`), `bot-updated` (`botId`), and `bot-plugin-changed` (`slug`, `botId`, `enabled`) for per-bot plugin switches and bot lifecycle. Lifecycle events are **addressed per slug**: disabling one pack never stops another pack's timers. |
 | `onBeforeAgentStart(fn)` / `onAgentSettled(fn)` | per-run hooks in the main seat (the small alternative to PORT B). `before_agent_start` may return `{systemPrompt}` (chained across packs in slug order); `agent_settled` is fire-and-forget after the run. |
 | `emitAgentEvent(event)` | push an agent event into the renderer (no active run → no-op). |
 | `createChildSession(opts)` | child agent session; resolves to `{abort, dispose, steer, done}`. Requires an active run context. |
@@ -114,9 +115,10 @@ Keep worker-reachable code free of renderer/IPC assumptions.
 
 `agentRun`, `invokePluginTool`, `getPluginToolDef`, `ensureSessionDir`, `setPluginConfig`,
 `getPluginConfig`, `memoryOps`, `completeOnce`, `modelStoreChanged`, `annotateMessage`,
-`agentCancel`, `toolApproval`, `setSessionTitle`, `saveProviderKey`, `providerKeyStatus`.
+`agentCancel`, `toolApproval`, `setSessionTitle`, `saveProviderKey`, `providerKeyStatus`,
+`botsList`, `botGet`, `channelApproval`.
 
-That is the whole surface — **15** names. `HOST_SERVICE_ALLOWLIST` in `plugins/hostBridge.ts` is the
+That is the whole surface — **18** names. `HOST_SERVICE_ALLOWLIST` in `plugins/hostBridge.ts` is the
 authority and `pluginAuthoringSkill.selfcheck.mjs` fails when this list and that array drift apart.
 
 Notes that save a debugging session:
@@ -188,6 +190,14 @@ Notes that save a debugging session:
 - `annotateMessage` attaches durable chips to a chat message.
 - `toolApproval` is the host approval gate — call it only inside the agent seat.
 - `memoryOps` is a cross-pack store seam; treat it as optional and check the answer's `ok`.
+- `botsList` returns safe public metadata for all host bots
+  (`{ id, name, locale?, progressLevel?, pluginEnabled }`, never secrets). `pluginEnabled` is whether
+  the calling pack is enabled for that bot.
+- `botGet({ botId })` returns the same safe public metadata for one bot, or `null` when the id is
+  unknown or invalid.
+- `channelApproval` delegates external channel approval actions (`handleReply`, `handleAction`,
+  `setMessageMeta`, `hasPending`) to the host `approvalBridge`; payloads carry routing facts
+  (`channel`, `botId`, `peerKey`, optional `sessionId`) and cannot reach arbitrary host state.
 
 ## Provider packs — `provider.json`, sealed keys, OAuth
 
