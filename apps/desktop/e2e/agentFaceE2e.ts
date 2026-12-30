@@ -12,9 +12,8 @@ import { app } from 'electron'
 import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { pathToFileURL } from 'url'
-import { registerSkillTools, registerPluginTools, listTools, invokeTool } from '../src/main/tools'
-import { registerFamilyToolsForTest } from '../src/main/tools/familyTools'
+import { listTools } from '../src/main/tools'
+import { registerE2eHostTools, prepareE2ePluginBundle } from './e2eToolWiring'
 import { getTool } from '../src/main/tools/registry'
 import { allBridgedRegistryNames, isDeniedTool } from '../src/main/agent/bridgePolicy'
 import { listBridgedToolNames } from '../src/main/agent/piTools'
@@ -50,23 +49,24 @@ function check(name: string, pass: boolean, detail: string): void {
 async function main(): Promise<number> {
   const dataRoot = mkdtempSync(join(tmpdir(), 'fatiao-agentface-'))
   process.env['FATIAO_DATA_ROOT'] = dataRoot
-  // pack backend reads FATIAO_DATA_ROOT lazily; best-effort propagate via service.
-  const { invokePluginService } = await import('../src/main/plugins/hostBridge')
-  await invokePluginService('windows', 'setDataRoot', { root: dataRoot }).catch(() => {})
   setSettingsDataRoot(dataRoot)
   const agentDir = join(dataRoot, 'agent')
   mkdirSync(agentDir, { recursive: true })
   process.env['PI_CODING_AGENT_DIR'] = agentDir
 
-  // ── registry: same init order as main/index.ts ──
-  registerSkillTools()
-  registerPluginTools()
-  await registerFamilyToolsForTest()
+  // ── registry: production host registrars + the real bundled plugin packs ──
+  registerE2eHostTools()
+  await prepareE2ePluginBundle(dataRoot)
 
-  // ── 1. bridged tool face: every name resolves in registry, none denied ──
-  // listBridgedToolNames() returns API-safe names; the registry keys bridged
-  // tools by dotted id — normalize underscore forms via toReg to compare.
-  const bridged = listBridgedToolNames()
+  // ── 1. bridged tool face: every host name resolves in registry, none denied ──
+  // Plugin-instance tools (plugin.computer-use.use, plugin.agent-phone.*) are
+  // bridged through invokePluginTool, not the shared registry — keep them in
+  // their own surface and assert them separately.
+  const { activePackBackends, listEnabledPluginToolDefs } = await import('../src/main/pluginRuntime')
+  const instanceDefs = listEnabledPluginToolDefs(dataRoot)
+  const instanceApiNames = new Set(instanceDefs.map((d) => toApiToolName(d.name)))
+  const allBridged = listBridgedToolNames()
+  const bridged = allBridged.filter((n) => !instanceApiNames.has(n))
   const toReg = (n: string): string => n.includes('.') ? n : n.replace(/_/, '.')
   const missing = bridged.map(toReg).filter((n) => !getTool(n))
   check('bridge.face.registered', missing.length === 0, missing.length ? `missing: ${missing.join(',')}` : `${bridged.length} bridged tools`)
@@ -74,6 +74,13 @@ async function main(): Promise<number> {
   check('bridge.face.noDeny', deniedBridged.length === 0, deniedBridged.length ? deniedBridged.join(',') : 'ok')
   const regNames = allBridgedRegistryNames()
   check('bridge.face.policyMatch', regNames.length === bridged.length, `${regNames.length} vs ${bridged.length}`)
+  check(
+    'bridge.pluginInstance',
+    instanceDefs.some((d) => d.name === 'plugin.computer-use.use') &&
+      instanceDefs.some((d) => d.name === 'plugin.agent-phone.sms') &&
+      allBridged.length === bridged.length + instanceDefs.length,
+    `${instanceDefs.length} plugin-instance tools: ${instanceDefs.map((d) => d.name).join(', ').slice(0, 180)}`,
+  )
 
   // ── 2. parameter schema build (both in-process bridgeTool and sandbox hostRunner use this) ──
   let schemaFail: string[] = []
@@ -134,41 +141,49 @@ async function main(): Promise<number> {
   const skillNames = (skillsInfo?.skills ?? []).map((s: any) => s.name ?? s.slug ?? '')
   check('skills.loaded', skillNames.includes('face-e2e-skill'), `loaded: ${skillNames.join(', ')}`)
 
-  // ── 6. backend agent-tool registrations match pack declarations ──
-  // The three migrated packs expose agent-seat tools through backend.js, not
-  // extension.js. Load each real backend from this worktree and compare its
-  // registered tool names against tools.json; this catches stale/missing files.
+  // ── 6. current real bundle: bundled pack backends register their tools ──
+  // windows/web/ask/todo/subagent/memory are retired/workshop-only now; the
+  // bundle ships computer-use + agent-phone + voice-input. Assert the REAL
+  // current bundle rather than resurrecting a deleted pack lookup.
   const packRoot = join(process.cwd(), 'resources', 'plugins')
-  check('agentTools.worktreePath', existsSync(join(packRoot, 'ask', 'backend.js')), packRoot)
+  check(
+    'agentTools.worktreePath',
+    existsSync(join(packRoot, 'computer-use', 'plugin.json')) &&
+      existsSync(join(packRoot, 'computer-use', 'tools.json')) &&
+      !existsSync(join(packRoot, 'windows', 'plugin.json')),
+    packRoot,
+  )
   let agentPackErrors: string[] = []
-  for (const slug of ['todo', 'ask', 'subagent']) {
+  for (const slug of ['computer-use', 'agent-phone']) {
     try {
       const packDir = join(packRoot, slug)
       const declarations = JSON.parse(readFileSync(join(packDir, 'tools.json'), 'utf8')).tools as Array<{ name: string }>
-      const { loadPackBackend, activePackBackends, disposePackBackend } = await import('../src/main/pluginRuntime')
-      await loadPackBackend(packDir, slug, dataRoot)
       const registered = [...(activePackBackends.get(slug)?.tools.keys() ?? [])]
       const declared = declarations.map((tool) => tool.name).sort()
       check(`agentTools.${slug}.registration`, JSON.stringify(registered.sort()) === JSON.stringify(declared), `declared=${declared.join(',')} registered=${registered.join(',')}`)
-      await disposePackBackend(slug)
     } catch (e) {
       agentPackErrors.push(`${slug}: ${e instanceof Error ? e.message : String(e)}`)
     }
   }
-  check('agentTools.packLoad', agentPackErrors.length === 0, agentPackErrors.join(' | ') || 'todo/ask/subagent backends loaded from worktree')
+  check('agentTools.packLoad', agentPackErrors.length === 0, agentPackErrors.join(' | ') || 'current bundled pack backends loaded')
+  check(
+    'agentTools.retiredPacksAbsent',
+    ['ask', 'todo', 'subagent', 'memory', 'windows', 'web'].every((slug) => !existsSync(join(packRoot, slug, 'plugin.json'))),
+    'retired/workshop-only packs are not in the bundle',
+  )
 
-  // ── 7. memory extension remains PORT B ──
+  // ── 7. memory extension is host-owned (not a pack) ──
   const mockPi: any = { registerTool: () => {}, on: () => {} }
-  const memPath = join(packRoot, 'memory', 'extension.js')
   try {
-    const mod: any = await import(pathToFileURL(memPath).href)
-    const memCaps = (await mod.createExtensions({
-      slug: 'memory', dataRoot, agentDir, dataDir: join(dataRoot, 'agent', 'plugins', 'memory', 'data'),
-      sessionId: null, cwd: dataRoot, require: async () => ({}), hostCall: async () => ({}),
-      log: () => {}, emitEvent: () => {},
-    })) ?? {}
-    for (const f of (memCaps.memory as ((pi: any) => void)[]) ?? []) f(mockPi)
-    check('memory.extension', Array.isArray(memCaps.memory) && memCaps.memory.length > 0, 'memory pack registered without throw')
+    const mem = await import('../src/main/memory/extension')
+    const install = await mem.createHostMemoryExtension({ dataRoot, sessionId: 'e2e-face-memory' })
+    const names: string[] = []
+    install({ registerTool: (t: { name: string }) => names.push(t.name), on: () => {} })
+    check(
+      'memory.extension',
+      typeof install === 'function' && names.length === mem.MEMORY_TOOL_NAMES.length,
+      `registered=${names.join(',')}`,
+    )
   } catch (e) {
     check('memory.extension', false, e instanceof Error ? e.message : String(e))
   }
