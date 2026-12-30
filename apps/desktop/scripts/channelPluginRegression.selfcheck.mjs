@@ -13,7 +13,10 @@
 //      records, Telegram's sessions/, and the shared old
 //      `<dataRoot>/bots/channels/sessions.json` context registry partitioned per
 //      channel. It also followed symlinks into the legacy tree instead of
-//      skipping them.
+//      skipping them. Users who already had migrated-v1.json exited before the
+//      new data/contexts were imported, so they need one additive repair pass
+//      that never replays bindings, overwrites newer data, or resurrects
+//      deleted/disabled accounts; null/malformed session stores must stay safe.
 //   3. WeChat's lifecycle before-quit/plugin-disabled handler did not await the
 //      async runtime teardown, so the host quit barrier resolved while
 //      notifyStop was still in flight.
@@ -279,6 +282,389 @@ try {
     assert.equal(readJson(join(qqData, 'bindings.json')).bindings[0].botId, 'botA')
     assert.equal(readJson(join(tgData, 'bindings.json')).bindings[0].botId, 'botA')
     assert.equal(readJson(join(wxData, 'bindings.json')).bindings[0].botId, 'botA')
+  })
+
+  // ── 2b. Already-migrated users get one additive repair pass ──────────────
+  await check('already-migrated repair fills only missing data for all packs, preserving newer/deleted/disabled state', async () => {
+    const { migrateLegacyQqData } = await importPath(join(QQ, 'migration.js'))
+    const { migrateLegacyTelegramData } = await importPath(join(TG, 'migration.js'))
+    const { migrateLegacyWechatData } = await importPath(join(WX, 'migration.js'))
+    const migrators = {
+      qq: migrateLegacyQqData,
+      telegram: migrateLegacyTelegramData,
+      wechat: migrateLegacyWechatData,
+    }
+    const slugFor = { qq: 'qq-channel', telegram: 'telegram-channel', wechat: 'wechat-channel' }
+
+    for (const channel of ['qq', 'telegram', 'wechat']) {
+      const root = mkroot(`fatiao-qa-repair-${channel}-`)
+      const legacyRoot = join(root, 'bots', 'channels')
+      const legacyDir = join(legacyRoot, channel)
+      const pack = join(root, 'agent', 'plugins', slugFor[channel], 'data')
+
+      writeJson(join(legacyDir, 'bots.json'), {
+        version: 1,
+        bots: [
+          { id: 'active', enabled: true },
+          { id: 'off', enabled: true },
+          { id: 'gone', enabled: true },
+        ],
+      })
+      writeJson(join(legacyDir, 'config.json'), { enabled: true, marker: 'legacy-config' })
+      writeJson(join(legacyDir, 'session-ids.json'), {
+        [`botA|${channel}|active|peer`]: 'sid-active-legacy',
+        [`botA|${channel}|gone|peer`]: 'sid-gone-legacy',
+      })
+      writeJson(join(legacyDir, 'rooms.json'), {
+        [`botA|${channel}|active|peer`]: 1,
+        [`botA|${channel}|gone|peer`]: 2,
+      })
+      writeJson(join(legacyDir, 'outbox.json'), [{ marker: 'legacy-outbox' }])
+      if (channel === 'qq') {
+        writeJson(join(legacyDir, 'state.json'), {
+          version: 1,
+          bots: {
+            active: { rateLimitedUntil: 1 },
+            gone: { rateLimitedUntil: 2 },
+            off: { rateLimitedUntil: 3 },
+          },
+        })
+        writeJson(join(legacyDir, 'delivered.json'), { ids: ['active|m1', 'gone|m2', 'off|m3'] })
+      }
+      if (channel === 'telegram') {
+        writeJson(join(legacyDir, 'sync.json'), { version: 1, offsets: { active: 10, gone: 20, off: 30 } })
+        writeJson(join(legacyDir, 'state.json'), {
+          version: 1,
+          bots: {
+            active: { rateLimitedUntil: 1 },
+            gone: { rateLimitedUntil: 2 },
+            off: { rateLimitedUntil: 3 },
+          },
+        })
+        writeJson(join(legacyDir, 'delivered.json'), { ids: ['active|m1', 'gone|m2', 'off|m3'] })
+      }
+      if (channel === 'wechat') {
+        writeJson(join(legacyDir, 'accounts.json'), [{ id: 'active' }, { id: 'gone' }, { id: 'off' }])
+      }
+      if (channel === 'qq' || channel === 'telegram') {
+        for (const id of ['active', 'gone', 'off']) {
+          writeJson(join(legacyDir, 'sessions', `${id}.json`), {
+            sessionId: id,
+            botId: id,
+            peerId: `u:${id}`,
+          })
+        }
+      }
+      for (const id of ['active', 'gone', 'off']) {
+        writeJson(join(legacyDir, 'accounts', id, 'config.json'), { token: `legacy-${id}` })
+        writeJson(join(legacyDir, 'accounts', id, 'new.json'), { only: `${id}-new` })
+      }
+      writeJson(join(legacyDir, 'accounts', 'active', 'existing.json'), { value: 'legacy-existing' })
+      writeJson(join(legacyRoot, 'bindings.json'), {
+        version: 1,
+        bindings: [
+          { channel, botId: 'botA', accountId: 'active' },
+          { channel, botId: 'botA', accountId: 'gone' },
+          { channel, botId: 'botA', accountId: 'off' },
+        ],
+      })
+      writeJson(join(legacyRoot, 'sessions.json'), {
+        version: 1,
+        sessions: {
+          plugin_sess_existing: {
+            sessionId: 'plugin_sess_existing',
+            channel,
+            botId: 'active',
+            agentId: 'botA',
+            peerKey: 'u:old',
+            lastInboundAt: 1,
+          },
+          plugin_sess_dup: {
+            sessionId: 'plugin_sess_dup',
+            channel,
+            botId: 'active',
+            agentId: 'botA',
+            peerKey: 'u:old-dup',
+            lastInboundAt: 2,
+          },
+          plugin_sess_new_active: {
+            sessionId: 'plugin_sess_new_active',
+            channel,
+            botId: 'active',
+            agentId: 'botA',
+            peerKey: 'u:new',
+            lastInboundAt: 3,
+          },
+          plugin_sess_new_gone: {
+            sessionId: 'plugin_sess_new_gone',
+            channel,
+            botId: 'gone',
+            agentId: 'botA',
+            peerKey: 'u:gone',
+            lastInboundAt: 4,
+          },
+          plugin_sess_new_off: {
+            sessionId: 'plugin_sess_new_off',
+            channel,
+            botId: 'off',
+            agentId: 'botA',
+            peerKey: 'u:off',
+            lastInboundAt: 5,
+          },
+          plugin_sess_new_other: {
+            sessionId: 'plugin_sess_new_other',
+            channel: 'other',
+            botId: 'active',
+            agentId: 'botA',
+            peerKey: 'u:other',
+            lastInboundAt: 6,
+          },
+        },
+      })
+
+      // Pre-existing pack state from the older migration, with user changes.
+      writeJson(join(pack, 'migrated-v1.json'), {
+        version: 1,
+        migratedAt: 111,
+        legacyPresent: true,
+        copied: ['bots.json', 'config.json'],
+        importedBindings: 1,
+      })
+      writeJson(join(pack, 'bots.json'), {
+        version: 1,
+        bots: [
+          { id: 'active', enabled: true },
+          { id: 'off', enabled: false },
+        ],
+      })
+      writeJson(join(pack, 'config.json'), { enabled: false, marker: 'current-config' })
+      writeJson(join(pack, 'bindings.json'), {
+        version: 1,
+        bindings: [{ accountId: 'active', botId: 'botZ' }],
+      })
+      writeJson(join(pack, 'session-ids.json'), { [`botA|${channel}|active|peer`]: 'current-sid' })
+      writeJson(join(pack, 'rooms.json'), { [`botA|${channel}|active|peer`]: 99 })
+      writeJson(join(pack, 'outbox.json'), [{ marker: 'current-outbox' }])
+      writeJson(join(pack, 'sessions.json'), {
+        version: 1,
+        sessions: {
+          plugin_sess_existing: {
+            sessionId: 'plugin_sess_existing',
+            channel,
+            botId: 'active',
+            agentId: 'botA',
+            peerKey: 'u:current',
+            lastInboundAt: 99,
+            marker: 'current',
+          },
+          plugin_sess_dup: {
+            sessionId: 'plugin_sess_dup',
+            channel,
+            botId: 'active',
+            agentId: 'botA',
+            peerKey: 'u:current-dup',
+            lastInboundAt: 100,
+            marker: 'current-dup',
+          },
+        },
+      })
+      writeJson(join(pack, 'accounts', 'active', 'existing.json'), { value: 'current-existing' })
+
+      const markerBefore = readFileSync(join(pack, 'migrated-v1.json'))
+      const res = migrators[channel]({ dataRoot: root, packDataDir: pack })
+      assert.equal(res.skipped, false, `${channel}: repair skipped`)
+      assert.equal(res.repaired, true, `${channel}: not a repair pass`)
+      assert.equal(res.importedBindings, 0, `${channel}: replay of legacy bindings`)
+      assert.equal(res.importedContexts, 1, `${channel}: expected one missing context`)
+
+      // Existing marker is preserved verbatim.
+      assert.deepEqual(
+        readFileSync(join(pack, 'migrated-v1.json')),
+        markerBefore,
+        `${channel}: migrated-v1 marker rewritten`,
+      )
+      assert.equal(existsSync(join(pack, 'migrated-v1-repair.json')), true, `${channel}: repair marker missing`)
+
+      // Newer pack data wins; bindings are never replayed.
+      assert.deepEqual(readJson(join(pack, 'config.json')), { enabled: false, marker: 'current-config' })
+      assert.deepEqual(readJson(join(pack, 'bindings.json')), {
+        version: 1,
+        bindings: [{ accountId: 'active', botId: 'botZ' }],
+      })
+      assert.deepEqual(readJson(join(pack, 'bots.json')), {
+        version: 1,
+        bots: [
+          { id: 'active', enabled: true },
+          { id: 'off', enabled: false },
+        ],
+      })
+      assert.deepEqual(readJson(join(pack, 'outbox.json')), [{ marker: 'current-outbox' }])
+      assert.equal(readJson(join(pack, 'rooms.json'))[`botA|${channel}|active|peer`], 99)
+
+      const sessions = readJson(join(pack, 'sessions.json')).sessions
+      assert.equal(sessions.plugin_sess_existing.marker, 'current', `${channel}: newer context overwritten`)
+      assert.equal(sessions.plugin_sess_dup.marker, 'current-dup', `${channel}: duplicate context overwritten`)
+      assert.ok(sessions.plugin_sess_new_active, `${channel}: missing active context not imported`)
+      assert.equal(sessions.plugin_sess_new_gone, undefined, `${channel}: deleted account context imported`)
+      assert.equal(sessions.plugin_sess_new_off, undefined, `${channel}: disabled bot context imported`)
+      assert.equal(sessions.plugin_sess_new_other, undefined, `${channel}: other channel context imported`)
+
+      // Account data: fill gaps for active only, never resurrect removed/disabled.
+      assert.deepEqual(readJson(join(pack, 'accounts', 'active', 'existing.json')), {
+        value: 'current-existing',
+      })
+      assert.deepEqual(readJson(join(pack, 'accounts', 'active', 'new.json')), { only: 'active-new' })
+      assert.equal(existsSync(join(pack, 'accounts', 'gone')), false, `${channel}: deleted account re-added`)
+      assert.equal(existsSync(join(pack, 'accounts', 'off')), false, `${channel}: disabled account re-added`)
+
+      if (channel === 'qq' || channel === 'telegram') {
+        for (const id of ['gone', 'off']) {
+          assert.equal(
+            existsSync(join(pack, 'sessions', `${id}.json`)),
+            false,
+            `${channel}: session for ${id} re-added`,
+          )
+        }
+        assert.equal(existsSync(join(pack, 'sessions', 'active.json')), true, `${channel}: active session missing`)
+        assert.deepEqual(Object.keys(readJson(join(pack, 'state.json')).bots), ['active'])
+      }
+      if (channel === 'telegram') {
+        assert.deepEqual(readJson(join(pack, 'sync.json')), { version: 1, offsets: { active: 10 } })
+        assert.deepEqual(readJson(join(pack, 'delivered.json')).ids, ['active|m1'])
+      }
+      if (channel === 'qq') {
+        assert.deepEqual(readJson(join(pack, 'delivered.json')), { ids: ['active|m1'] })
+      }
+      if (channel === 'wechat') {
+        assert.deepEqual(readJson(join(pack, 'accounts.json')), [{ id: 'active' }])
+        assert.deepEqual(readJson(join(pack, 'accounts', 'active', 'config.json')), {
+          token: 'legacy-active',
+        })
+      }
+
+      // One-time: a later call is a no-op even if repaired data disappears or
+      // legacy grows a new context.
+      writeJson(join(legacyRoot, 'sessions.json'), {
+        version: 1,
+        sessions: {
+          plugin_sess_after_repair: {
+            sessionId: 'plugin_sess_after_repair',
+            channel,
+            botId: 'active',
+            agentId: 'botA',
+            peerKey: 'u:after',
+            lastInboundAt: 7,
+          },
+        },
+      })
+      rmSync(join(pack, 'accounts', 'active', 'new.json'))
+      const res2 = migrators[channel]({ dataRoot: root, packDataDir: pack })
+      assert.equal(res2.skipped, true, `${channel}: second call was not a no-op`)
+      assert.equal(
+        existsSync(join(pack, 'accounts', 'active', 'new.json')),
+        false,
+        `${channel}: repair re-copied on second call`,
+      )
+      assert.equal(
+        readJson(join(pack, 'sessions.json')).sessions.plugin_sess_after_repair,
+        undefined,
+        `${channel}: contexts re-imported on second call`,
+      )
+      assert.deepEqual(readFileSync(join(pack, 'migrated-v1.json')), markerBefore)
+    }
+  })
+
+  // ── 2c. Malformed / null session stores stay fail-closed ─────────────────
+  await check('sessions:null or malformed current/legacy stores never crash or overwrite current data', async () => {
+    const { migrateLegacyQqData } = await importPath(join(QQ, 'migration.js'))
+    const { migrateLegacyTelegramData } = await importPath(join(TG, 'migration.js'))
+    const { migrateLegacyWechatData } = await importPath(join(WX, 'migration.js'))
+    const migrators = {
+      qq: migrateLegacyQqData,
+      telegram: migrateLegacyTelegramData,
+      wechat: migrateLegacyWechatData,
+    }
+    const slugFor = { qq: 'qq-channel', telegram: 'telegram-channel', wechat: 'wechat-channel' }
+
+    for (const channel of ['qq', 'telegram', 'wechat']) {
+      const makeContext = (sid) => ({
+        sessionId: sid,
+        channel,
+        botId: 'active',
+        agentId: 'botA',
+        peerKey: 'u:ctx',
+        lastInboundAt: 1,
+      })
+
+      for (const [tag, raw, markerPresent] of [
+        ['null-fresh', '{"version":1,"sessions":null}\n', false],
+        ['invalid-fresh', '{broken-json', false],
+        ['null-repair', '{"version":1,"sessions":null}\n', true],
+        ['invalid-repair', '{broken-json', true],
+      ]) {
+        const root = mkroot(`fatiao-qa-sesscur-${channel}-${tag}-`)
+        const legacyRoot = join(root, 'bots', 'channels')
+        const legacyDir = join(legacyRoot, channel)
+        const pack = join(root, 'agent', 'plugins', slugFor[channel], 'data')
+        const sid = `plugin_sess_${channel}_valid`
+        writeJson(join(legacyDir, 'bots.json'), { version: 1, bots: [{ id: 'active', enabled: true }] })
+        writeJson(join(legacyRoot, 'sessions.json'), { version: 1, sessions: { [sid]: makeContext(sid) } })
+        mkdirSync(pack, { recursive: true })
+        writeFileSync(join(pack, 'sessions.json'), raw, 'utf8')
+        if (markerPresent) {
+          writeJson(join(pack, 'migrated-v1.json'), { version: 1, migratedAt: 1 })
+          writeJson(join(pack, 'bots.json'), { version: 1, bots: [{ id: 'active', enabled: true }] })
+        }
+        assert.doesNotThrow(
+          () => migrators[channel]({ dataRoot: root, packDataDir: pack }),
+          `${channel}/${tag}: migration crashed on malformed current sessions`,
+        )
+        assert.equal(
+          readFileSync(join(pack, 'sessions.json'), 'utf8'),
+          raw,
+          `${channel}/${tag}: malformed current sessions overwritten`,
+        )
+      }
+
+      for (const [tag, raw] of [
+        ['null', '{"version":1,"sessions":null}'],
+        ['invalid', '{broken-json'],
+      ]) {
+        const root = mkroot(`fatiao-qa-sesslegacy-${channel}-${tag}-`)
+        const legacyRoot = join(root, 'bots', 'channels')
+        const legacyDir = join(legacyRoot, channel)
+        const pack = join(root, 'agent', 'plugins', slugFor[channel], 'data')
+        mkdirSync(legacyDir, { recursive: true })
+        writeFileSync(join(legacyRoot, 'sessions.json'), raw, 'utf8')
+        assert.doesNotThrow(
+          () => migrators[channel]({ dataRoot: root, packDataDir: pack }),
+          `${channel}/legacy-${tag}: migration crashed on malformed legacy sessions`,
+        )
+        assert.equal(
+          existsSync(join(pack, 'sessions.json')),
+          false,
+          `${channel}/legacy-${tag}: malformed legacy sessions materialised`,
+        )
+      }
+
+      if (channel === 'telegram') {
+        const root = mkroot('fatiao-qa-sess-tg-channel-')
+        const legacyRoot = join(root, 'bots', 'channels')
+        const legacyDir = join(legacyRoot, 'telegram')
+        const pack = join(root, 'agent', 'plugins', slugFor[channel], 'data')
+        mkdirSync(legacyDir, { recursive: true })
+        writeFileSync(join(legacyDir, 'sessions.json'), '{"version":1,"sessions":null}', 'utf8')
+        assert.doesNotThrow(
+          () => migrators[channel]({ dataRoot: root, packDataDir: pack }),
+          'telegram: migration crashed on channel sessions:null',
+        )
+        assert.equal(
+          existsSync(join(pack, 'sessions.json')),
+          false,
+          'telegram: malformed channel sessions file was copied',
+        )
+      }
+    }
   })
 
   // ── 3. WeChat lifecycle awaits async teardown before returning ───────────

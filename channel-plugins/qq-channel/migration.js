@@ -7,6 +7,12 @@
 // is read-only as well. A marker (`migrated-v1.json`) inside the pack data dir
 // makes the migration run once per data root; a second call is a no-op so a
 // later user edit in the pack dir can never be clobbered by stale legacy files.
+//
+// Users who already ran an older v1 migration keep their `migrated-v1.json`
+// marker. They get ONE additive repair pass (guarded by a separate repair
+// marker) that copies/imports only data still missing from the pack dir. It
+// never touches `bots.json`, never replays legacy bindings, and skips accounts
+// that were deleted or disabled in the current pack store.
 
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -14,6 +20,8 @@ import { dirname, join } from 'node:path'
 import { bindAccount, isSafeAccountId, isSafeBotId, readBindings } from './lib/bindings.js'
 
 const MARKER = 'migrated-v1.json'
+const REPAIR_MARKER = 'migrated-v1-repair.json'
+const SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/
 const LEGACY_FILES = [
   'bots.json',
   'config.json',
@@ -24,6 +32,10 @@ const LEGACY_FILES = [
   'delivered.json',
 ]
 const LEGACY_DIRS = ['accounts', 'sessions']
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
 
 function writeAtomic(file, content) {
   mkdirSync(dirname(file), { recursive: true })
@@ -40,7 +52,7 @@ function copyFileAtomic(src, dst) {
 }
 
 /** Copies a directory tree, skipping anything whose destination already exists. */
-function copyDirSkipExisting(srcDir, dstDir) {
+function copyDirSkipExisting(srcDir, dstDir, opts = {}, depth = 0) {
   let count = 0
   if (!existsSync(srcDir)) return count
   let entries = []
@@ -51,6 +63,7 @@ function copyDirSkipExisting(srcDir, dstDir) {
   }
   mkdirSync(dstDir, { recursive: true })
   for (const ent of entries) {
+    if (depth === 0 && typeof opts.skipTopEntry === 'function' && opts.skipTopEntry(ent.name)) continue
     const src = join(srcDir, ent.name)
     const dst = join(dstDir, ent.name)
     let st
@@ -61,11 +74,12 @@ function copyDirSkipExisting(srcDir, dstDir) {
     }
     if (st.isSymbolicLink()) continue // never follow a link out of the legacy dir
     if (st.isDirectory()) {
-      count += copyDirSkipExisting(src, dst)
+      count += copyDirSkipExisting(src, dst, opts, depth + 1)
       continue
     }
     if (!st.isFile()) continue
     if (existsSync(dst)) continue
+    if (typeof opts.filterFile === 'function' && !opts.filterFile(src, ent.name)) continue
     try {
       copyFileAtomic(src, dst)
       count++
@@ -85,60 +99,169 @@ function readJsonSafe(file) {
   }
 }
 
+function readDocFile(file) {
+  if (!existsSync(file)) return { exists: false, ok: true, value: null }
+  try {
+    return { exists: true, ok: true, value: JSON.parse(readFileSync(file, 'utf8')) }
+  } catch {
+    return { exists: true, ok: false, value: null }
+  }
+}
+
+/**
+ * Current pack accounts that are still present and enabled. Returns null when
+ * there is no current bots.json (nothing to protect), or an empty set when the
+ * file exists but is unreadable/malformed so we never resurrect account data.
+ */
+function readCurrentActiveAccounts(pack) {
+  const file = join(pack, 'bots.json')
+  if (!existsSync(file)) return null
+  let raw
+  try {
+    raw = JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    return new Set()
+  }
+  if (!isPlainObject(raw) && !Array.isArray(raw)) return new Set()
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw.bots) ? raw.bots : null
+  if (!list) return new Set()
+  const active = new Set()
+  for (const row of list) {
+    if (!isPlainObject(row)) continue
+    const id = typeof row.id === 'string' ? row.id : ''
+    if (!id || row.enabled === false) continue
+    active.add(id)
+  }
+  return active
+}
+
+/** Filters account-scoped keys out of a legacy JSON file during repair only. */
+function sanitizeLegacyFile(name, buffer, activeAccounts) {
+  if (!activeAccounts) return buffer
+  let doc
+  try {
+    doc = JSON.parse(buffer.toString('utf8'))
+  } catch {
+    return buffer
+  }
+  let next = doc
+  if (name === 'state.json') {
+    if (isPlainObject(doc) && isPlainObject(doc.bots)) {
+      const bots = {}
+      for (const [key, value] of Object.entries(doc.bots)) {
+        if (activeAccounts.has(key)) bots[key] = value
+      }
+      next = { ...doc, bots }
+    }
+  } else if (name === 'sync.json') {
+    if (isPlainObject(doc) && isPlainObject(doc.offsets)) {
+      const offsets = {}
+      for (const [key, value] of Object.entries(doc.offsets)) {
+        if (activeAccounts.has(key)) offsets[key] = value
+      }
+      next = { ...doc, offsets }
+    }
+  } else if (name === 'delivered.json') {
+    if (isPlainObject(doc) && Array.isArray(doc.ids)) {
+      const ids = doc.ids.filter(
+        (id) => typeof id !== 'string' || !id.includes('|') || activeAccounts.has(id.slice(0, id.indexOf('|'))),
+      )
+      next = { ...doc, ids }
+    }
+  } else if (name === 'outbox.json') {
+    const keep = (entry) =>
+      !(isPlainObject(entry) && typeof entry.botId === 'string' && !activeAccounts.has(entry.botId))
+    if (Array.isArray(doc)) next = doc.filter(keep)
+    else if (isPlainObject(doc) && Array.isArray(doc.entries)) next = { ...doc, entries: doc.entries.filter(keep) }
+  } else if (name === 'session-ids.json' || name === 'rooms.json') {
+    if (isPlainObject(doc)) {
+      const out = {}
+      for (const [key, value] of Object.entries(doc)) {
+        const parts = key.split('|')
+        if (parts.length >= 4 && !activeAccounts.has(parts[2])) continue
+        out[key] = value
+      }
+      next = out
+    }
+  }
+  if (next === doc) return buffer
+  return Buffer.from(JSON.stringify(next, null, 2), 'utf8')
+}
+
 /**
  * The old combined store kept every channel's session contexts in one
  * `<dataRoot>/bots/channels/sessions.json`. Partition this channel's rows into
  * `<packDataDir>/sessions.json` without clobbering contexts already owned by
- * the pack.
+ * the pack. Malformed/`sessions:null` files are left untouched.
  */
-function importSharedSessionContexts(root, pack, channel) {
-  const legacy = readJsonSafe(join(root, 'bots', 'channels', 'sessions.json'))
-  const legacySessions = legacy && typeof legacy.sessions === 'object' && !Array.isArray(legacy.sessions) ? legacy.sessions : {}
+function importSharedSessionContexts(root, pack, channel, activeAccounts = null) {
+  const legacyRead = readDocFile(join(root, 'bots', 'channels', 'sessions.json'))
+  const legacyDoc = legacyRead.ok && isPlainObject(legacyRead.value) ? legacyRead.value : null
+  const legacySessions = legacyDoc && isPlainObject(legacyDoc.sessions) ? legacyDoc.sessions : {}
   const currentFile = join(pack, 'sessions.json')
-  const current = readJsonSafe(currentFile)
-  const existing = current && typeof current.sessions === 'object' && !Array.isArray(current.sessions) ? current.sessions : {}
+  const currentRead = readDocFile(currentFile)
+  let currentDoc = {}
+  let existing = {}
+  if (currentRead.exists) {
+    if (!currentRead.ok || !isPlainObject(currentRead.value)) return 0
+    currentDoc = currentRead.value
+    if (Object.prototype.hasOwnProperty.call(currentDoc, 'sessions') && !isPlainObject(currentDoc.sessions)) return 0
+    existing = isPlainObject(currentDoc.sessions) ? currentDoc.sessions : {}
+  }
   const next = { ...existing }
   let importedContexts = 0
   for (const [sid, rec] of Object.entries(legacySessions)) {
-    if (!/^[A-Za-z0-9._-]{1,128}$/.test(sid)) continue
-    if (!rec || typeof rec !== 'object' || rec.channel !== channel) continue
+    if (!SESSION_ID_RE.test(sid)) continue
+    if (!isPlainObject(rec) || rec.channel !== channel) continue
+    if (activeAccounts && (typeof rec.botId !== 'string' || !activeAccounts.has(rec.botId))) continue
     if (Object.prototype.hasOwnProperty.call(existing, sid)) continue
     next[sid] = rec
     importedContexts++
   }
   if (importedContexts > 0) {
-    writeAtomic(currentFile, JSON.stringify({ version: 1, sessions: next }, null, 2))
+    writeAtomic(currentFile, JSON.stringify({ ...currentDoc, version: 1, sessions: next }, null, 2))
   }
   return importedContexts
 }
 
 /**
  * Runs the v1 legacy migration once (guarded by `<packDataDir>/migrated-v1.json`).
+ * Older markers receive one additive repair pass guarded by the repair marker.
  * Returns a summary; never throws for malformed legacy files.
  */
 export function migrateLegacyQqData({ dataRoot, packDataDir } = {}) {
   const root = String(dataRoot || '')
   const pack = String(packDataDir || '')
-  if (!root || !pack) return { skipped: true, reason: 'missing-paths', copied: [], importedBindings: 0 }
-
-  const markerFile = join(pack, MARKER)
-  if (existsSync(markerFile)) {
-    return { skipped: true, reason: 'already-migrated', copied: [], importedBindings: 0 }
+  if (!root || !pack) {
+    return { skipped: true, reason: 'missing-paths', copied: [], importedBindings: 0, importedContexts: 0 }
   }
 
+  const markerFile = join(pack, MARKER)
+  const repairMarkerFile = join(pack, REPAIR_MARKER)
+  const markerExists = existsSync(markerFile)
+  const repairMarkerExists = existsSync(repairMarkerFile)
+  if (markerExists && repairMarkerExists) {
+    return { skipped: true, reason: 'already-migrated', copied: [], importedBindings: 0, importedContexts: 0 }
+  }
+
+  const isRepair = markerExists && !repairMarkerExists
   mkdirSync(pack, { recursive: true })
   const legacyDir = join(root, 'bots', 'channels', 'qq')
   const legacyPresent = existsSync(legacyDir)
   const copied = []
+  const activeAccounts = isRepair ? readCurrentActiveAccounts(pack) : null
 
   if (legacyPresent) {
     for (const name of LEGACY_FILES) {
+      if (isRepair && name === 'bots.json') continue
       const src = join(legacyDir, name)
       const dst = join(pack, name)
       if (!existsSync(src) || existsSync(dst)) continue
       try {
         if (!lstatSync(src).isFile()) continue
-        copyFileAtomic(src, dst)
+        const raw = readFileSync(src)
+        const content = isRepair ? sanitizeLegacyFile(name, raw, activeAccounts) : raw
+        writeAtomic(dst, content)
         copied.push(name)
       } catch {
         /* skip unreadable legacy file */
@@ -150,7 +273,20 @@ export function migrateLegacyQqData({ dataRoot, packDataDir } = {}) {
       if (!existsSync(src)) continue
       try {
         if (!lstatSync(src).isDirectory()) continue
-        copyDirSkipExisting(src, dst)
+        const opts = {}
+        if (isRepair) {
+          if (name === 'accounts' && activeAccounts) {
+            opts.skipTopEntry = (entryName) => !activeAccounts.has(entryName)
+          } else if (name === 'sessions' && activeAccounts) {
+            opts.filterFile = (file) => {
+              const rec = readJsonSafe(file)
+              if (!isPlainObject(rec)) return true
+              if (typeof rec.botId !== 'string' || !rec.botId) return true
+              return activeAccounts.has(rec.botId)
+            }
+          }
+        }
+        copyDirSkipExisting(src, dst, opts)
         copied.push(`${name}/`)
       } catch {
         /* skip unreadable legacy dir */
@@ -158,53 +294,93 @@ export function migrateLegacyQqData({ dataRoot, packDataDir } = {}) {
     }
   }
 
-  const importedContexts = importSharedSessionContexts(root, pack, 'qq')
+  const importedContexts = importSharedSessionContexts(
+    root,
+    pack,
+    'qq',
+    isRepair ? activeAccounts : null,
+  )
 
   // Import host bindings where channel === 'qq' into the pack-local bindings file.
-  // `<dataRoot>/bots/channels/bindings.json` stays untouched.
+  // `<dataRoot>/bots/channels/bindings.json` stays untouched. The repair pass
+  // deliberately never replays legacy bindings.
   let importedBindings = 0
-  const legacyBindings = readJsonSafe(join(root, 'bots', 'channels', 'bindings.json'))
-  const legacyRows = Array.isArray(legacyBindings?.bindings) ? legacyBindings.bindings : []
-  if (legacyRows.length > 0) {
-    const existing = readBindings(pack)
-    const existingAccounts = new Set(existing.map((b) => b.accountId))
-    for (const row of legacyRows) {
-      if (!row || typeof row !== 'object' || row.channel !== 'qq') continue
-      const accountId = typeof row.accountId === 'string' ? row.accountId : ''
-      const botId = typeof row.botId === 'string' ? row.botId : ''
-      if (!isSafeAccountId(accountId) || !isSafeBotId(botId)) continue
-      if (existingAccounts.has(accountId)) continue // keep the pack's own binding
-      try {
-        bindAccount(pack, { accountId, botId })
-        existingAccounts.add(accountId)
-        importedBindings++
-      } catch {
-        /* invalid row skipped */
+  if (!isRepair) {
+    const legacyBindings = readJsonSafe(join(root, 'bots', 'channels', 'bindings.json'))
+    const legacyRows = Array.isArray(legacyBindings?.bindings) ? legacyBindings.bindings : []
+    if (legacyRows.length > 0) {
+      const existing = readBindings(pack)
+      const existingAccounts = new Set(existing.map((b) => b.accountId))
+      for (const row of legacyRows) {
+        if (!row || typeof row !== 'object' || row.channel !== 'qq') continue
+        const accountId = typeof row.accountId === 'string' ? row.accountId : ''
+        const botId = typeof row.botId === 'string' ? row.botId : ''
+        if (!isSafeAccountId(accountId) || !isSafeBotId(botId)) continue
+        if (existingAccounts.has(accountId)) continue // keep the pack's own binding
+        try {
+          bindAccount(pack, { accountId, botId })
+          existingAccounts.add(accountId)
+          importedBindings++
+        } catch {
+          /* invalid row skipped */
+        }
       }
     }
   }
 
   try {
-    writeAtomic(
-      markerFile,
-      JSON.stringify(
-        {
-          version: 1,
-          migratedAt: Date.now(),
-          legacyPresent,
-          copied,
-          importedBindings,
-          importedContexts,
-        },
-        null,
-        2,
-      ),
-    )
+    if (isRepair) {
+      writeAtomic(
+        repairMarkerFile,
+        JSON.stringify(
+          {
+            version: 1,
+            repairedAt: Date.now(),
+            legacyPresent,
+            copied,
+            importedContexts,
+          },
+          null,
+          2,
+        ),
+      )
+    } else {
+      writeAtomic(
+        markerFile,
+        JSON.stringify(
+          {
+            version: 1,
+            migratedAt: Date.now(),
+            legacyPresent,
+            copied,
+            importedBindings,
+            importedContexts,
+          },
+          null,
+          2,
+        ),
+      )
+      writeAtomic(
+        repairMarkerFile,
+        JSON.stringify(
+          {
+            version: 1,
+            completedAt: Date.now(),
+            initialMigration: true,
+          },
+          null,
+          2,
+        ),
+      )
+    }
   } catch {
     /* a marker write failure is not fatal for the copied files */
   }
 
-  return { skipped: false, legacyPresent, copied, importedBindings }
+  if (isRepair) {
+    return { skipped: false, repaired: true, legacyPresent, copied, importedBindings: 0, importedContexts }
+  }
+  return { skipped: false, legacyPresent, copied, importedBindings, importedContexts }
 }
 
 export { MARKER }
