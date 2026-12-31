@@ -9,6 +9,37 @@
 /** Foreground polling cadence while the window is visible (~60s). */
 export const FREE_QUOTA_FOREGROUND_REFRESH_MS = 60_000
 
+/** Small cushion so a timer aimed at resetAt lands at/after the instant. */
+export const FREE_QUOTA_RESET_TOLERANCE_MS = 250
+
+/** Latest instant the UI can render as a 4-digit-year local timestamp (9999-12-31 UTC). */
+const MAX_FREE_QUOTA_RESET_MS = 253_402_300_799_999
+
+function isValidIsoCalendarDate(trimmed: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/.exec(trimmed)
+  if (!match) return true
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1) return false
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  return day <= days[month - 1]
+}
+
+/**
+ * Whether the quota panels may start/timer network work. Only an explicit
+ * `hidden` document is background; missing DOM (tests/SSR) is treated visible.
+ */
+export function isFreeQuotaDocumentVisible(
+  doc: { visibilityState?: string } | null | undefined = typeof document === 'undefined'
+    ? null
+    : document,
+): boolean {
+  if (!doc) return true
+  return doc.visibilityState !== 'hidden'
+}
+
 /**
  * Parse a backend reset timestamp. Accepts an ISO/RFC string, an epoch-ms
  * number or a numeric epoch-ms string. Zero, negative, non-finite and
@@ -24,12 +55,13 @@ export function parseFreeQuotaResetMs(value: unknown): number | null {
     if (/^[+-]?\d+(?:\.\d+)?$/.test(trimmed)) {
       ms = Number(trimmed)
     } else {
+      if (!isValidIsoCalendarDate(trimmed)) return null
       ms = Date.parse(trimmed)
     }
   } else {
     return null
   }
-  if (!Number.isFinite(ms) || ms <= 0) return null
+  if (!Number.isFinite(ms) || ms <= 0 || ms > MAX_FREE_QUOTA_RESET_MS) return null
   return ms
 }
 
@@ -72,6 +104,7 @@ export function formatFreeQuotaResetLocal(
   const minute = pick('minute')
   const second = pick('second')
   if (!year || !month || !day || !hour || !minute || !second) return ''
+  if (!/^\d{1,4}$/.test(year)) return ''
   return [
     year.padStart(4, '0'),
     month.padStart(2, '0'),
@@ -80,6 +113,30 @@ export function formatFreeQuotaResetLocal(
     minute.padStart(2, '0'),
     second.padStart(2, '0'),
   ].join('-')
+}
+
+/**
+ * Foreground timer delay: min(interval, future resetAt - now + tolerance).
+ * Past/invalid reset times fall back to the normal foreground interval; the
+ * one-shot due refresh is driven separately by shouldFetchForResetReached().
+ */
+export function computeFreeQuotaForegroundDelay(
+  resetAt: unknown,
+  nowMs: number,
+  intervalMs: number = FREE_QUOTA_FOREGROUND_REFRESH_MS,
+): number {
+  const safeInterval =
+    Number.isFinite(intervalMs) && intervalMs > 0
+      ? intervalMs
+      : FREE_QUOTA_FOREGROUND_REFRESH_MS
+  const resetMs = parseFreeQuotaResetMs(resetAt)
+  if (resetMs === null || !Number.isFinite(nowMs)) return safeInterval
+  const remaining = resetMs - nowMs
+  if (!Number.isFinite(remaining) || remaining <= 0) return safeInterval
+  return Math.max(
+    0,
+    Math.min(safeInterval, remaining + FREE_QUOTA_RESET_TOLERANCE_MS),
+  )
 }
 
 /**

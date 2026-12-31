@@ -10,7 +10,10 @@ import {
   type FatiaoAiFreeQuotaResetResult,
   type FatiaoAiFreeQuotaStatus,
 } from './freeModelAdsModel'
-import { formatFreeQuotaResetLocal } from './freeQuotaResetTime'
+import {
+  formatFreeQuotaResetLocal,
+  isFreeQuotaDocumentVisible,
+} from './freeQuotaResetTime'
 
 export interface FreeModelQuotaPillProps {
   locale: AppLocale
@@ -83,6 +86,8 @@ export default function FreeModelQuotaPill({
   const mountedRef = useRef(true)
   const inFlightRef = useRef(false)
   const seqRef = useRef(0)
+  const epochRef = useRef(0)
+  const resettingRef = useRef(false)
 
   const onStatusChangeRef = useRef(onStatusChange)
   useEffect(() => {
@@ -93,25 +98,47 @@ export default function FreeModelQuotaPill({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      epochRef.current++
       seqRef.current++
+      inFlightRef.current = false
+      resettingRef.current = false
     }
   }, [])
 
   useEffect(() => {
+    epochRef.current++
+    seqRef.current++
+    inFlightRef.current = false
+    resettingRef.current = false
+    setResetting(false)
     if (initialStatus && typeof initialStatus === 'object') setStatus(initialStatus)
+    else if (initialStatus === null) setStatus(null)
   }, [initialStatus])
+
+  // Account/model switch: invalidate any response/reset from the previous model
+  // and let the load effect below start a fresh request for the new model.
+  useEffect(() => {
+    epochRef.current++
+    seqRef.current++
+    inFlightRef.current = false
+    resettingRef.current = false
+    setResetting(false)
+    setResetDone(false)
+    setErrorCode(null)
+  }, [modelId])
 
   // Single-flight fetch shared by mount and popover-open: the chat entry must be
   // fresh whenever the user opens it, without stacking duplicate requests or
   // applying a stale response after unmount / reset / account switch.
   const loadStatus = useCallback(async (): Promise<void> => {
-    if (inFlightRef.current) return
+    if (inFlightRef.current || resettingRef.current) return
+    if (!isFreeQuotaDocumentVisible()) return
     const fn = getFatiaoAdsApi().modelAuthFatiaoAiFreeQuotaStatus
     if (typeof fn !== 'function') return
     inFlightRef.current = true
     const seq = ++seqRef.current
     try {
-      const raw = await fn({})
+      const raw = await fn(modelId ? { modelId } : {})
       if (!mountedRef.current || seq !== seqRef.current) return
       const next = unwrapIpcResult<FatiaoAiFreeQuotaStatus>(raw)
       if (next && typeof next === 'object') {
@@ -123,9 +150,10 @@ export default function FreeModelQuotaPill({
     } finally {
       if (seq === seqRef.current) inFlightRef.current = false
     }
-  }, [])
+  }, [modelId])
 
   useEffect(() => {
+    if (!isFreeQuotaDocumentVisible()) return
     void loadStatus()
   }, [loadStatus])
 
@@ -138,13 +166,18 @@ export default function FreeModelQuotaPill({
       setErrorCode('resetFailed')
       return
     }
+    const epoch = epochRef.current
+    // Invalidate any status request already in flight before the reset.
+    seqRef.current++
+    inFlightRef.current = false
+    resettingRef.current = true
     setResetting(true)
     setErrorCode(null)
     setResetDone(false)
     try {
       const raw = await fn()
       const result = unwrapIpcResult<FatiaoAiFreeQuotaResetResult>(raw)
-      if (!mountedRef.current) return
+      if (!mountedRef.current || epoch !== epochRef.current) return
       let nextStatus: FatiaoAiFreeQuotaStatus | null =
         result?.status && typeof result.status === 'object' ? result.status : null
       let decrementCard = false
@@ -161,28 +194,31 @@ export default function FreeModelQuotaPill({
         }
         decrementCard = !nextStatus
       }
-      if (!mountedRef.current) return
-      // Invalidate any status request already in flight before the reset.
+      if (!mountedRef.current || epoch !== epochRef.current) return
+      // Invalidate any status request that started while the reset was pending.
       seqRef.current++
       inFlightRef.current = false
       if (nextStatus) {
         const applied = applyResetToStatus(nextStatus, decrementCard)
         setStatus(applied)
-        onStatusChange?.(applied)
+        onStatusChangeRef.current?.(applied)
       } else if (status) {
         const applied = applyResetToStatus(status, true)
         setStatus(applied)
-        onStatusChange?.(applied)
+        onStatusChangeRef.current?.(applied)
       }
       setResetDone(true)
     } catch (err) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || epoch !== epochRef.current) return
       const code = readErrorCode(err)
       if (code === 'E_FREE_QUOTA_NOT_EXHAUSTED') setErrorCode('E_FREE_QUOTA_NOT_EXHAUSTED')
       else if (code === 'E_NO_RESET_VOUCHER') setErrorCode('E_NO_RESET_VOUCHER')
       else setErrorCode('resetFailed')
     } finally {
-      if (mountedRef.current) setResetting(false)
+      if (epoch === epochRef.current) {
+        resettingRef.current = false
+        if (mountedRef.current) setResetting(false)
+      }
     }
   }
 

@@ -11,7 +11,10 @@ import {
 } from '../chat/freeModelAdsModel'
 import {
   FREE_QUOTA_FOREGROUND_REFRESH_MS,
+  computeFreeQuotaForegroundDelay,
   formatFreeQuotaResetLocal,
+  isFreeQuotaDocumentVisible,
+  parseFreeQuotaResetMs,
   shouldFetchForResetReached,
 } from '../chat/freeQuotaResetTime'
 
@@ -82,6 +85,7 @@ export default function FatiaoFreeQuotaCard({
   const seqRef = useRef(0)
   const resetAtRef = useRef('')
   const handledResetRef = useRef<unknown>(null)
+  const armRef = useRef<(() => void) | null>(null)
 
   const fetchStatus = useCallback(async (): Promise<FatiaoAiFreeQuotaStatus | null> => {
     const fn = getFatiaoAdsApi().modelAuthFatiaoAiFreeQuotaStatus
@@ -100,6 +104,7 @@ export default function FatiaoFreeQuotaCard({
     return () => {
       mountedRef.current = false
       seqRef.current++
+      inFlightRef.current = false
     }
   }, [])
 
@@ -108,6 +113,7 @@ export default function FatiaoFreeQuotaCard({
   // response is dropped instead of overwriting fresher state.
   const load = useCallback(async (): Promise<FatiaoAiFreeQuotaStatus | null> => {
     if (inFlightRef.current) return null
+    if (!isFreeQuotaDocumentVisible()) return null
     inFlightRef.current = true
     const seq = ++seqRef.current
     try {
@@ -117,18 +123,20 @@ export default function FatiaoFreeQuotaCard({
         setStatus(next)
         const resetAt = deriveWeeklyQuotaProgress(next)?.resetAt ?? ''
         resetAtRef.current = resetAt
-        handledResetRef.current = resetAt
+        // Deliberately do NOT mark a future resetAt handled here: arm() must
+        // still fire at the reset instant (and a reached value is consumed by
+        // the timer callback before it refreshes).
       }
       return next
     } finally {
-      inFlightRef.current = false
+      if (seq === seqRef.current) inFlightRef.current = false
     }
   }, [fetchStatus])
 
   // Auto-refresh replaces the old manual refresh button: first mount, a ~60s
   // poll only while the window is visible, immediate refetch when the window
   // becomes visible/focused again, and a one-shot refetch when the backend reset
-  // time is reached. Hidden windows never poll.
+  // time is reached. Hidden windows never poll or start a request.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null
     let cancelled = false
@@ -140,40 +148,63 @@ export default function FatiaoFreeQuotaCard({
     }
     const arm = (): void => {
       clearTimer()
-      if (cancelled || document.visibilityState !== 'visible') return
+      if (cancelled || !isFreeQuotaDocumentVisible()) return
+      const now = Date.now()
       const due = shouldFetchForResetReached(
         resetAtRef.current,
         handledResetRef.current,
-        Date.now(),
+        now,
       )
-      // Consume a reached reset value before fetching so a failing request can
-      // never re-arm an immediate retry loop; the next tick is always ~60s.
-      if (due) handledResetRef.current = resetAtRef.current
+      const delay = due
+        ? 0
+        : computeFreeQuotaForegroundDelay(
+            resetAtRef.current,
+            now,
+            FREE_QUOTA_FOREGROUND_REFRESH_MS,
+          )
       timer = setTimeout(
         () => {
           timer = null
+          if (cancelled || !isFreeQuotaDocumentVisible()) return
+          // Consume a reached reset value BEFORE refreshing so a failing request
+          // or the same expired value returned again can never spin a loop.
+          if (
+            shouldFetchForResetReached(
+              resetAtRef.current,
+              handledResetRef.current,
+              Date.now(),
+            )
+          ) {
+            handledResetRef.current = resetAtRef.current
+          }
           void load().finally(() => {
             if (!cancelled) arm()
           })
         },
-        due ? 0 : FREE_QUOTA_FOREGROUND_REFRESH_MS,
+        delay,
       )
     }
     const refreshNow = (): void => {
-      if (cancelled) return
+      if (cancelled || !isFreeQuotaDocumentVisible()) {
+        clearTimer()
+        return
+      }
+      clearTimer()
       void load().finally(() => {
         if (!cancelled) arm()
       })
     }
     const onVisibilityChange = (): void => {
-      if (document.visibilityState === 'visible') refreshNow()
+      if (isFreeQuotaDocumentVisible()) refreshNow()
       else clearTimer()
     }
+    armRef.current = arm
     refreshNow()
     document.addEventListener('visibilitychange', onVisibilityChange)
     window.addEventListener('focus', refreshNow)
     return () => {
       cancelled = true
+      armRef.current = null
       clearTimer()
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('focus', refreshNow)
@@ -189,6 +220,9 @@ export default function FatiaoFreeQuotaCard({
       setErrorCode('resetFailed')
       return
     }
+    // Invalidate any status request already in flight before the reset.
+    seqRef.current++
+    inFlightRef.current = false
     setResetting(true)
     setErrorCode(null)
     setResetDone(false)
@@ -204,7 +238,7 @@ export default function FatiaoFreeQuotaCard({
         decrementCard = !nextStatus
       }
       if (mountedRef.current) {
-        // Drop any response that was already in flight before the reset.
+        // Drop any status response that was already in flight before applying.
         seqRef.current++
         inFlightRef.current = false
         const applied = nextStatus
@@ -216,9 +250,14 @@ export default function FatiaoFreeQuotaCard({
           setStatus(applied)
           const nextResetAt = deriveWeeklyQuotaProgress(applied)?.resetAt ?? ''
           resetAtRef.current = nextResetAt
-          handledResetRef.current = nextResetAt
+          const nextResetMs = parseFreeQuotaResetMs(nextResetAt)
+          // A future resetAt must stay armed for its due timer; only an
+          // already-reached/invalid value is consumed so reset cannot loop.
+          handledResetRef.current =
+            nextResetMs !== null && nextResetMs > Date.now() ? null : nextResetAt
         }
         setResetDone(true)
+        armRef.current?.()
       }
     } catch (err) {
       if (!mountedRef.current) return
