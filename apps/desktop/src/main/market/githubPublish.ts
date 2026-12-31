@@ -308,6 +308,19 @@ async function publishWithToken(
         headSha = sha
         break
       }
+      // GitHub's documented response for an empty repository is a 409 with
+      // this exact message. A generic 409 is not proof of an empty repo and
+      // is retried below as transient. GitHub cannot create a ref in an empty
+      // repository (even when the commit object exists), so stop before any
+      // write and tell the user to initialize the repo first.
+      const refMessage =
+        typeof refRes.data?.['message'] === 'string' ? refRes.data['message'].trim() : ''
+      if (refRes.status === 409 && /^git repository is empty\.?$/i.test(refMessage)) {
+        throw new MarketError(
+          'E_MARKET_GITHUB_REF_FAILED',
+          `Repository ${owner}/${repoName} is empty. Initialize it with a first commit or README on GitHub before publishing; publishing cannot auto-initialize an empty repository.`,
+        )
+      }
       if ((refRes.status === 404 || refRes.status === 409) && attempt < 2) {
         await sleep(retryDelayMs)
         continue
@@ -380,7 +393,7 @@ async function publishWithToken(
       )
     }
 
-    // 6. Fast-forward the branch ref (never force push).
+    // 6. Fast-forward the branch ref (never force push, never create a ref).
     const updateRes = await ghFetch(
       `${repoPath}/git/refs/heads/${encodeBranch(branch)}`,
       {

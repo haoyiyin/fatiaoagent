@@ -198,17 +198,45 @@ check('ChatComposer: ONE attachFiles helper, reached from drop and paste', () =>
   const defs = composerSrc.match(/const attachFiles = useCallback/g) ?? []
   assert.equal(defs.length, 1, 'exactly one attachFiles helper')
   const helper = block(composerSrc, 'const attachFiles = useCallback')
-  assert.match(helper, /withAttachLock\(sid,/, 'keeps the attach lock')
-  assert.match(helper, /collectDroppedFiles\(\{ files: incoming \}, remaining\)/, 'keeps the ATTACHMENT_MAX cap')
+  assert.match(helper, /serializeAttachGesture\(sid,/, 'gestures take the attach slot in FIFO order')
+  // The regression this pins: `if (isAttachInFlight(sid)) { warn; return }` threw the
+  // pasted screenshot away (no chip, no staged bytes) and blamed 「附件数量已达上限」.
+  assert.ok(
+    !/isAttachInFlight\(sid\)/.test(helper),
+    'a paste/drop must never be thrown away because another attach is running',
+  )
+  assert.match(helper, /collectDroppedFiles\(\{ files: queued \}, remaining\)/, 'keeps the ATTACHMENT_MAX cap')
   assert.match(helper, /sessionIngestFiles\(\{ sessionId: sid, files \}\)/, 'keeps the single ingest IPC')
   assert.match(helper, /insertAttachment\(attachment\)/, 'still hangs the chips')
+  // The queued body may run AFTER the user switched sessions. Deciding from the
+  // mounted composer then measured against the wrong draft (and pruned the original
+  // draft's staged uploads with another session's relPaths).
+  assert.match(helper, /resolveGestureDraft\(sid\)/, 'count/naming/prune read the ORIGINAL session draft')
+  assert.ok(
+    !/getAttachments\(\)/.test(helper),
+    'attachFiles never reads "whatever composer is mounted now" for its count/naming/prune',
+  )
+  assert.match(
+    helper,
+    /const payload = Array\.from\(incoming\)[\s\S]*serializeAttachGesture\(sid/,
+    'the payload is snapshotted before the gesture is queued',
+  )
 
   const drop = block(composerSrc, 'const handleDrop = useCallback')
   const paste = block(composerSrc, 'const handlePasteFiles = useCallback')
-  assert.match(drop, /attachFiles\(e\.dataTransfer\.files\)/, 'handleDrop goes through attachFiles')
-  assert.match(paste, /attachFiles\(pasted\)/, 'paste goes through attachFiles')
+  assert.match(drop, /attachFiles\(dropped\)/, 'handleDrop goes through attachFiles')
+  assert.match(
+    drop,
+    /const dropped = snapshotDropFiles\(e\.dataTransfer\)[\s\S]*await attachFiles\(dropped\)/,
+    'handleDrop snapshots the drop FileList synchronously, before any await',
+  )
+  assert.ok(
+    !/attachFiles\(e\.dataTransfer\.files\)/.test(composerSrc),
+    'a live DataTransfer FileList is never handed to the queued body (it is empty by then)',
+  )
+  assert.match(paste, /attachFiles\(files,/, 'paste goes through attachFiles')
   assert.match(paste, /pastedFileList\(files\b/, 'paste filters/sanitises via the pure helper')
-  assert.match(paste, /existingNames/, 'paste passes current attachment names into the helper')
+  assert.match(paste, /existingNames/, 'paste names itself against the live attachment names')
   assert.ok(
     !/sessionIngestFiles/.test(drop) && !/sessionIngestFiles/.test(paste),
     'neither call site kept its own copy of the ingest logic',

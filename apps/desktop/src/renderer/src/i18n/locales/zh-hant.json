@@ -1559,7 +1559,6 @@
   "chat.freeQuota.verifyingCount": "發放中 {count} 張",
   "chat.freeQuota.resetNote": "30 天有效 · 週額度用完後可立即重置",
   "chat.freeQuota.resetWeeklyNow": "重置",
-  "chat.freeQuota.copyInviteLink": "複製邀請連結",
   "chat.freeQuota.inviteFriends": "邀請好友",
   "chat.freeQuota.thisWeekUsed": "本週 {pct}%",
   "chat.freeQuota.refresh": "重新整理",

@@ -15,12 +15,11 @@
  *   - The new components must stay emoji-free, listener-free (no document
  *     keydown owner) and free of static Modal.confirm calls.
  */
-import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { t } from '../i18n/i18n.ts'
+import { t, MESSAGE_KEYS } from '../i18n/i18n.ts'
 import { isDailyLimitErrorRow } from './errorRetry.ts'
 import {
   createViewabilityTracker,
@@ -680,6 +679,111 @@ function check(cond, label) {
     'reset buttons in Settings card, chat pill and banner are strictly disabled unless canResetNow',
   )
 
+  // ── One invite entry per quota surface ──
+  // "Copy invite link" and "Invite friends" were two controls doing the same
+  // job on the settings card, and the chat pill shipped a second copy CTA. The
+  // invite entry is now a single "Invite friends" action that opens the
+  // referrals panel (which keeps its own copy/share controls downstream).
+  const inviteEntries = (src) => (src.match(/data-ft-free-quota-invite-friends="1"/g) ?? []).length
+  const inviteLabels = (src) => (src.match(/chat\.freeQuota\.inviteFriends/g) ?? []).length
+  const hasCopyInviteCta = (src) =>
+    src.includes('chat.freeQuota.copyInviteLink') ||
+    src.includes('chat.freeQuota.inviteCopied') ||
+    src.includes('data-ft-settings-free-quota-invite="1"') ||
+    src.includes('data-ft-chat-pill-invite-btn="1"') ||
+    src.includes('copyTextToClipboard')
+  check(inviteEntries(settingsCard) === 1, 'settings quota card has exactly one invite entry')
+  check(inviteLabels(settingsCard) === 1, 'settings quota card labels its invite entry with inviteFriends')
+  check(!hasCopyInviteCta(settingsCard), 'settings quota card drops the duplicate copy-invite CTA/state/helper')
+  check(inviteEntries(pill) === 1, 'chat quota pill popover has exactly one invite entry')
+  check(inviteLabels(pill) === 1, 'chat quota pill labels its invite entry with inviteFriends')
+  check(!hasCopyInviteCta(pill), 'chat pill popover drops the standalone copy-invite CTA/state/helper')
+  // One shared invite entry: both surfaces call the same helper, which builds
+  // the fixed console referrals URL from the locale and resolves the native
+  // external opener. Neither hand-builds a URL nor gates on `progress.inviteUrl`
+  // (the referral link can be missing / not generated yet).
+  const inviteButton = (src) => {
+    const i = src.indexOf('data-ft-free-quota-invite-friends="1"')
+    if (i < 0) return ''
+    const start = Math.max(src.lastIndexOf('<Button', i), src.lastIndexOf('<button', i))
+    const end = Math.min(
+      ...[
+        src.indexOf('</Button>', i),
+        src.indexOf('</button>', i),
+      ].filter((n) => n !== -1),
+    )
+    if (start < 0 || !Number.isFinite(end)) return ''
+    return src.slice(start, end)
+  }
+  check(
+    settingsCard.includes("from '../chat/referralInvite'") &&
+      /openReferralInvite\(\{\s*locale\s*\}\)/.test(settingsCard),
+    'settings quota card uses the shared invite entry with only its locale',
+  )
+  check(
+    !settingsCard.includes('openExternal'),
+    'settings quota card takes/forwards no openExternal prop (native bridge lookup lives in the helper)',
+  )
+  const quotaCardMount = (() => {
+    const start = oauth.indexOf('<FatiaoFreeQuotaCard')
+    if (start < 0) return ''
+    const end = oauth.indexOf('/>', start)
+    return end > start ? oauth.slice(start, end) : ''
+  })()
+  check(
+    quotaCardMount.length > 0 && !quotaCardMount.includes('openExternal'),
+    'OAuthProvidersSection mounts FatiaoFreeQuotaCard without an openExternal prop',
+  )
+  check(
+    pill.includes("from './referralInvite'") && /openReferralInvite\(\{\s*locale\s*\}\)/.test(pill),
+    'chat quota pill uses the same shared invite entry with its locale',
+  )
+  check(
+    !settingsCard.includes('buildFatiaoWebUrl') && !pill.includes('buildFatiaoWebUrl'),
+    'neither surface hand-builds the console URL (one shared invite target)',
+  )
+  check(
+    !settingsCard.includes('progress.inviteUrl') && !pill.includes('progress.inviteUrl'),
+    'invite entries never gate on the server-issued invite URL',
+  )
+  check(
+    inviteButton(settingsCard).length > 0 &&
+      !/\bdisabled\b/.test(inviteButton(settingsCard)) &&
+      inviteButton(pill).length > 0 &&
+      !/\bdisabled\b/.test(inviteButton(pill)),
+    'invite buttons stay clickable when the referral link is missing or not generated',
+  )
+  check(
+    /\bautoInsertSpace=\{false\}/.test(inviteButton(pill)),
+    'chat pill invite button explicitly disables antd autoInsertSpace between CJK characters',
+  )
+  check(
+    !chatPanel.includes('handleOpenInviteFriends') && !pill.includes('openExternal'),
+    'ChatPanel no longer forwards a duplicate invite opener and the pill takes no invite prop',
+  )
+  // Negative control: the button-slice probe must see disabled when it is there.
+  check(
+    /\bdisabled\b/.test(
+      inviteButton(
+        settingsCard.replace(
+          'data-ft-free-quota-invite-friends="1"',
+          'data-ft-free-quota-invite-friends="1"\n          disabled={!progress.inviteUrl}',
+        ),
+      ),
+    ),
+    'NEG: the invite-button probe catches a re-added inviteUrl gate',
+  )
+  // Negative control for the detector: a re-added copy CTA would trip it.
+  check(
+    hasCopyInviteCta(settingsCard + '<button>{t(locale, \'chat.freeQuota.copyInviteLink\')}</button>'),
+    'NEG: copy-invite CTA detector catches a re-added button',
+  )
+  // Downstream copy/share must survive in the invite panel/banner copy row.
+  check(
+    banner.includes('copyTextToClipboard') && banner.includes('chat.freeQuota.copyInvite'),
+    'FreeQuotaExhaustedBanner keeps its downstream copy-invite capability',
+  )
+
   const forbidden = [
     '50 万',
     '500,000',
@@ -775,6 +879,21 @@ function check(cond, label) {
     !newCss.includes('1px solid var(--ft-border'),
     'new weekly quota CSS never writes invalid 1px solid border tokens',
   )
+  // The standalone `.ft-free-quota-bar` rule is width:100% with a 1px border on
+  // both sides. App.css has no global `* { box-sizing: border-box }` reset, so
+  // content-box sizing makes the bar 100% + 2px wide — it overflows its 260px
+  // popover by 2px (clientWidth 260 / scrollWidth 262). The rule itself must
+  // opt into border-box so 100% includes the border.
+  const barRuleStart = appCss.indexOf('.ft-free-quota-bar {')
+  const barRuleEnd = appCss.indexOf('}', barRuleStart)
+  const barRule =
+    barRuleStart >= 0 && barRuleEnd > barRuleStart
+      ? appCss.slice(barRuleStart, barRuleEnd)
+      : ''
+  check(
+    barRule.includes('width: 100%') && /box-sizing:\s*border-box/.test(barRule),
+    '.ft-free-quota-bar is width:100% with a 2-side border and declares box-sizing: border-box',
+  )
   for (const cls of [
     '.ft-free-quota-card',
     '.ft-free-quota-bar',
@@ -859,7 +978,6 @@ function check(cond, label) {
     'chat.freeQuota.verifyingCount',
     'chat.freeQuota.resetNote',
     'chat.freeQuota.resetWeeklyNow',
-    'chat.freeQuota.copyInviteLink',
     'chat.freeQuota.inviteFriends',
     'chat.freeQuota.thisWeekUsed',
     'chat.freeQuota.refresh',
@@ -872,6 +990,35 @@ function check(cond, label) {
   check(
     enKeys.every((key) => t('zh', key) !== key && t('en', key) !== key),
     'all new keys resolve in zh and en',
+  )
+  // The removed duplicate "copy invite link" control owned this key. The single
+  // invite-friends entry replaced it, so the key must be gone from the type
+  // union, both built-in dictionaries and every shipped locale pack.
+  const RETIRED_COPY_INVITE_KEY = 'chat.freeQuota.copyInviteLink'
+  check(
+    !MESSAGE_KEYS.has(RETIRED_COPY_INVITE_KEY),
+    'copyInviteLink is not a declared message key',
+  )
+  check(
+    !i18nSrc.includes(`'${RETIRED_COPY_INVITE_KEY}'`) &&
+      t('zh', RETIRED_COPY_INVITE_KEY) === RETIRED_COPY_INVITE_KEY &&
+      t('en', RETIRED_COPY_INVITE_KEY) === RETIRED_COPY_INVITE_KEY,
+    'copyInviteLink is gone from the zh/en dictionaries and key definitions',
+  )
+  for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
+    const body = JSON.parse(
+      readFileSync(join(here, '..', 'i18n', 'locales', `${code}.json`), 'utf8'),
+    )
+    check(
+      !(RETIRED_COPY_INVITE_KEY in body),
+      `${code}.json: retired copyInviteLink key is absent`,
+    )
+  }
+  check(
+    typeof t('zh', 'chat.freeQuota.copyInvite') === 'string' &&
+      typeof t('zh', 'chat.freeQuota.inviteCopied') === 'string' &&
+      t('zh', 'chat.freeQuota.copyInvite') !== 'chat.freeQuota.copyInvite',
+    'the banner-owned copyInvite/inviteCopied keys survive',
   )
   check(
     t('zh', 'chat.freeQuota.verifyingCount', { count: 1 }) === '发放中 1 张',

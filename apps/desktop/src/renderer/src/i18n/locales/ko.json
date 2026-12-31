@@ -1559,7 +1559,6 @@
   "chat.freeQuota.verifyingCount": "발급 중 {count}장",
   "chat.freeQuota.resetNote": "30일 유효 · 주간 할당량을 다 사용하면 즉시 초기화 가능",
   "chat.freeQuota.resetWeeklyNow": "초기화",
-  "chat.freeQuota.copyInviteLink": "초대 링크 복사",
   "chat.freeQuota.inviteFriends": "친구 초대",
   "chat.freeQuota.thisWeekUsed": "이번 주 {pct}%",
   "chat.freeQuota.refresh": "새로고침",

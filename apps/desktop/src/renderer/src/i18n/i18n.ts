@@ -1070,7 +1070,6 @@ export type MessageKey =
   | 'chat.freeQuota.verifyingCount'
   | 'chat.freeQuota.resetNote'
   | 'chat.freeQuota.resetWeeklyNow'
-  | 'chat.freeQuota.copyInviteLink'
   | 'chat.freeQuota.inviteFriends'
   | 'chat.freeQuota.thisWeekUsed'
   | 'chat.freeQuota.refresh'
@@ -2723,7 +2722,7 @@ const zh: Record<MessageKey, string> = {
   'settings.themeLight': '浅色',
   'settings.themeSystem': '跟随系统',
   'settings.language': '语言',
-  'settings.langZh': '中文',
+  'settings.langZh': '简体中文',
   'settings.langEn': 'English',
   'titlebar.minimize': '最小化',
   'titlebar.maximize': '最大化',
@@ -2789,8 +2788,7 @@ const zh: Record<MessageKey, string> = {
   'chat.freeQuota.verifyingCount': '发放中 {count} 张',
   'chat.freeQuota.resetNote': '30 天有效 · 周额度用完后可立即重置',
   'chat.freeQuota.resetWeeklyNow': '重置',
-  'chat.freeQuota.copyInviteLink': '复制邀请链接',
-  'chat.freeQuota.inviteFriends': '邀请好友',
+  'chat.freeQuota.inviteFriends': '邀请',
   'chat.freeQuota.thisWeekUsed': '本周 {pct}%',
   'chat.freeQuota.refresh': '刷新',
   // One neutral line after a silent model fallback (the user's model could not
@@ -4449,7 +4447,7 @@ const en: Record<MessageKey, string> = {
   'settings.themeLight': 'Light',
   'settings.themeSystem': 'System',
   'settings.language': 'Language',
-  'settings.langZh': '中文',
+  'settings.langZh': '简体中文',
   'settings.langEn': 'English',
   'titlebar.minimize': 'Minimize',
   'titlebar.maximize': 'Maximize',
@@ -4515,7 +4513,6 @@ const en: Record<MessageKey, string> = {
   'chat.freeQuota.verifyingCount': 'Issuing ({count})',
   'chat.freeQuota.resetNote': 'Valid for 30 days · redeem immediately once weekly quota is exhausted',
   'chat.freeQuota.resetWeeklyNow': 'Reset',
-  'chat.freeQuota.copyInviteLink': 'Copy invite link',
   'chat.freeQuota.inviteFriends': 'Invite friends',
   'chat.freeQuota.thisWeekUsed': '{pct}% this week',
   'chat.freeQuota.refresh': 'Refresh',
@@ -5315,14 +5312,16 @@ export function registerLocaleStrings(locale: string, entries: Record<string, st
 // ja/ko/ru/vi/es/ar/zh-hant UI listed every language in English (MAC-A8-02
 // measured "Chinese (Simplified) / English / Japanese" on the ar UI).
 //
-// The `zh` column deliberately keeps SELF-names (中文, 日本語, Русский, العربية …)
+// The `zh` column deliberately keeps SELF-names (简体中文, 日本語, Русский, العربية …)
 // rather than translated ones: a language picker is how users find their own
 // language, and the zh column is what a zh UI has always shown — keeping it also
 // keeps `localeDisplayName('ja') === '日本語'` under the default zh locale, which
 // i18n.selfcheck pins. Every other column is a real translation of the name.
+// The Simplified Chinese row names the `zh` option 简体中文 (never a bare 中文,
+// which reads as the whole Chinese family next to 中文（繁體）).
 const LOCALE_DISPLAY_NAMES: Record<string, Record<string, string>> = {
   zh: {
-    zh: '中文',
+    zh: '简体中文',
     'zh-hant': '中文（繁體）',
     en: 'English',
     ja: '日本語',

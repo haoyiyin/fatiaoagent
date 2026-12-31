@@ -1559,7 +1559,6 @@
   "chat.freeQuota.verifyingCount": "Đang phát {count}",
   "chat.freeQuota.resetNote": "Hiệu lực 30 ngày · đặt lại ngay khi hạn mức tuần hết",
   "chat.freeQuota.resetWeeklyNow": "Đặt lại",
-  "chat.freeQuota.copyInviteLink": "Sao chép liên kết mời",
   "chat.freeQuota.inviteFriends": "Mời bạn bè",
   "chat.freeQuota.thisWeekUsed": "{pct}% tuần này",
   "chat.freeQuota.refresh": "Làm mới",

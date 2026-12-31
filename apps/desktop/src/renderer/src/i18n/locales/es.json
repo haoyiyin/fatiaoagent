@@ -1559,7 +1559,6 @@
   "chat.freeQuota.verifyingCount": "Emitiendo ({count})",
   "chat.freeQuota.resetNote": "Válidas 30 días · reinicia al instante cuando se agote la cuota semanal",
   "chat.freeQuota.resetWeeklyNow": "Reiniciar",
-  "chat.freeQuota.copyInviteLink": "Copiar enlace de invitación",
   "chat.freeQuota.inviteFriends": "Invitar amigos",
   "chat.freeQuota.thisWeekUsed": "{pct}% esta semana",
   "chat.freeQuota.refresh": "Actualizar",

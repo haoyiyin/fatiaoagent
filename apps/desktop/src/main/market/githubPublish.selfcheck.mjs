@@ -255,6 +255,345 @@ try {
   }
 
   // ──────────────────────────────────────────────────────────────────────
+  // 2b. Confirmed empty existing repo fails before any write with guidance
+  // ──────────────────────────────────────────────────────────────────────
+  {
+    const root = makeRoot('existing-empty')
+    const credentialId = seedCredential(root)
+    makeSkill(root, 'empty-skill')
+    const staged = stageAndScanForPublish(root, {
+      kind: 'skill',
+      slug: 'empty-skill',
+      generateReadme: false,
+    })
+    const confirmHash = staged.preview.packageHash
+    staged.cleanup()
+
+    const requests = []
+    const writes = []
+    let refLookups = 0
+    const mockFetch = async (url, init = {}) => {
+      const u = new URL(String(url))
+      const method = init.method ?? 'GET'
+      requests.push({ method, path: u.pathname })
+      if (method === 'GET' && u.pathname === '/user') return res(200, { login: 'octocat' })
+      if (method === 'GET' && u.pathname === '/repos/octocat/existing-empty') {
+        return res(200, { owner: { login: 'octocat' }, private: false, default_branch: 'main' })
+      }
+      if (method === 'GET' && u.pathname === '/repos/octocat/existing-empty/git/ref/heads/main') {
+        refLookups++
+        return res(409, { message: 'Git Repository is empty.' })
+      }
+      if (method !== 'GET') {
+        writes.push({ method, path: u.pathname })
+        return res(409, { message: 'write must not be attempted for an empty repository' })
+      }
+      return res(404, { message: 'not found' })
+    }
+
+    const err = await expectReject(
+      'confirmed empty repository fails before any write',
+      () =>
+        publishToGitHub(
+          root,
+          {
+            botId: 'default',
+            credentialId,
+            kind: 'skill',
+            slug: 'empty-skill',
+            repoName: 'existing-empty',
+            generateReadme: false,
+            confirmHash,
+            confirmed: true,
+          },
+          { fetch: mockFetch, apiBaseUrl: 'https://api.github.test', retryDelayMs: 0, sleep: async () => {} },
+        ),
+      'E_MARKET_GITHUB_REF_FAILED',
+    )
+    check('confirmed empty repo is read once (documented 409 is terminal)', refLookups === 1, refLookups)
+    check(
+      'confirmed empty repo sends zero writes (no POST git/refs, blobs, trees, commits or topics)',
+      writes.length === 0 && requests.every((r) => r.method === 'GET'),
+      { writes, methods: requests.map((r) => r.method) },
+    )
+    check(
+      'confirmed empty repo error gives initialize-repo-first guidance',
+      /empty/i.test(err?.message ?? '') &&
+        /initiali[sz]e/i.test(err?.message ?? '') &&
+        /README|first commit/i.test(err?.message ?? ''),
+      err?.message,
+    )
+    check(
+      'confirmed empty repo persists no published record',
+      !readMarketPublishedMap(root)['skill:empty-skill'],
+      readMarketPublishedMap(root),
+    )
+  }
+
+  // ──────────────────────────────────────────────────────────────────────
+  // 2c. Retry after a post-ref failure builds on the new branch head
+  // ──────────────────────────────────────────────────────────────────────
+  {
+    const root = makeRoot('retry-existing')
+    const credentialId = seedCredential(root)
+    makeSkill(root, 'retry-skill')
+    const staged = stageAndScanForPublish(root, {
+      kind: 'skill',
+      slug: 'retry-skill',
+      generateReadme: false,
+    })
+    const confirmHash = staged.preview.packageHash
+    const previewPaths = staged.preview.files.map((f) => f.path)
+    staged.cleanup()
+
+    let headSha = '1'.repeat(40)
+    let commits = 0
+    let topicsPuts = 0
+    const commitsBodies = []
+    const refPatches = []
+    const trees = []
+    const mockFetch = async (url, init = {}) => {
+      const u = new URL(String(url))
+      const method = init.method ?? 'GET'
+      const body = init.body ? JSON.parse(init.body) : undefined
+      if (method === 'GET' && u.pathname === '/user') return res(200, { login: 'octocat' })
+      if (method === 'GET' && u.pathname === '/repos/octocat/retry-repo') {
+        return res(200, { owner: { login: 'octocat' }, private: false, default_branch: 'main' })
+      }
+      if (method === 'GET' && u.pathname === '/repos/octocat/retry-repo/git/ref/heads/main') {
+        return res(200, { object: { sha: headSha } })
+      }
+      if (method === 'POST' && u.pathname === '/repos/octocat/retry-repo/git/blobs') {
+        return res(201, { sha: 'blob-retry' })
+      }
+      if (method === 'POST' && u.pathname === '/repos/octocat/retry-repo/git/trees') {
+        trees.push(body)
+        return res(201, { sha: `tree-retry-${trees.length}` })
+      }
+      if (method === 'POST' && u.pathname === '/repos/octocat/retry-repo/git/commits') {
+        commits++
+        commitsBodies.push(body)
+        return res(201, { sha: `${commits}`.repeat(40).slice(0, 40) })
+      }
+      if (method === 'PATCH' && u.pathname === '/repos/octocat/retry-repo/git/refs/heads/main') {
+        refPatches.push(body)
+        headSha = body.sha
+        return res(200, { object: { sha: body.sha } })
+      }
+      if (method === 'GET' && u.pathname === '/repos/octocat/retry-repo/topics') {
+        return res(200, { names: ['keep-topic'] })
+      }
+      if (method === 'PUT' && u.pathname === '/repos/octocat/retry-repo/topics') {
+        topicsPuts++
+        if (topicsPuts === 1) return res(500, { message: 'temporary topics failure' })
+        return res(200, { names: body.names })
+      }
+      return res(404, { message: 'not found' })
+    }
+    const args = {
+      botId: 'default',
+      credentialId,
+      kind: 'skill',
+      slug: 'retry-skill',
+      repoName: 'retry-repo',
+      generateReadme: false,
+      confirmHash,
+      confirmed: true,
+    }
+    await expectReject(
+      'first publish fails at topics after advancing the branch',
+      () =>
+        publishToGitHub(root, args, {
+          fetch: mockFetch,
+          apiBaseUrl: 'https://api.github.test',
+          retryDelayMs: 0,
+          sleep: async () => {},
+        }),
+      'E_MARKET_GITHUB_TOPICS_FAILED',
+    )
+    check(
+      'failed publish leaves the branch at the first commit and writes no published record',
+      headSha === '1'.repeat(40) &&
+        !readMarketPublishedMap(root)['skill:retry-skill'] &&
+        commits === 1,
+      { headSha, commits },
+    )
+    const retry = await publishToGitHub(root, args, {
+      fetch: mockFetch,
+      apiBaseUrl: 'https://api.github.test',
+      retryDelayMs: 0,
+      sleep: async () => {},
+    })
+    check(
+      'retry reads the advanced branch head and creates a second commit on top of it',
+      commits === 2 &&
+        commitsBodies[1].parents.length === 1 &&
+        commitsBodies[1].parents[0] === '1'.repeat(40) &&
+        commitsBodies[1].tree === 'tree-retry-2' &&
+        retry.branch === 'main' &&
+        retry.createdRepo === false,
+      { commits, secondCommit: commitsBodies[1], retry },
+    )
+    check(
+      'both attempts fast-forward without force and keep identical file manifests',
+      refPatches.length === 2 &&
+        refPatches.every((p) => p.force === false) &&
+        trees.length === 2 &&
+        JSON.stringify(trees[0].tree.map((e) => e.path)) === JSON.stringify(previewPaths) &&
+        JSON.stringify(trees[1].tree.map((e) => e.path)) === JSON.stringify(previewPaths),
+      { refPatches, tree0: trees[0]?.tree?.map((e) => e.path), previewPaths },
+    )
+    check(
+      'retry persists the second commit as the published record',
+      readMarketPublishedMap(root)['skill:retry-skill']?.commitSha === retry.commitSha &&
+        retry.commitSha === '2'.repeat(40),
+      readMarketPublishedMap(root)['skill:retry-skill'],
+    )
+  }
+
+  // ──────────────────────────────────────────────────────────────────────
+  // 2d. Generic/transient 409 is retried and can still publish normally
+  // ──────────────────────────────────────────────────────────────────────
+  {
+    const root = makeRoot('transient-409')
+    const credentialId = seedCredential(root)
+    makeSkill(root, 'transient-skill')
+    const staged = stageAndScanForPublish(root, {
+      kind: 'skill',
+      slug: 'transient-skill',
+      generateReadme: false,
+    })
+    const confirmHash = staged.preview.packageHash
+    staged.cleanup()
+
+    const requests = []
+    let refLookups = 0
+    let refPatches = 0
+    const mockFetch = async (url, init = {}) => {
+      const u = new URL(String(url))
+      const method = init.method ?? 'GET'
+      const body = init.body ? JSON.parse(init.body) : undefined
+      requests.push({ method, path: u.pathname, body })
+      if (method === 'GET' && u.pathname === '/user') return res(200, { login: 'octocat' })
+      if (method === 'GET' && u.pathname === '/repos/octocat/transient-repo') {
+        return res(200, { owner: { login: 'octocat' }, private: false, default_branch: 'main' })
+      }
+      if (method === 'GET' && u.pathname === '/repos/octocat/transient-repo/git/ref/heads/main') {
+        refLookups++
+        if (refLookups < 3) return res(409, { message: 'Conflict' })
+        return res(200, { object: { sha: '1'.repeat(40) } })
+      }
+      if (method === 'POST' && u.pathname === '/repos/octocat/transient-repo/git/blobs') {
+        return res(201, { sha: 'blob-transient' })
+      }
+      if (method === 'POST' && u.pathname === '/repos/octocat/transient-repo/git/trees') {
+        return res(201, { sha: 'tree-transient' })
+      }
+      if (method === 'POST' && u.pathname === '/repos/octocat/transient-repo/git/commits') {
+        return res(201, { sha: '2'.repeat(40) })
+      }
+      if (method === 'PATCH' && u.pathname === '/repos/octocat/transient-repo/git/refs/heads/main') {
+        refPatches++
+        return res(200, { object: { sha: body.sha } })
+      }
+      if (method === 'GET' && u.pathname === '/repos/octocat/transient-repo/topics') {
+        return res(200, { names: [] })
+      }
+      if (method === 'PUT' && u.pathname === '/repos/octocat/transient-repo/topics') {
+        return res(200, { names: body.names })
+      }
+      return res(404, { message: 'not found' })
+    }
+
+    const result = await publishToGitHub(
+      root,
+      {
+        botId: 'default',
+        credentialId,
+        kind: 'skill',
+        slug: 'transient-skill',
+        repoName: 'transient-repo',
+        generateReadme: false,
+        confirmHash,
+        confirmed: true,
+      },
+      { fetch: mockFetch, apiBaseUrl: 'https://api.github.test', retryDelayMs: 0, sleep: async () => {} },
+    )
+    check('generic 409 is retried until the branch head is readable', refLookups === 3, refLookups)
+    check(
+      'generic 409 publish succeeds via PATCH refs and never POSTs git/refs',
+      result.commitSha === '2'.repeat(40) &&
+        result.branch === 'main' &&
+        refPatches === 1 &&
+        requests.every((r) => !(r.method === 'POST' && r.path.endsWith('/git/refs'))),
+      { refPatches, requests: requests.filter((r) => r.method !== 'GET') },
+    )
+  }
+
+  // ──────────────────────────────────────────────────────────────────────
+  // 2e. Persistent generic 409 fails after retries without empty guidance
+  // ──────────────────────────────────────────────────────────────────────
+  {
+    const root = makeRoot('generic-409')
+    const credentialId = seedCredential(root)
+    makeSkill(root, 'generic-skill')
+    const staged = stageAndScanForPublish(root, {
+      kind: 'skill',
+      slug: 'generic-skill',
+      generateReadme: false,
+    })
+    const confirmHash = staged.preview.packageHash
+    staged.cleanup()
+
+    const writes = []
+    let refLookups = 0
+    const mockFetch = async (url, init = {}) => {
+      const u = new URL(String(url))
+      const method = init.method ?? 'GET'
+      if (method === 'GET' && u.pathname === '/user') return res(200, { login: 'octocat' })
+      if (method === 'GET' && u.pathname === '/repos/octocat/generic-repo') {
+        return res(200, { owner: { login: 'octocat' }, private: false, default_branch: 'main' })
+      }
+      if (method === 'GET' && u.pathname === '/repos/octocat/generic-repo/git/ref/heads/main') {
+        refLookups++
+        return res(409, { message: 'Conflict' })
+      }
+      if (method !== 'GET') {
+        writes.push({ method, path: u.pathname })
+        return res(500, { message: 'write must not be attempted' })
+      }
+      return res(404, { message: 'not found' })
+    }
+
+    const err = await expectReject(
+      'persistent generic 409 rejects as ref failure',
+      () =>
+        publishToGitHub(
+          root,
+          {
+            botId: 'default',
+            credentialId,
+            kind: 'skill',
+            slug: 'generic-skill',
+            repoName: 'generic-repo',
+            generateReadme: false,
+            confirmHash,
+            confirmed: true,
+          },
+          { fetch: mockFetch, apiBaseUrl: 'https://api.github.test', retryDelayMs: 0, sleep: async () => {} },
+        ),
+      'E_MARKET_GITHUB_REF_FAILED',
+    )
+    check('generic 409 is retried three times before failing', refLookups === 3, refLookups)
+    check('generic 409 failure makes no writes', writes.length === 0, writes)
+    check(
+      'generic 409 failure does not claim the repository is empty or needs initialization',
+      !/empty|initiali[sz]e/i.test(err?.message ?? ''),
+      err?.message,
+    )
+  }
+
+  // ──────────────────────────────────────────────────────────────────────
   // 3. Fail-closed paths before any write
   // ──────────────────────────────────────────────────────────────────────
   {

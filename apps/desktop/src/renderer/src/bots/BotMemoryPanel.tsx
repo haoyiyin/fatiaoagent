@@ -151,6 +151,11 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
   const historySeqRef = useRef(0)
   const scheduleSeqRef = useRef(0)
   const scheduleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingScheduleTimeRef = useRef<string | null>(null)
+  const persistedScheduleRef = useRef<{ enabled: boolean; dailyAt: string }>({
+    enabled: true,
+    dailyAt: '03:00',
+  })
 
   const [tab, setTab] = useState<MemorySubTab>('core')
   const [loading, setLoading] = useState(true)
@@ -204,9 +209,24 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       seqRef.current++
       factsSeqRef.current++
       historySeqRef.current++
+      const pending = pendingScheduleTimeRef.current
+      pendingScheduleTimeRef.current = null
       if (scheduleTimerRef.current !== null) {
         clearTimeout(scheduleTimerRef.current)
         scheduleTimerRef.current = null
+      }
+      if (
+        pending !== null &&
+        /^([01]\d|2[0-3]):[0-5]\d$/.test(pending) &&
+        pending !== persistedScheduleRef.current.dailyAt
+      ) {
+        try {
+          void Promise.resolve(
+            window.api.bots.memoryConsolidationScheduleSet(botId, { dailyAt: pending }),
+          ).catch(() => {})
+        } catch {
+          /* best-effort flush: the panel may already be torn down */
+        }
       }
     }
   }, [botId])
@@ -236,16 +256,22 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       clearTimeout(scheduleTimerRef.current)
       scheduleTimerRef.current = null
     }
+    pendingScheduleTimeRef.current = null
+    persistedScheduleRef.current = { enabled: true, dailyAt: '03:00' }
     setScheduleSaving(false)
     setScheduleEnabled(true)
     setScheduleTime('03:00')
   }, [botId])
 
   // Follow the persisted schedule: initial load, live `onChanged` refresh and any
-  // optimistic update all land here, so the input never shows a stale time.
+  // optimistic update all land here, so the input never shows a stale time. A
+  // pending debounced edit keeps the input text until commit/flush.
   useEffect(() => {
-    setScheduleEnabled(status?.schedule?.enabled ?? true)
-    setScheduleTime(status?.schedule?.dailyAt ?? '03:00')
+    const nextEnabled = status?.schedule?.enabled ?? true
+    const nextDailyAt = status?.schedule?.dailyAt ?? '03:00'
+    persistedScheduleRef.current = { enabled: nextEnabled, dailyAt: nextDailyAt }
+    setScheduleEnabled(nextEnabled)
+    if (pendingScheduleTimeRef.current === null) setScheduleTime(nextDailyAt)
   }, [botId, status?.schedule?.enabled, status?.schedule?.dailyAt])
 
   const loadMain = useCallback(() => {
@@ -391,12 +417,14 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
     const seq = ++scheduleSeqRef.current
     setScheduleSaving(true)
     if (typeof patch.enabled === 'boolean') setScheduleEnabled(patch.enabled)
+    if (typeof patch.dailyAt === 'string') setScheduleTime(patch.dailyAt)
     try {
       const res = await window.api.bots.memoryConsolidationScheduleSet(botId, patch)
       if (!aliveRef.current || seq !== scheduleSeqRef.current) return
       if (!(res as { ok?: boolean })?.ok) {
-        setScheduleEnabled(status?.schedule?.enabled ?? true)
-        setScheduleTime(status?.schedule?.dailyAt ?? '03:00')
+        const fallback = persistedScheduleRef.current
+        setScheduleEnabled(fallback.enabled)
+        if (pendingScheduleTimeRef.current === null) setScheduleTime(fallback.dailyAt)
         notifyError(messageOf(res) || t(locale, 'bot.memory.schedule.saveFailed'))
         return
       }
@@ -404,19 +432,21 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       const nextEnabled =
         typeof value?.enabled === 'boolean'
           ? value.enabled
-          : (patch.enabled ?? scheduleEnabled)
+          : (patch.enabled ?? persistedScheduleRef.current.enabled)
       const nextDailyAt =
         typeof value?.dailyAt === 'string' ? value.dailyAt : (patch.dailyAt ?? scheduleTime)
+      persistedScheduleRef.current = { enabled: nextEnabled, dailyAt: nextDailyAt }
       setScheduleEnabled(nextEnabled)
-      setScheduleTime(nextDailyAt)
+      if (pendingScheduleTimeRef.current === null) setScheduleTime(nextDailyAt)
       setStatus((prev) =>
         prev ? { ...prev, schedule: { enabled: nextEnabled, dailyAt: nextDailyAt } } : prev,
       )
       notifySuccess(t(locale, 'bot.memory.schedule.saved'))
     } catch (err) {
       if (!aliveRef.current || seq !== scheduleSeqRef.current) return
-      setScheduleEnabled(status?.schedule?.enabled ?? true)
-      setScheduleTime(status?.schedule?.dailyAt ?? '03:00')
+      const fallback = persistedScheduleRef.current
+      setScheduleEnabled(fallback.enabled)
+      if (pendingScheduleTimeRef.current === null) setScheduleTime(fallback.dailyAt)
       notifyError(err instanceof Error ? err.message : t(locale, 'bot.memory.schedule.saveFailed'))
     } finally {
       if (aliveRef.current && seq === scheduleSeqRef.current) setScheduleSaving(false)
@@ -428,8 +458,9 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       clearTimeout(scheduleTimerRef.current)
       scheduleTimerRef.current = null
     }
+    pendingScheduleTimeRef.current = null
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(raw)) return
-    if (raw === (status?.schedule?.dailyAt ?? '03:00')) return
+    if (raw === persistedScheduleRef.current.dailyAt) return
     void updateSchedule({ dailyAt: raw })
   }
 
@@ -718,7 +749,18 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
                   clearTimeout(scheduleTimerRef.current)
                   scheduleTimerRef.current = null
                 }
-                void updateSchedule({ enabled: checked })
+                const pending = pendingScheduleTimeRef.current
+                pendingScheduleTimeRef.current = null
+                const next: { enabled: boolean; dailyAt?: string } = { enabled: checked }
+                if (pending !== null) {
+                  if (/^([01]\d|2[0-3]):[0-5]\d$/.test(pending)) {
+                    if (pending !== persistedScheduleRef.current.dailyAt) next.dailyAt = pending
+                  } else {
+                    setScheduleTime(persistedScheduleRef.current.dailyAt)
+                  }
+                }
+                if (next.dailyAt !== undefined) void updateSchedule(next)
+                else void updateSchedule({ enabled: checked })
               }}
             />
             <input
@@ -730,6 +772,7 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
               onChange={(e) => {
                 const next = e.target.value
                 setScheduleTime(next)
+                pendingScheduleTimeRef.current = next
                 if (scheduleTimerRef.current !== null) {
                   clearTimeout(scheduleTimerRef.current)
                   scheduleTimerRef.current = null

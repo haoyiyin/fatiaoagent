@@ -301,10 +301,11 @@ function buildDeps(root, packDir) {
   }
 }
 
-function stopRuntime() {
+async function stopRuntime() {
   if (!runtime) return
+  const rt = runtime
   try {
-    runtime.stop()
+    await rt.stop()
   } catch (e) {
     logLine(`runtime stop failed: ${errText(e)}`)
   }
@@ -513,10 +514,16 @@ export function register(bridge) {
   if (envRoot) DATA_ROOT = envRoot
 
   // First: the host re-applies the data root after every load/reload.
-  bridge.registerService('setDataRoot', (args) => {
+  bridge.registerService('setDataRoot', async (args) => {
     const root = pickRoot(args)
     if (!root) return { ok: false, message: 'dataRoot required' }
     try {
+      const nextPackDir = packDataDirFor(root)
+      if (runtime && (DATA_ROOT !== root || PACK_DATA_DIR !== nextPackDir)) {
+        await stopRuntime()
+        runtime = null
+        sticky = null
+      }
       initForRoot(root)
       return { ok: true, root: DATA_ROOT, packDataDir: PACK_DATA_DIR }
     } catch (e) {
@@ -602,11 +609,11 @@ export function register(bridge) {
       if (type === 'app-ready' || type === 'plugin-enabled') {
         const current = ensureRuntime()
         await refreshHostBots()
-        current.start()
+        await current.start()
         return
       }
       if (type === 'before-quit' || type === 'plugin-disabled') {
-        stopRuntime()
+        await stopRuntime()
         return
       }
       if (type === 'bot-plugin-changed') {
@@ -674,8 +681,8 @@ export function register(bridge) {
     }
   }
 
-  return () => {
-    stopRuntime()
+  return async () => {
+    await stopRuntime()
     runtime = null
     sticky = null
     HOST_BOTS.clear()

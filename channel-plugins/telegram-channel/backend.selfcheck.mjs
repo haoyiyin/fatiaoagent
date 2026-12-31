@@ -109,7 +109,7 @@ await check('1 plugin.json passes strict pluginManifest.parsePluginManifest', as
   const manifest = parse(raw)
   assert.equal(manifest.id, 'telegram-channel')
   assert.equal(manifest.nameEn, 'Telegram Channel')
-  assert.equal(manifest.version, '1.0.0')
+  assert.equal(manifest.version, '1.0.1')
   assert.equal(manifest.api, 2)
   assert.deepEqual(manifest.bricks, ['ui', 'i18n'])
   assert.deepEqual(manifest.permissions, ['net.https'])
