@@ -3322,6 +3322,14 @@ console.log('\n[F15] Issue #105 — sharing auto-pause notices & localized rejec
   check('formatSharingActionError fallback keeps raw message or generic copy',
     formatSharingActionError('en', 'raw failure') === 'raw failure' &&
       formatSharingActionError('en', '') === t('en', 'oauth.sharing.errorGeneric'))
+  for (const loc of ['zh', 'en']) {
+    const formatted = formatSharingActionError(loc, 'E_SHARING_NO_SIGNED_IN_PROVIDER: rejected')
+    check(`formatSharingActionError maps E_SHARING_NO_SIGNED_IN_PROVIDER to localized copy (${loc})`,
+      formatted === t(loc, 'oauth.sharing.needThirdPartyLogin') &&
+        formatted !== 'E_SHARING_NO_SIGNED_IN_PROVIDER: rejected' &&
+        !formatted.includes('E_SHARING_NO_SIGNED_IN_PROVIDER'),
+      JSON.stringify(formatted))
+  }
   for (const [channel, code, key, extra] of errorCases) {
     const message = extra.resetsAt ? `${code} resetsAt=${extra.resetsAt}` : `${code}: rejected`
     if (channel === 'modelAuthSharingSetProviderPaused') {
@@ -4772,6 +4780,32 @@ console.log('\n[F21] quota polling subscription sync, foreground Fatiao balance 
         byProp(tree, 'data-ft-oauth-row', FATIAOAI_OAUTH_PROVIDER_ID).length === 0,
       JSON.stringify({ list: listCalls(), quota: quotaCalls(), refresh: refreshCalls() }))
     window.api.modelAuthOAuthLogout = realLogout
+
+    // Mounting while the document is hidden reads cached data without opening
+    // the host's 60s quota-polling subscription; becoming visible subscribes.
+    setVisibilityState('hidden')
+    providersList = [
+      { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' },
+      { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
+    ]
+    quotasMap = {}
+    Runtime.reset()
+    calls.length = 0
+    tree = await mount()
+    await tick()
+    check('[F21] hidden mount does not open host quota polling subscription',
+      quotaSubscribeCalls(true).length === 0,
+      JSON.stringify({ quota: quotaCalls() }))
+    calls.length = 0
+    setVisibilityState('visible')
+    emitDocumentEvent('visibilitychange')
+    await waitUntil(() => quotaSubscribeCalls(true).length > 0)
+    check('[F21] becoming visible from a hidden mount subscribes host quota polling',
+      quotaSubscribeCalls(true).length >= 1,
+      JSON.stringify({ quota: quotaCalls() }))
+    Runtime.reset()
+    await tick()
+    setVisibilityState('visible')
 
     // Redemption / top-up completion force-refreshes Fatiao balance and ignores
     // an older in-flight snapshot read that resolves afterwards.
