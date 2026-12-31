@@ -879,6 +879,21 @@ function check(cond, label) {
     !newCss.includes('1px solid var(--ft-border'),
     'new weekly quota CSS never writes invalid 1px solid border tokens',
   )
+  // The standalone `.ft-free-quota-bar` rule is width:100% with a 1px border on
+  // both sides. App.css has no global `* { box-sizing: border-box }` reset, so
+  // content-box sizing makes the bar 100% + 2px wide — it overflows its 260px
+  // popover by 2px (clientWidth 260 / scrollWidth 262). The rule itself must
+  // opt into border-box so 100% includes the border.
+  const barRuleStart = appCss.indexOf('.ft-free-quota-bar {')
+  const barRuleEnd = appCss.indexOf('}', barRuleStart)
+  const barRule =
+    barRuleStart >= 0 && barRuleEnd > barRuleStart
+      ? appCss.slice(barRuleStart, barRuleEnd)
+      : ''
+  check(
+    barRule.includes('width: 100%') && /box-sizing:\s*border-box/.test(barRule),
+    '.ft-free-quota-bar is width:100% with a 2-side border and declares box-sizing: border-box',
+  )
   for (const cls of [
     '.ft-free-quota-card',
     '.ft-free-quota-bar',
