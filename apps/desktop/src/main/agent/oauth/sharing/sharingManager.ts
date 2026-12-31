@@ -93,6 +93,7 @@ export type SharingProviderSource = {
   providerId: string
   displayName: string
   signedIn: boolean
+  authStatus?: string
   accountLabel?: string
   defaultApi?: string
 }
@@ -679,6 +680,7 @@ export class SharingManager {
   private lastInventoryPushAt = 0
   private lastPushedQuotaSigs = new Map<string, string>()
   private lastPushedChatgptControlsSig = ''
+  private authEpoch = 0
 
   constructor(deps: SharingManagerDeps) {
     this.deps = deps
@@ -771,11 +773,66 @@ export class SharingManager {
   getInFlightCount(): number { return this.inFlight.size }
   /** Clear all in-memory transient backoff/breaker state for one provider. */
   clearProviderRuntimeState(providerId: string): void {
+    this.authEpoch += 1
     this.providerCooldowns.delete(providerId)
     this.providerPoolCooldowns.delete(providerId)
     this.autoPauseReasons.delete(providerId)
     this.rpmTimestampsByProvider.delete(providerId)
     this.clearProviderAutoPause(providerId)
+  }
+  private isLiveSignedInSource(p: SharingProviderSource | undefined): boolean {
+    if (!p || !isEligibleProviderId(p.providerId) || p.signedIn !== true) return false
+    const raw = p as SharingProviderSource & { status?: unknown }
+    const authStatus = p.authStatus ?? raw.status
+    if (typeof authStatus === 'string' && authStatus !== 'connected') return false
+    return true
+  }
+  private async loadProviderAuthState(): Promise<
+    | { kind: 'ok'; providers: SharingProviderSource[]; signedIn: SharingProviderSource[] }
+    | { kind: 'unavailable'; error: unknown }
+  > {
+    try {
+      const listed = await this.deps.listProviders()
+      if (!Array.isArray(listed)) return { kind: 'unavailable', error: new Error('Invalid provider list') }
+      const providers = listed.filter((p) => p && isEligibleProviderId(p.providerId))
+      const signedIn = providers.filter((p) => this.isLiveSignedInSource(p))
+      return { kind: 'ok', providers, signedIn }
+    } catch (error) {
+      return { kind: 'unavailable', error }
+    }
+  }
+  private async requireLiveSignedIn(requiredProviderId?: string): Promise<{
+    providers: SharingProviderSource[]
+    signedIn: SharingProviderSource[]
+  }> {
+    const state = await this.loadProviderAuthState()
+    if (state.kind === 'unavailable') {
+      throw new Error('E_SHARING_AUTH_UNAVAILABLE: unable to verify signed-in OAuth providers')
+    }
+    const matched = requiredProviderId
+      ? state.signedIn.filter((p) => p.providerId === requiredProviderId)
+      : state.signedIn
+    if (matched.length === 0) {
+      throw new Error(
+        requiredProviderId
+          ? `E_SHARING_NO_SIGNED_IN_PROVIDER: provider ${requiredProviderId} is not signed in`
+          : 'E_SHARING_NO_SIGNED_IN_PROVIDER: no signed-in eligible third-party OAuth provider',
+      )
+    }
+    return state
+  }
+  private assertAuthEpoch(epoch: number): void {
+    if (epoch !== this.authEpoch) {
+      throw new Error('E_SHARING_AUTH_STATE_CHANGED: provider sign-in state changed while enabling sharing')
+    }
+  }
+  private async disableSharingForMissingAuth(): Promise<void> {
+    const latest = this.getSettings()
+    if (latest.enabled !== true) return
+    this.authEpoch += 1
+    this.setSettings({ enabled: false, configVersion: this.nextConfigVersion(latest) })
+    if (this.autoResumeTimer) { clearTimeout(this.autoResumeTimer); this.autoResumeTimer = null }
+    await this.stopAndDrain(8000).catch(() => {})
   }
   private now(): number { return this.deps.nowFn ? this.deps.nowFn() : Date.now() }
   private probeCooldownMs(): number {
@@ -1457,6 +1514,19 @@ export class SharingManager {
   async reconcileAndConnect(): Promise<void> {
     const current = this.getSettings()
     if (!current.enabled || this.disposed || this.suspended) return
+    const auth = await this.loadProviderAuthState()
+    if (this.disposed || this.suspended) return
+    if (auth.kind === 'unavailable') {
+      this.lastError = sanitizeOAuthError('Unable to verify signed-in OAuth providers during startup recovery')
+      return
+    }
+    if (!this.getSettings().enabled) return
+    if (auth.signedIn.length === 0) {
+      await this.disableSharingForMissingAuth()
+      const status = await this.getStatus().catch(() => undefined)
+      if (status) this.emit(status)
+      return
+    }
     // Issue #109 migration: legacy #105 quota_exhausted entries hard-paused the
     // provider (`pausedProviders[id] === true`). Flip them back to standby ON.
     const providerAutoPause = this.getProviderAutoPauseMap(current)
@@ -2954,7 +3024,23 @@ export class SharingManager {
     if (this.getSettings().enabled) void this.connect().catch(() => {})
   }
   async resyncProviders(): Promise<void> {
+    this.authEpoch += 1
+    if (this.disposed) return
     if (!this.getSettings().enabled) return
+    const auth = await this.loadProviderAuthState()
+    if (this.disposed) return
+    if (auth.kind === 'unavailable') {
+      this.lastError = sanitizeOAuthError('Unable to verify signed-in OAuth providers during provider resync')
+      return
+    }
+    if (!this.getSettings().enabled) return
+    if (auth.signedIn.length === 0) {
+      await this.disableSharingForMissingAuth()
+      this.mappings = []
+      const status = await this.getStatus().catch(() => undefined)
+      if (status) this.emit(status)
+      return
+    }
     await this.fetchServerStatus(true).catch(() => {})
     await this.rebuildMappings().catch(() => {})
     try { await this.sync() } catch {}
@@ -3618,8 +3704,17 @@ export class SharingManager {
 
     const providerAutoPause = this.getProviderAutoPauseMap(current)
     let autoPauseChanged = false
+    let effectiveEnabled = desiredEnabled
+    let providersForRemote: SharingProviderSource[] = []
     if (desiredEnabled) {
-      const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+      const auth = await this.loadProviderAuthState()
+      if (auth.kind === 'unavailable') {
+        effectiveEnabled = current.enabled === true
+      } else {
+        providersForRemote = auth.providers
+        if (auth.signedIn.length === 0) effectiveEnabled = false
+      }
+      const providers = providersForRemote
       const byId = new Map(providers.map((p) => [p.providerId, p]))
       const quotaWired =
         typeof this.deps.refreshProviderQuota === 'function' || typeof this.deps.getQuotaSnapshot === 'function'
@@ -3627,7 +3722,7 @@ export class SharingManager {
       for (const providerId of ELIGIBLE_PROVIDER_IDS) {
         if (desiredPaused[providerId] === true) continue
         const src = byId.get(providerId)
-        if (src?.signedIn !== true) continue
+        if (!this.isLiveSignedInSource(src)) continue
         if (providerId === 'chatgpt-api' && this.isChatgptDowngradeBlocking(current)) continue
         const existingEntry = providerAutoPause[providerId]
         const existingReason =
@@ -3718,7 +3813,7 @@ export class SharingManager {
     }
 
     const patch: Partial<SharingSettings> = {
-      enabled: desiredEnabled,
+      enabled: effectiveEnabled,
       pausedProviders,
       excludedModels: desiredExcluded,
       configVersion: version,
@@ -3727,7 +3822,7 @@ export class SharingManager {
     }
     this.setSettings(patch)
 
-    if (!desiredEnabled) {
+    if (!effectiveEnabled) {
       if (this.autoResumeTimer) {
         clearTimeout(this.autoResumeTimer)
         this.autoResumeTimer = null
@@ -4107,6 +4202,7 @@ export class SharingManager {
   async setEnabled(enabled: boolean): Promise<FatiaoSharingStatusSnapshot> {
     if (!enabled) {
       const current = this.getSettings()
+      this.authEpoch += 1
       this.setSettings({ enabled: false, configVersion: this.nextConfigVersion(current) })
       if (this.autoResumeTimer) { clearTimeout(this.autoResumeTimer); this.autoResumeTimer = null }
       await this.stopAndDrain(8000).catch(() => {})
@@ -4118,8 +4214,9 @@ export class SharingManager {
     const next = this.getSettings()
     const nextConfigVersion = this.nextConfigVersion(next)
     const now = this.now()
-    const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
-    const signedIn = providers.filter((p) => p.signedIn && isEligibleProviderId(p.providerId))
+    const authEpoch = this.authEpoch
+    const authState = await this.requireLiveSignedIn()
+    const signedIn = authState.signedIn
     const pausedMap = { ...(next.pausedProviders ?? {}) }
     const origPausedMap = { ...(next.pausedProviders ?? {}) }
     const chatgptDowngraded = this.isChatgptDowngradeBlocking(next)
@@ -4208,6 +4305,7 @@ export class SharingManager {
         }
         if (candidates.length > 0 && accepted === 0) {
           for (const id of unavailableIds) pausedMap[id] = origPausedMap[id] === true
+          this.assertAuthEpoch(authEpoch)
           this.setSettings({ enabled: false, pausedProviders: pausedMap, providerAutoPause, configVersion: nextConfigVersion })
           const status = await this.getStatus()
           this.emit(status)
@@ -4228,6 +4326,12 @@ export class SharingManager {
       for (const p of signedIn) {
         if (pausedMap[p.providerId] === false) this.clearExcludedIfAllMatchedExcluded(p.providerId)
       }
+    }
+    const latestAuth = await this.requireLiveSignedIn()
+    this.assertAuthEpoch(authEpoch)
+    const enabledByProvider = new Set(latestAuth.signedIn.map((p) => p.providerId))
+    if (!signedIn.some((p) => enabledByProvider.has(p.providerId))) {
+      throw new Error('E_SHARING_NO_SIGNED_IN_PROVIDER: no signed-in eligible third-party OAuth provider')
     }
     if (quotaWired) {
       this.setSettings({ enabled: true, pausedProviders: pausedMap, providerAutoPause, configVersion: nextConfigVersion })
@@ -4276,6 +4380,11 @@ export class SharingManager {
       return s
     }
 
+    const enableEpoch = this.authEpoch
+    if (this.getSettings().enabled !== true) {
+      await this.requireLiveSignedIn(providerId)
+    }
+
     if (providerId === 'chatgpt-api' && this.isChatgptDowngradeBlocking(current)) {
       const latest = this.getSettings()
       const providerAutoPause = this.getProviderAutoPauseMap(latest)
@@ -4287,10 +4396,12 @@ export class SharingManager {
       pausedProviders[providerId] = false
       let enabled = latest.enabled === true
       if (!enabled) {
+        const live = await this.requireLiveSignedIn(providerId)
+        this.assertAuthEpoch(enableEpoch)
         enabled = true
-        const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+        const providers = live.providers
         for (const p of providers) {
-          if (!p.signedIn || !isEligibleProviderId(p.providerId) || p.providerId === providerId) continue
+          if (!this.isLiveSignedInSource(p) || p.providerId === providerId) continue
           if (pausedProviders[p.providerId] !== false) pausedProviders[p.providerId] = true
         }
       }
@@ -4331,10 +4442,12 @@ export class SharingManager {
       this.providerPoolCooldowns.delete(providerId)
       let enabled = latest.enabled === true
       if (!enabled) {
+        const live = await this.requireLiveSignedIn(providerId)
+        this.assertAuthEpoch(enableEpoch)
         enabled = true
-        const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+        const providers = live.providers
         for (const p of providers) {
-          if (!p.signedIn || !isEligibleProviderId(p.providerId) || p.providerId === providerId) continue
+          if (!this.isLiveSignedInSource(p) || p.providerId === providerId) continue
           if (pausedProviders[p.providerId] !== false) pausedProviders[p.providerId] = true
         }
       }
@@ -4384,10 +4497,12 @@ export class SharingManager {
     this.providerPoolCooldowns.delete(providerId)
     let enabled = latest.enabled === true
     if (!enabled) {
+      const live = await this.requireLiveSignedIn(providerId)
+      this.assertAuthEpoch(enableEpoch)
       enabled = true
-      const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+      const providers = live.providers
       for (const p of providers) {
-        if (!p.signedIn || !isEligibleProviderId(p.providerId) || p.providerId === providerId) continue
+        if (!this.isLiveSignedInSource(p) || p.providerId === providerId) continue
         if (pausedProviders[p.providerId] !== false) pausedProviders[p.providerId] = true
       }
     }

@@ -287,7 +287,7 @@ function createSharingManagerForHost(): SharingManager {
     clientVersion: _appVersion,
     credentialStore: _credStore as never,
     getAccessToken: async () => getFreshFatiaoAiAccessToken(_credStore as never, { dataRoot: _dataRoot }),
-    listProviders: async () => listOAuthProviderStatuses().then((rows) => rows.map((r) => ({ providerId: r.providerId, displayName: r.displayName, signedIn: r.signedIn, accountLabel: r.accountLabel, defaultApi: getOAuthAdapter(r.providerId)?.defaultApi }))),
+    listProviders: () => listOAuthSharingProviders(),
     listAdapterModels: async (providerId) => {
       const adapter = getOAuthAdapter(providerId)
       const cred = _credStore ? await _credStore.read(providerId).catch(() => undefined) : undefined
@@ -744,30 +744,40 @@ export function getOAuthGatewayInfo(): { baseUrl: string; bearer: string } | nul
   return { baseUrl: _gateway.baseUrl, bearer: _gateway.bearer }
 }
 
-export async function listOAuthProviderStatuses(): Promise<readonly OAuthProviderStatus[]> {
-  const adapters = listOAuthAdapters()
-  const result: OAuthProviderStatus[] = []
-  for (const adapter of adapters) {
-    let signedIn = false
-    let status: OAuthProviderStatus['status'] = 'signed_out'
-    let accountLabel: string | undefined
-    let plan: string | undefined
-    let region: string | undefined
-    let enterpriseDomain: string | undefined
-    let error: string | undefined
-    let actionUrl: string | undefined
-    let actionLabel: string | undefined
-    try {
-      const cred = await _credStore?.read(adapter.id)
-      if (cred && cred.type === 'oauth') {
-        const oauthCred = cred as OAuthStoredCredential
-        region = oauthCred.region ?? (typeof oauthCred.extra?.region === 'string' ? oauthCred.extra.region : undefined)
-        enterpriseDomain = oauthCred.enterpriseDomain
-        accountLabel = oauthCred.accountLabel
-        plan = oauthCred.plan
+async function buildOAuthProviderStatusRow(
+  adapter: OAuthSubscriptionAdapter,
+  strict: boolean,
+): Promise<OAuthProviderStatus> {
+  let signedIn = false
+  let status: OAuthProviderStatus['status'] = 'signed_out'
+  let accountLabel: string | undefined
+  let plan: string | undefined
+  let region: string | undefined
+  let enterpriseDomain: string | undefined
+  let error: string | undefined
+  let actionUrl: string | undefined
+  let actionLabel: string | undefined
+  try {
+    const cred = await _credStore?.read(adapter.id)
+    if (cred && cred.type === 'oauth') {
+      const oauthCred = cred as OAuthStoredCredential
+      region = oauthCred.region ?? (typeof oauthCred.extra?.region === 'string' ? oauthCred.extra.region : undefined)
+      enterpriseDomain = oauthCred.enterpriseDomain
+      accountLabel = oauthCred.accountLabel
+      plan = oauthCred.plan
+      const access = typeof oauthCred.access === 'string' ? oauthCred.access.trim() : ''
+      const refresh = typeof oauthCred.refresh === 'string' ? oauthCred.refresh.trim() : ''
+      const expires = typeof oauthCred.expires === 'number' && Number.isFinite(oauthCred.expires) ? oauthCred.expires : undefined
+      if (!access && !refresh) {
+        status = 'expired'
+        error = 'OAuth credential has no access or refresh token'
+      } else if (expires !== undefined && expires <= Date.now() && !refresh) {
+        status = 'expired'
+        error = 'OAuth credential expired without a refresh token'
+      } else {
         const st = await adapter.status?.({ dataRoot: _dataRoot! }, oauthCred)
         if (st) {
-          signedIn = st.signedIn
+          signedIn = st.signedIn === true && st.status === 'connected'
           status = st.status
           accountLabel = st.accountLabel ?? oauthCred.accountLabel
           plan = st.plan ?? oauthCred.plan
@@ -779,25 +789,64 @@ export async function listOAuthProviderStatuses(): Promise<readonly OAuthProvide
           status = 'connected'
         }
       }
-    } catch (err) {
-      error = sanitizeOAuthError(err instanceof Error ? err.message : 'unknown')
     }
+  } catch (err) {
+    if (strict) throw err
+    error = sanitizeOAuthError(err instanceof Error ? err.message : 'unknown')
+  }
+  return {
+    providerId: adapter.id,
+    displayName: adapter.displayName,
+    authKinds: adapter.authKinds,
+    quotaSupport: adapter.quotaSupport,
+    usageUrl: adapter.usageUrl,
+    subscribeUrl: adapter.subscribeUrl,
+    signedIn,
+    status,
+    accountLabel,
+    plan,
+    region,
+    enterpriseDomain,
+    error,
+    actionUrl,
+    actionLabel,
+  }
+}
+
+export async function listOAuthProviderStatuses(): Promise<readonly OAuthProviderStatus[]> {
+  const result: OAuthProviderStatus[] = []
+  for (const adapter of listOAuthAdapters()) {
+    result.push(await buildOAuthProviderStatusRow(adapter, false))
+  }
+  return result
+}
+
+async function listOAuthSharingProviders(): Promise<Array<{
+  providerId: string
+  displayName: string
+  signedIn: boolean
+  authStatus: OAuthProviderStatus['status']
+  accountLabel?: string
+  defaultApi?: string
+}>> {
+  const result: Array<{
+    providerId: string
+    displayName: string
+    signedIn: boolean
+    authStatus: OAuthProviderStatus['status']
+    accountLabel?: string
+    defaultApi?: string
+  }> = []
+  for (const adapter of listOAuthAdapters()) {
+    if (!isEligibleProviderId(adapter.id)) continue
+    const row = await buildOAuthProviderStatusRow(adapter, true)
     result.push({
-      providerId: adapter.id,
-      displayName: adapter.displayName,
-      authKinds: adapter.authKinds,
-      quotaSupport: adapter.quotaSupport,
-      usageUrl: adapter.usageUrl,
-      subscribeUrl: adapter.subscribeUrl,
-      signedIn,
-      status,
-      accountLabel,
-      plan,
-      region,
-      enterpriseDomain,
-      error,
-      actionUrl,
-      actionLabel,
+      providerId: row.providerId,
+      displayName: row.displayName,
+      signedIn: row.signedIn,
+      authStatus: row.status,
+      accountLabel: row.accountLabel,
+      defaultApi: adapter.defaultApi,
     })
   }
   return result
@@ -853,7 +902,7 @@ export async function logoutOAuthProvider(providerId: string, opts?: { beforeNot
     if (_sharingManager) await _sharingManager.deleteNodeSecretForLogout().catch(() => {})
   } else if (_sharingManager) {
     _sharingManager.clearProviderRuntimeState(providerId)
-    void _sharingManager.resyncProviders().catch(() => {})
+    await _sharingManager.resyncProviders().catch(() => {})
   }
   notifyOAuthProvidersChanged(opts?.beforeNotify)
 }

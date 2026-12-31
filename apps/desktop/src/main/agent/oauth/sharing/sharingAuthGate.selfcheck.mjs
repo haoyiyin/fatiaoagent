@@ -1,0 +1,294 @@
+/**
+ * Selfcheck: sharing can only be enabled when a real, signed-in eligible
+ * third-party OAuth provider exists. Covers setEnabled, setProviderPaused,
+ * startup reconcile, remote desired config, login/logout resync, and the
+ * distinction between a failed provider listing and a confirmed sign-out.
+ *
+ * run: node --import tsx apps/desktop/src/main/agent/oauth/sharing/sharingAuthGate.selfcheck.mjs
+ */
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { SharingManager } from './sharingManager.ts'
+
+let checks = 0
+const ok = (value, message) => { assert.ok(value, message); checks++ }
+const eq = (actual, expected, message) => { assert.strictEqual(actual, expected, message); checks++ }
+const deep = (actual, expected, message) => { assert.deepStrictEqual(actual, expected, message); checks++ }
+const waitFor = async (fn, timeoutMs = 1000) => {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (fn()) return true
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  return fn()
+}
+
+const json = (obj, status = 200) => new Response(JSON.stringify(obj), {
+  status,
+  headers: { 'content-type': 'application/json' },
+})
+
+function makeFixture(cfg = {}) {
+  const tmp = mkdtempSync(join(tmpdir(), 'fatiao-sharing-auth-gate-'))
+  let settings = {
+    enabled: cfg.enabled ?? false,
+    deviceId: 'auth-gate-device',
+    configVersion: 0,
+    pausedProviders: { ...(cfg.pausedProviders ?? {}) },
+    excludedModels: { ...(cfg.excludedModels ?? {}) },
+    providerAutoPause: { ...(cfg.providerAutoPause ?? {}) },
+    providerLimits: {},
+  }
+  const setSettings = (partial) => {
+    const current = settings
+    const next = {
+      ...current,
+      ...partial,
+      pausedProviders: Object.prototype.hasOwnProperty.call(partial, 'pausedProviders')
+        ? { ...(partial.pausedProviders ?? {}) }
+        : { ...(current.pausedProviders ?? {}) },
+    }
+    if (Object.prototype.hasOwnProperty.call(partial, 'providerAutoPause')) {
+      next.providerAutoPause = { ...(partial.providerAutoPause ?? {}) }
+    }
+    settings = next
+    return settings
+  }
+  let listImpl = cfg.listProviders ?? (async () => [])
+  const wsState = { opened: 0 }
+  const syncBodies = []
+  const statusBodies = []
+  const creds = new Map()
+  class FakeWs {
+    constructor() {
+      wsState.opened += 1
+      this.readyState = 1
+    }
+    send() {}
+    close() { this.readyState = 3 }
+  }
+  const mgr = new SharingManager({
+    dataRoot: tmp,
+    clientVersion: '1.2.3',
+    clientPlatform: 'test-linux-x64',
+    credentialStore: {
+      read: async (id) => creds.get(id),
+      modify: async (id, fn) => { const next = await fn(creds.get(id)); if (next) creds.set(id, next); return next },
+      delete: async (id) => { creds.delete(id) },
+    },
+    origin: 'https://fatiaoai.example',
+    WebSocketCtor: FakeWs,
+    getAccessToken: async () => ({ accessToken: 'auth-gate-access', origin: 'https://fatiaoai.example' }),
+    listProviders: () => listImpl(),
+    listAdapterModels: async () => [],
+    getCredential: async () => ({ access: 'tok' }),
+    callAdapter: async () => json({}),
+    fetchFn: async (url, init) => {
+      const u = String(url)
+      if (u.includes('/v2/provider/desktop/status')) {
+        statusBodies.push(true)
+        return json({ sharableModels: [{ id: 'model-a', displayName: 'Model A' }], payouts: [], transfers: [], giftCards: [] })
+      }
+      if (u.includes('/v2/provider/desktop/sync')) {
+        const body = JSON.parse(init?.body ?? '{}')
+        syncBodies.push(body)
+        return json({ nodePublicId: 'fpn_desktop_auth-gate-device', secret: 'fatiao_node_AUTH_GATE', nodeId: 'node-auth' })
+      }
+      if (u.includes('/api/bsc/payouts')) return json({ payouts: [] })
+      if (u.includes('/v2/provider/gift-cards')) return json({ giftCards: [] })
+      return json({})
+    },
+    getSettings: () => settings,
+    setSettings,
+    nowFn: () => Date.parse('2026-06-01T12:00:00.000Z'),
+    backoffMs: [100000, 100000],
+  })
+  return {
+    mgr,
+    tmp,
+    syncBodies,
+    statusBodies,
+    wsState,
+    getSettings: () => settings,
+    setSettings: (p) => setSettings(p),
+    setListProviders: (fn) => { listImpl = fn },
+    creds,
+  }
+}
+
+async function withFixture(cfg, fn) {
+  const fx = makeFixture(cfg)
+  try {
+    return await fn(fx)
+  } finally {
+    await fx.mgr.dispose().catch(() => {})
+    rmSync(fx.tmp, { recursive: true, force: true })
+  }
+}
+
+const signedIn = (id, extra = {}) => ({ providerId: id, displayName: id, signedIn: true, defaultApi: 'openai-completions', ...extra })
+const signedOut = (id) => ({ providerId: id, displayName: id, signedIn: false, defaultApi: 'openai-completions' })
+
+// 1) setEnabled(true): no signed-in eligible provider (empty / fatiaoai only / expired status) rejects.
+for (const [label, providers] of [
+  ['empty provider list', []],
+  ['only signed-out providers', [signedOut('deepseek-oauth'), signedOut('chatgpt-api')]],
+  ['only Fatiao AI OAuth', [signedIn('fatiaoai-oauth')]],
+  ['expired/action-required auth status', [signedIn('deepseek-oauth', { authStatus: 'expired' }), signedIn('chatgpt-api', { authStatus: 'action_required' })]],
+]) {
+  await withFixture({ listProviders: async () => providers }, async ({ mgr, getSettings, syncBodies, statusBodies, wsState }) => {
+    let err
+    try { await mgr.setEnabled(true) } catch (e) { err = e }
+    ok(err, `${label}: setEnabled(true) rejects`)
+    eq(getSettings().enabled, false, `${label}: enabled stays false`)
+    eq(syncBodies.filter((b) => b.enabled === true).length, 0, `${label}: no enabled sync registered`)
+    eq(statusBodies.length, 0, `${label}: no status/registration calls`)
+    eq(wsState.opened, 0, `${label}: no WS connect`)
+  })
+}
+
+// 2) listProviders failure rejects enabling (fail closed) without touching settings.
+await withFixture({ listProviders: async () => { throw new Error('credential store busy') } }, async ({ mgr, getSettings, syncBodies, wsState }) => {
+  let err
+  try { await mgr.setEnabled(true) } catch (e) { err = e }
+  ok(err, 'listProviders failure rejects setEnabled(true)')
+  eq(getSettings().enabled, false, 'list failure keeps enabled false')
+  eq(syncBodies.length, 0, 'list failure sends no sync')
+  eq(wsState.opened, 0, 'list failure opens no WS')
+})
+
+// 3) setProviderPaused(false) cannot bypass the auth gate (master off).
+await withFixture({ listProviders: async () => [signedOut('deepseek-oauth')] }, async ({ mgr, getSettings, syncBodies, wsState }) => {
+  let err
+  try { await mgr.setProviderPaused('deepseek-oauth', false) } catch (e) { err = e }
+  ok(err, 'unpausing a signed-out provider rejects while master is off')
+  eq(getSettings().enabled, false, 'single-provider unpause does not enable master without auth')
+  eq(syncBodies.filter((b) => b.enabled === true).length, 0, 'no enabled sync on rejected unpause')
+  eq(wsState.opened, 0, 'no WS on rejected unpause')
+})
+
+await withFixture({ listProviders: async () => [signedIn('chatgpt-api'), signedOut('deepseek-oauth')] }, async ({ mgr, getSettings }) => {
+  let err
+  try { await mgr.setProviderPaused('deepseek-oauth', false) } catch (e) { err = e }
+  ok(err, 'unpausing a signed-out provider rejects even if another provider is signed in')
+  eq(getSettings().enabled, false, 'single signed-out provider cannot recover master')
+})
+
+await withFixture({ listProviders: async () => [signedOut('deepseek-oauth')], pausedProviders: { 'deepseek-oauth': true } }, async ({ mgr, getSettings }) => {
+  let err
+  try { await mgr.setProviderPaused('deepseek-oauth', false) } catch (e) { err = e }
+  ok(err, 'unpausing signed-out provider with list rejection? (confirmed signed-out) rejects')
+  eq(getSettings().pausedProviders['deepseek-oauth'], true, 'rejected unpause preserves user pause selection')
+  eq(getSettings().enabled, false)
+})
+
+// 4) Startup reconcile: confirmed no auth disables persisted state; list failure does not wipe.
+await withFixture({ enabled: true, listProviders: async () => [signedOut('deepseek-oauth')] }, async ({ mgr, getSettings, syncBodies, wsState }) => {
+  await mgr.reconcileAndConnect()
+  eq(getSettings().enabled, false, 'startup reconcile disables when confirmed signed out')
+  eq(syncBodies.filter((b) => b.enabled === true).length, 0, 'startup reconcile does not register enabled without auth')
+  eq(wsState.opened, 0, 'startup reconcile does not connect without auth')
+})
+
+await withFixture({ enabled: true, listProviders: async () => { throw new Error('temporary ipc error') } }, async ({ mgr, getSettings, syncBodies, wsState }) => {
+  await mgr.reconcileAndConnect()
+  eq(getSettings().enabled, true, 'startup reconcile preserves persisted enabled on list failure')
+  eq(syncBodies.filter((b) => b.enabled === true).length, 0, 'startup reconcile does not register enabled on list failure')
+  eq(wsState.opened, 0, 'startup reconcile does not connect on list failure')
+})
+
+// 5) Login-state change: logout of last provider disables; transient list failure preserves active sharing.
+await withFixture({ enabled: true, listProviders: async () => [signedIn('deepseek-oauth')] }, async ({ mgr, getSettings, syncBodies, setListProviders }) => {
+  await mgr.fetchServerStatus(true)
+  await mgr.sync({ enabled: true })
+  await mgr.rebuildMappings()
+  setListProviders(async () => [signedOut('deepseek-oauth')])
+  await mgr.resyncProviders()
+  eq(getSettings().enabled, false, 'confirmed logout/resync disables sharing when no eligible provider remains')
+  ok(syncBodies.some((b) => b.enabled === false), 'confirmed logout syncs enabled:false')
+})
+
+await withFixture({ enabled: true, listProviders: async () => [signedIn('deepseek-oauth')] }, async ({ mgr, getSettings, syncBodies, setListProviders }) => {
+  await mgr.fetchServerStatus(true)
+  await mgr.sync({ enabled: true })
+  const before = syncBodies.length
+  setListProviders(async () => { throw new Error('temporary list failure') })
+  await mgr.resyncProviders()
+  eq(getSettings().enabled, true, 'list failure on resync preserves active sharing')
+  eq(syncBodies.length, before, 'list failure on resync does not send changed state')
+})
+
+// 6) Remote desired config cannot enable without auth; keeps version and preserves pause choices.
+await withFixture({ listProviders: async () => [signedOut('deepseek-oauth')] }, async ({ mgr, getSettings, syncBodies, wsState }) => {
+  await mgr.applyRemoteDesiredConfig(2, { enabled: true, pausedProviders: { 'deepseek-oauth': true }, excludedModels: {}, providerLimits: {} })
+  eq(getSettings().enabled, false, 'remote enable vetoed without signed-in OAuth')
+  eq(getSettings().configVersion, 2, 'remote config version still advances')
+  eq(getSettings().pausedProviders['deepseek-oauth'], true, 'remote paused choice preserved')
+  eq(syncBodies.filter((b) => b.enabled === true).length, 0, 'remote enable veto sends no enabled sync')
+  eq(wsState.opened, 0, 'remote enable veto opens no WS')
+})
+
+// 7) Positive paths: real signed-in provider enables, close always works, paused choice preserved, startup restores.
+await withFixture({ listProviders: async () => [signedIn('deepseek-oauth'), signedOut('chatgpt-api')], pausedProviders: { 'chatgpt-api': true } }, async ({ mgr, getSettings, syncBodies, wsState, setListProviders }) => {
+  const st = await mgr.setEnabled(true)
+  eq(st.enabled, true, 'real signed-in eligible provider enables sharing')
+  eq(getSettings().enabled, true)
+  eq(getSettings().pausedProviders['chatgpt-api'], true, 'existing pause selection preserved on enable')
+  ok(syncBodies.some((b) => b.enabled === true), 'enable syncs enabled:true')
+  ok(await waitFor(() => wsState.opened >= 1), 'enable connects WS')
+  setListProviders(async () => { throw new Error('offline') })
+  const off = await mgr.setEnabled(false)
+  eq(off.enabled, false, 'closing sharing still works when provider list fails')
+  eq(getSettings().enabled, false)
+})
+
+await withFixture({
+  enabled: true,
+  listProviders: async () => [signedIn('deepseek-oauth')],
+  pausedProviders: { 'deepseek-oauth': true },
+}, async ({ mgr, getSettings, syncBodies, wsState }) => {
+  await mgr.reconcileAndConnect()
+  eq(getSettings().enabled, true, 'startup reconcile keeps enabled with real signed-in OAuth')
+  eq(getSettings().pausedProviders['deepseek-oauth'], true, 'startup reconcile preserves pause choice')
+  ok(syncBodies.some((b) => b.enabled === true), 'startup reconcile registers enabled:true')
+  ok(await waitFor(() => wsState.opened >= 1), 'startup reconcile connects WS')
+})
+
+await withFixture({
+  enabled: true,
+  listProviders: async () => [signedIn('deepseek-oauth')],
+  pausedProviders: { 'deepseek-oauth': true },
+}, async ({ mgr, getSettings }) => {
+  const st = await mgr.setProviderPaused('deepseek-oauth', false)
+  eq(st.enabled, true, 'unpausing a real signed-in provider keeps/restores sharing')
+  eq(getSettings().pausedProviders['deepseek-oauth'], false)
+})
+
+// 8) Race: listProviders signed-in result goes stale due to logout resync during setEnabled; must not persist enabled:true.
+await withFixture({ listProviders: async () => [signedIn('deepseek-oauth')] }, async ({ mgr, getSettings, syncBodies, wsState }) => {
+  let releaseList
+  const listGate = new Promise((r) => { releaseList = r })
+  let listCalls = 0
+  mgr.deps.listProviders = async () => {
+    listCalls += 1
+    if (listCalls === 1) {
+      await listGate
+      return [signedIn('deepseek-oauth')]
+    }
+    return [signedOut('deepseek-oauth')]
+  }
+  const enableP = mgr.setEnabled(true)
+  await new Promise((r) => setTimeout(r, 0))
+  const resyncP = mgr.resyncProviders()
+  await new Promise((r) => setTimeout(r, 0))
+  releaseList()
+  await Promise.allSettled([enableP, resyncP])
+  eq(getSettings().enabled, false, 'racing confirmed logout prevents stale enable persistence')
+  eq(syncBodies.filter((b) => b.enabled === true).length, 0, 'racing logout sends no enabled sync')
+  eq(wsState.opened, 0, 'racing logout opens no WS')
+})
+
+console.log(`sharingAuthGate.selfcheck: ${checks} assertions passed`)
