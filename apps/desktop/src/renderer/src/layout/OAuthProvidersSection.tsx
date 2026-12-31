@@ -1662,7 +1662,6 @@ export function OAuthProvidersSection(
         <FatiaoFreeQuotaCard
           key={fatiaoStatusInfo?.accountLabel || fatiaoStatusInfo?.status || 'connected'}
           locale={locale}
-          openExternal={openExternal}
         />
       )}
       {fatiaoLoginOpen && !fatiaoActiveConnected && (

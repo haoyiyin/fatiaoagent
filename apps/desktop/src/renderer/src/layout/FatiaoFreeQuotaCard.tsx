@@ -12,7 +12,6 @@ import {
 
 export interface FatiaoFreeQuotaCardProps {
   locale: AppLocale
-  openExternal: (url: string) => void | Promise<void>
 }
 
 function readErrorCode(err: unknown): string | null {
@@ -68,7 +67,6 @@ function applyResetToStatus(
  */
 export default function FatiaoFreeQuotaCard({
   locale,
-  openExternal,
 }: FatiaoFreeQuotaCardProps): JSX.Element | null {
   const [status, setStatus] = useState<FatiaoAiFreeQuotaStatus | null>(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -155,7 +153,7 @@ export default function FatiaoFreeQuotaCard({
     }
   }
 
-  const handleInviteFriends = (): void => openReferralInvite({ locale, openExternal })
+  const handleInviteFriends = (): void => openReferralInvite({ locale })
 
   if (!progress) return null
 

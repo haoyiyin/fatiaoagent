@@ -19,11 +19,8 @@ import { installTsHooks } from '../../../../scripts/selfcheckHarness.mjs'
 
 installTsHooks()
 
-const {
-  buildReferralInviteUrl,
-  openReferralInvite,
-  resolveReferralExternalOpener,
-} = await import('./referralInvite.ts')
+const referralInvite = await import('./referralInvite.ts')
+const { buildReferralInviteUrl, openReferralInvite } = referralInvite
 
 let checks = 0
 let failed = 0
@@ -63,7 +60,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 10))
   )
   check(
     !/\/r\/|inviteUrl|referral=/i.test(buildReferralInviteUrl('zh')),
-    'invite URL never embeds a server-issued referral link',
+    'invite URL never embeds a server-issued referral link or missing invite data',
   )
 }
 
@@ -71,22 +68,29 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 10))
 {
   const opened = []
   const windowOpens = []
-  openReferralInvite({
-    locale: 'zh',
-    openExternal: (url) => {
-      opened.push(url)
+  globalThis.window = {
+    api: {
+      modelAuthOAuthOpenExternal: async (url) => {
+        opened.push(url)
+      },
     },
-    openWindow: (url, target, features) => {
+    open: (url, target, features) => {
       windowOpens.push([url, target, features])
       return {}
     },
-  })
-  check(opened.length === 1, 'native opener is called exactly once per click')
-  check(
-    opened[0] === 'https://fatiaoai.com/console?tab=referrals&lang=zh',
-    'native opener receives the static referrals URL',
-  )
-  check(windowOpens.length === 0, 'no fallback window is opened when the native API exists')
+  }
+  try {
+    openReferralInvite({ locale: 'zh' })
+    check(opened.length === 1, 'native opener is called synchronously and exactly once per click')
+    check(
+      opened[0] === 'https://fatiaoai.com/console?tab=referrals&lang=zh',
+      'native opener receives the static referrals URL',
+    )
+    check(windowOpens.length === 0, 'no fallback window is opened when the native API exists')
+    await tick()
+  } finally {
+    delete globalThis.window
+  }
 
   // Promise-returning native opener that rejects: swallowed, no second path.
   let unhandled = 0
@@ -96,20 +100,23 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 10))
   process.on('unhandledRejection', onUnhandled)
   const rejects = []
   let threw = false
+  globalThis.window = {
+    api: {
+      modelAuthOAuthOpenExternal: () => Promise.reject(new Error('native denied')),
+    },
+    open: (url) => {
+      rejects.push(url)
+      return {}
+    },
+  }
   try {
-    openReferralInvite({
-      locale: 'en',
-      openExternal: () => Promise.reject(new Error('native denied')),
-      openWindow: (url) => {
-        rejects.push(url)
-        return {}
-      },
-    })
+    openReferralInvite({ locale: 'en' })
   } catch {
     threw = true
   }
   await tick()
   process.off('unhandledRejection', onUnhandled)
+  delete globalThis.window
   check(!threw, 'a rejecting native opener does not throw out of the click handler')
   check(unhandled === 0, 'a rejecting native opener is awaited/caught (no unhandled rejection)')
   check(
@@ -120,20 +127,23 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 10))
   // Synchronous bridge throw stays contained as well.
   let syncThrows = false
   let syncWindowOpens = 0
-  try {
-    openReferralInvite({
-      locale: 'ja',
-      openExternal: () => {
+  globalThis.window = {
+    api: {
+      modelAuthOAuthOpenExternal: () => {
         throw new Error('bridge closed')
       },
-      openWindow: () => {
-        syncWindowOpens++
-        return {}
-      },
-    })
+    },
+    open: () => {
+      syncWindowOpens++
+      return {}
+    },
+  }
+  try {
+    openReferralInvite({ locale: 'ja' })
   } catch {
     syncThrows = true
   }
+  delete globalThis.window
   check(!syncThrows, 'a synchronously throwing native opener does not break the surface')
   check(syncWindowOpens === 0, 'a synchronously throwing native opener is not double-opened')
 }
@@ -141,72 +151,84 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 10))
 // ── 3. Browser environment without the native method opens the real page ────
 {
   const calls = []
-  openReferralInvite({
-    locale: 'zh',
-    openExternal: null,
-    openWindow: (url, target, features) => {
+  globalThis.window = {
+    api: {},
+    open: (url, target, features) => {
       calls.push([url, target, features])
       return {}
     },
-  })
-  check(calls.length === 1, 'no native method: window.open runs exactly once')
-  check(
-    calls[0][0] === 'https://fatiaoai.com/console?tab=referrals&lang=zh' &&
-      calls[0][1] === '_blank' &&
-      calls[0][2] === 'noopener,noreferrer',
-    'browser fallback opens the fixed HTTPS page in a noopener,noreferrer window',
-  )
+  }
+  try {
+    openReferralInvite({ locale: 'zh' })
+    check(calls.length === 1, 'no native method: window.open runs synchronously exactly once')
+    check(
+      calls[0][0] === 'https://fatiaoai.com/console?tab=referrals&lang=zh' &&
+        calls[0][1] === '_blank' &&
+        calls[0][2] === 'noopener,noreferrer',
+      'browser fallback opens the fixed HTTPS page in a noopener,noreferrer window',
+    )
+  } finally {
+    delete globalThis.window
+  }
 
   let blockedThrew = false
+  globalThis.window = {
+    api: {},
+    open: () => null,
+  }
   try {
-    openReferralInvite({ locale: 'zh', openExternal: null, openWindow: () => null })
+    openReferralInvite({ locale: 'zh' })
   } catch {
     blockedThrew = true
   }
+  delete globalThis.window
   check(!blockedThrew, 'a popup-blocked window.open does not throw out of the click handler')
 
-  let missingOpenerThrew = false
+  let throwingOpenThrew = false
+  globalThis.window = {
+    api: {},
+    open: () => {
+      throw new Error('popup blocked')
+    },
+  }
   try {
-    openReferralInvite({ locale: 'zh', openExternal: null, openWindow: null })
+    openReferralInvite({ locale: 'en' })
+  } catch {
+    throwingOpenThrew = true
+  }
+  delete globalThis.window
+  check(!throwingOpenThrew, 'a synchronously throwing window.open is swallowed')
+
+  let missingOpenerThrew = false
+  globalThis.window = { api: {} }
+  try {
+    openReferralInvite({ locale: 'zh' })
   } catch {
     missingOpenerThrew = true
   }
+  delete globalThis.window
   check(!missingOpenerThrew, 'a browser with no window.open at all stays silent')
+
+  let noWindowThrew = false
+  try {
+    openReferralInvite({ locale: 'zh' })
+  } catch {
+    noWindowThrew = true
+  }
+  check(!noWindowThrew, 'a plain node host with no window stays silent')
 }
 
-// ── 4. Native opener resolution reads the host bridge, never throws ─────────
+// ── 4. Helper surface stays minimal (no test-only/openExternal seam) ───────
 {
   check(
-    resolveReferralExternalOpener() === null,
-    'no host bridge (plain node) resolves to no native opener',
+    !('resolveReferralExternalOpener' in referralInvite) &&
+      !('ReferralExternalOpener' in referralInvite),
+    'helper does not export a separate/unused external opener',
   )
-
-  const seen = []
-  globalThis.window = {
-    api: {
-      modelAuthOAuthOpenExternal: async (url) => {
-        seen.push(url)
-      },
-    },
-  }
-  const native = resolveReferralExternalOpener()
-  check(typeof native === 'function', 'host bridge exposes the native external opener')
-  await native('https://fatiaoai.com/console?tab=referrals&lang=zh')
-  check(seen.length === 1, 'resolved native opener forwards the URL to the host bridge')
-  delete globalThis.window
-
-  globalThis.window = {
-    api: {
-      modelAuthOAuthOpenExternal: () => {
-        throw new Error('preload gone')
-      },
-    },
-  }
   check(
-    typeof resolveReferralExternalOpener() === 'function',
-    'resolution itself never throws when the bridge calls fail',
+    typeof buildReferralInviteUrl === 'function' && typeof openReferralInvite === 'function',
+    'helper exports only the URL builder and the invite action',
   )
-  delete globalThis.window
 }
 
 console.log(`\nreferralInvite.selfcheck: ${checks - failed}/${checks} passed`)

@@ -717,11 +717,25 @@ function check(cond, label) {
   }
   check(
     settingsCard.includes("from '../chat/referralInvite'") &&
-      /openReferralInvite\(\{[^}]*locale/.test(settingsCard),
-    'settings quota card uses the shared invite entry with its locale',
+      /openReferralInvite\(\{\s*locale\s*\}\)/.test(settingsCard),
+    'settings quota card uses the shared invite entry with only its locale',
   )
   check(
-    pill.includes("from './referralInvite'") && /openReferralInvite\(\{[^}]*locale/.test(pill),
+    !settingsCard.includes('openExternal'),
+    'settings quota card takes/forwards no openExternal prop (native bridge lookup lives in the helper)',
+  )
+  const quotaCardMount = (() => {
+    const start = oauth.indexOf('<FatiaoFreeQuotaCard')
+    if (start < 0) return ''
+    const end = oauth.indexOf('/>', start)
+    return end > start ? oauth.slice(start, end) : ''
+  })()
+  check(
+    quotaCardMount.length > 0 && !quotaCardMount.includes('openExternal'),
+    'OAuthProvidersSection mounts FatiaoFreeQuotaCard without an openExternal prop',
+  )
+  check(
+    pill.includes("from './referralInvite'") && /openReferralInvite\(\{\s*locale\s*\}\)/.test(pill),
     'chat quota pill uses the same shared invite entry with its locale',
   )
   check(
