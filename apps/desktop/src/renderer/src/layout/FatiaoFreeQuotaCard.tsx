@@ -30,32 +30,6 @@ function readErrorCode(err: unknown): string | null {
   return match ? match[1] : null
 }
 
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch {
-    /* fall through to legacy copy */
-  }
-  try {
-    if (typeof document === 'undefined') return false
-    const ta = document.createElement('textarea')
-    ta.value = text
-    ta.setAttribute('readonly', '')
-    ta.style.position = 'fixed'
-    ta.style.opacity = '0'
-    document.body.appendChild(ta)
-    ta.select()
-    const ok = typeof document.execCommand === 'function' && document.execCommand('copy')
-    document.body.removeChild(ta)
-    return ok === true
-  } catch {
-    return false
-  }
-}
-
 function applyResetToStatus(
   status: FatiaoAiFreeQuotaStatus,
   decrementCard: boolean,
@@ -101,9 +75,7 @@ export default function FatiaoFreeQuotaCard({
   const [resetting, setResetting] = useState(false)
   const [resetDone, setResetDone] = useState(false)
   const [errorCode, setErrorCode] = useState<string | null>(null)
-  const [copied, setCopied] = useState(false)
   const mountedRef = useRef(true)
-  const copiedTimerRef = useRef<number | null>(null)
 
   const fetchStatus = useCallback(async (): Promise<FatiaoAiFreeQuotaStatus | null> => {
     const fn = getFatiaoAdsApi().modelAuthFatiaoAiFreeQuotaStatus
@@ -121,10 +93,6 @@ export default function FatiaoFreeQuotaCard({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      if (copiedTimerRef.current !== null) {
-        window.clearTimeout(copiedTimerRef.current)
-        copiedTimerRef.current = null
-      }
     }
   }, [])
 
@@ -187,17 +155,10 @@ export default function FatiaoFreeQuotaCard({
     }
   }
 
-  const handleCopyInvite = async (): Promise<void> => {
-    const inviteUrl = progress?.inviteUrl
-    if (!inviteUrl) return
-    const ok = await copyTextToClipboard(inviteUrl)
-    if (!ok || !mountedRef.current) return
-    setCopied(true)
-    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
-    copiedTimerRef.current = window.setTimeout(() => {
-      copiedTimerRef.current = null
-      if (mountedRef.current) setCopied(false)
-    }, 2500)
+  const handleInviteFriends = (): void => {
+    void Promise.resolve(
+      openExternal(buildFatiaoWebUrl('/console', locale, { query: { tab: 'referrals' } })),
+    )
   }
 
   if (!progress) return null
@@ -283,25 +244,9 @@ export default function FatiaoFreeQuotaCard({
         <button
           type="button"
           className="ft-oauth-btn ft-oauth-btn-ghost"
-          data-ft-settings-free-quota-invite="1"
+          data-ft-free-quota-invite-friends="1"
           disabled={!progress.inviteUrl}
-          onClick={() => void handleCopyInvite()}
-        >
-          {copied
-            ? t(locale, 'chat.freeQuota.inviteCopied')
-            : t(locale, 'chat.freeQuota.copyInviteLink')}
-        </button>
-        <button
-          type="button"
-          className="ft-oauth-btn ft-oauth-btn-ghost"
-          data-ft-settings-free-quota-referrals="1"
-          onClick={() => {
-            void Promise.resolve(
-              openExternal(
-                buildFatiaoWebUrl('/console', locale, { query: { tab: 'referrals' } }),
-              ),
-            )
-          }}
+          onClick={handleInviteFriends}
         >
           {t(locale, 'chat.freeQuota.inviteFriends')}
         </button>

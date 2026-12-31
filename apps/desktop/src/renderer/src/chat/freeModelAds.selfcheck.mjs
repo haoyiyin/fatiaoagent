@@ -680,6 +680,46 @@ function check(cond, label) {
     'reset buttons in Settings card, chat pill and banner are strictly disabled unless canResetNow',
   )
 
+  // ── One invite entry per quota surface ──
+  // "Copy invite link" and "Invite friends" were two controls doing the same
+  // job on the settings card, and the chat pill shipped a second copy CTA. The
+  // invite entry is now a single "Invite friends" action that opens the
+  // referrals panel (which keeps its own copy/share controls downstream).
+  const inviteEntries = (src) => (src.match(/data-ft-free-quota-invite-friends="1"/g) ?? []).length
+  const inviteLabels = (src) => (src.match(/chat\.freeQuota\.inviteFriends/g) ?? []).length
+  const hasCopyInviteCta = (src) =>
+    src.includes('chat.freeQuota.copyInviteLink') ||
+    src.includes('chat.freeQuota.inviteCopied') ||
+    src.includes('data-ft-settings-free-quota-invite="1"') ||
+    src.includes('data-ft-chat-pill-invite-btn="1"') ||
+    src.includes('copyTextToClipboard')
+  check(inviteEntries(settingsCard) === 1, 'settings quota card has exactly one invite entry')
+  check(inviteLabels(settingsCard) === 1, 'settings quota card labels its invite entry with inviteFriends')
+  check(!hasCopyInviteCta(settingsCard), 'settings quota card drops the duplicate copy-invite CTA/state/helper')
+  check(inviteEntries(pill) === 1, 'chat quota pill popover has exactly one invite entry')
+  check(inviteLabels(pill) === 1, 'chat quota pill labels its invite entry with inviteFriends')
+  check(!hasCopyInviteCta(pill), 'chat pill popover drops the standalone copy-invite CTA/state/helper')
+  check(
+    pill.includes("buildFatiaoWebUrl('/console', locale, { query: { tab: 'referrals' } })") &&
+      settingsCard.includes("buildFatiaoWebUrl('/console', locale, { query: { tab: 'referrals' } })"),
+    'settings card and chat pill invite buttons open the same console invites dashboard',
+  )
+  assert.match(
+    chatPanel,
+    /<FreeModelQuotaPill[\s\S]*?openExternal=\{handleOpenInviteFriends\}/,
+    'ChatPanel wires the pill invite entry to one external opener',
+  )
+  // Negative control for the detector: a re-added copy CTA would trip it.
+  check(
+    hasCopyInviteCta(settingsCard + '<button>{t(locale, \'chat.freeQuota.copyInviteLink\')}</button>'),
+    'NEG: copy-invite CTA detector catches a re-added button',
+  )
+  // Downstream copy/share must survive in the invite panel/banner copy row.
+  check(
+    banner.includes('copyTextToClipboard') && banner.includes('chat.freeQuota.copyInvite'),
+    'FreeQuotaExhaustedBanner keeps its downstream copy-invite capability',
+  )
+
   const forbidden = [
     '50 万',
     '500,000',

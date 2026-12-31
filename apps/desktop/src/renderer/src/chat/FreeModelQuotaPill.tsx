@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Popover } from 'antd'
 import { t, type AppLocale } from '../i18n/i18n'
+import { buildFatiaoWebUrl } from '../layout/quotaRingModel'
 import {
   deriveWeeklyQuotaProgress,
   formatShortDateYmd,
@@ -15,6 +16,8 @@ export interface FreeModelQuotaPillProps {
   modelId?: string | null
   initialStatus?: FatiaoAiFreeQuotaStatus | null
   onStatusChange?: (status: FatiaoAiFreeQuotaStatus | null) => void
+  /** Same invite entry the Settings quota card uses: opens the referrals panel. */
+  openExternal?: (url: string) => void | Promise<void>
 }
 
 function readErrorCode(err: unknown): string | null {
@@ -30,32 +33,6 @@ function readErrorCode(err: unknown): string | null {
   }
   const match = /\b(E_[A-Z0-9_]+)\b/.exec(String(err ?? ''))
   return match ? match[1] : null
-}
-
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch {
-    /* fall through to legacy copy */
-  }
-  try {
-    if (typeof document === 'undefined') return false
-    const ta = document.createElement('textarea')
-    ta.value = text
-    ta.setAttribute('readonly', '')
-    ta.style.position = 'fixed'
-    ta.style.opacity = '0'
-    document.body.appendChild(ta)
-    ta.select()
-    const ok = typeof document.execCommand === 'function' && document.execCommand('copy')
-    document.body.removeChild(ta)
-    return ok === true
-  } catch {
-    return false
-  }
 }
 
 function applyResetToStatus(
@@ -99,23 +76,18 @@ export default function FreeModelQuotaPill({
   modelId,
   initialStatus,
   onStatusChange,
+  openExternal,
 }: FreeModelQuotaPillProps): JSX.Element | null {
   const [status, setStatus] = useState<FatiaoAiFreeQuotaStatus | null>(initialStatus ?? null)
   const [resetting, setResetting] = useState(false)
   const [resetDone, setResetDone] = useState(false)
   const [errorCode, setErrorCode] = useState<string | null>(null)
-  const [copied, setCopied] = useState(false)
   const mountedRef = useRef(true)
-  const copiedTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      if (copiedTimerRef.current !== null) {
-        window.clearTimeout(copiedTimerRef.current)
-        copiedTimerRef.current = null
-      }
     }
   }, [])
 
@@ -201,17 +173,10 @@ export default function FreeModelQuotaPill({
     }
   }
 
-  const handleCopyInvite = async (): Promise<void> => {
-    const inviteUrl = progress?.inviteUrl
-    if (!inviteUrl) return
-    const ok = await copyTextToClipboard(inviteUrl)
-    if (!ok || !mountedRef.current) return
-    setCopied(true)
-    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
-    copiedTimerRef.current = window.setTimeout(() => {
-      copiedTimerRef.current = null
-      if (mountedRef.current) setCopied(false)
-    }, 2500)
+  const handleInviteFriends = (): void => {
+    void Promise.resolve(
+      openExternal?.(buildFatiaoWebUrl('/console', locale, { query: { tab: 'referrals' } })),
+    )
   }
 
   if (!progress) return null
@@ -301,13 +266,11 @@ export default function FreeModelQuotaPill({
         </Button>
         <Button
           size="small"
-          data-ft-chat-pill-invite-btn="1"
-          disabled={!progress.inviteUrl}
-          onClick={() => void handleCopyInvite()}
+          data-ft-free-quota-invite-friends="1"
+          disabled={!progress.inviteUrl || !openExternal}
+          onClick={handleInviteFriends}
         >
-          {copied
-            ? t(locale, 'chat.freeQuota.inviteCopied')
-            : t(locale, 'chat.freeQuota.copyInviteLink')}
+          {t(locale, 'chat.freeQuota.inviteFriends')}
         </Button>
       </div>
     </div>

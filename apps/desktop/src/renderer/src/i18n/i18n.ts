@@ -2723,7 +2723,7 @@ const zh: Record<MessageKey, string> = {
   'settings.themeLight': '浅色',
   'settings.themeSystem': '跟随系统',
   'settings.language': '语言',
-  'settings.langZh': '中文',
+  'settings.langZh': '简体中文',
   'settings.langEn': 'English',
   'titlebar.minimize': '最小化',
   'titlebar.maximize': '最大化',
@@ -4449,7 +4449,7 @@ const en: Record<MessageKey, string> = {
   'settings.themeLight': 'Light',
   'settings.themeSystem': 'System',
   'settings.language': 'Language',
-  'settings.langZh': '中文',
+  'settings.langZh': '简体中文',
   'settings.langEn': 'English',
   'titlebar.minimize': 'Minimize',
   'titlebar.maximize': 'Maximize',
@@ -5315,14 +5315,16 @@ export function registerLocaleStrings(locale: string, entries: Record<string, st
 // ja/ko/ru/vi/es/ar/zh-hant UI listed every language in English (MAC-A8-02
 // measured "Chinese (Simplified) / English / Japanese" on the ar UI).
 //
-// The `zh` column deliberately keeps SELF-names (中文, 日本語, Русский, العربية …)
+// The `zh` column deliberately keeps SELF-names (简体中文, 日本語, Русский, العربية …)
 // rather than translated ones: a language picker is how users find their own
 // language, and the zh column is what a zh UI has always shown — keeping it also
 // keeps `localeDisplayName('ja') === '日本語'` under the default zh locale, which
 // i18n.selfcheck pins. Every other column is a real translation of the name.
+// The Simplified Chinese row names the `zh` option 简体中文 (never a bare 中文,
+// which reads as the whole Chinese family next to 中文（繁體）).
 const LOCALE_DISPLAY_NAMES: Record<string, Record<string, string>> = {
   zh: {
-    zh: '中文',
+    zh: '简体中文',
     'zh-hant': '中文（繁體）',
     en: 'English',
     ja: '日本語',

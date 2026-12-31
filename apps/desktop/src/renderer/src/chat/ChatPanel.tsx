@@ -280,6 +280,19 @@ export default function ChatPanel({
     }
   }, [])
 
+  /**
+   * Invite friends shares the Settings quota card's referrals entry: one external
+   * link, no duplicate "copy invite link" control in chat. The referral panel the
+   * link opens keeps its own copy/share actions.
+   */
+  const handleOpenInviteFriends = useCallback((url: string): void => {
+    try {
+      void getFatiaoAdsApi().modelAuthOAuthOpenExternal?.(url)?.catch?.(() => {})
+    } catch {
+      /* external opener failures must never break chat */
+    }
+  }, [])
+
   // ── Slot 1 — composer working sponsor card (free Fatiao AI models only) ──
   useEffect(() => {
     setWorkingAd(null)
@@ -471,6 +484,7 @@ export default function ChatPanel({
                 modelId={freeQuotaModelId}
                 initialStatus={freeQuotaStatus}
                 onStatusChange={setFreeQuotaStatus}
+                openExternal={handleOpenInviteFriends}
               />
             )}
           {showResults && onShowResults && (
