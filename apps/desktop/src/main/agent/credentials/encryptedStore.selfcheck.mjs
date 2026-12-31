@@ -277,6 +277,47 @@ try {
       rmSync(corruptRoot, { recursive: true, force: true })
     }
   }
+
+  // ── (l) a non-ENOENT stat failure is NOT "missing" ─────────────────────
+  // Using a regular file as the data root makes statSync(<root>/agent/
+  // credentials.enc) fail with ENOTDIR. Treating that as "no file" lets the
+  // write path replace a store it could not actually read; the tolerant read
+  // must stay empty (boot survives) while strictRead propagates the error.
+  {
+    const fakeRoot = join(root, 'not-a-data-root')
+    writeFileSync(fakeRoot, 'a regular file, not a data root', 'utf8')
+    invalidateEncryptedStoreCache()
+    let tolerant
+    let tolerantErr
+    try {
+      tolerant = readCredentialsFile(fakeRoot)
+    } catch (err) {
+      tolerantErr = err
+    }
+    check(
+      '(l) ENOTDIR tolerant read returns empty without throwing',
+      tolerantErr === undefined && Object.keys(tolerant?.items ?? {}).length === 0,
+      String(tolerantErr),
+    )
+    let strictThrew = false
+    let strictCode
+    try {
+      readCredentialsFile(fakeRoot, { strictRead: true })
+    } catch (err) {
+      strictThrew = true
+      strictCode = err?.code
+    }
+    check('(l) ENOTDIR strict read propagates the stat error', strictThrew && strictCode === 'ENOTDIR', String(strictCode))
+    // The tolerant read must not poison the cache with an empty file: the
+    // strict read afterwards still has to fail closed.
+    let strictThrewAgain = false
+    try {
+      readCredentialsFile(fakeRoot, { strictRead: true })
+    } catch {
+      strictThrewAgain = true
+    }
+    check('(l) an unreadable stat is never cached as an empty file', strictThrewAgain === true)
+  }
 } finally {
   rmSync(root, { recursive: true, force: true })
 }
