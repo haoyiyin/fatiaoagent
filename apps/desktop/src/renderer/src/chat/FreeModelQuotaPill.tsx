@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Popover } from 'antd'
 import { t, type AppLocale } from '../i18n/i18n'
 import { openReferralInvite } from './referralInvite'
@@ -10,6 +10,7 @@ import {
   type FatiaoAiFreeQuotaResetResult,
   type FatiaoAiFreeQuotaStatus,
 } from './freeModelAdsModel'
+import { formatFreeQuotaResetLocal } from './freeQuotaResetTime'
 
 export interface FreeModelQuotaPillProps {
   locale: AppLocale
@@ -80,11 +81,19 @@ export default function FreeModelQuotaPill({
   const [resetDone, setResetDone] = useState(false)
   const [errorCode, setErrorCode] = useState<string | null>(null)
   const mountedRef = useRef(true)
+  const inFlightRef = useRef(false)
+  const seqRef = useRef(0)
+
+  const onStatusChangeRef = useRef(onStatusChange)
+  useEffect(() => {
+    onStatusChangeRef.current = onStatusChange
+  }, [onStatusChange])
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      seqRef.current++
     }
   }, [])
 
@@ -92,29 +101,33 @@ export default function FreeModelQuotaPill({
     if (initialStatus && typeof initialStatus === 'object') setStatus(initialStatus)
   }, [initialStatus])
 
-  useEffect(() => {
-    let cancelled = false
+  // Single-flight fetch shared by mount and popover-open: the chat entry must be
+  // fresh whenever the user opens it, without stacking duplicate requests or
+  // applying a stale response after unmount / reset / account switch.
+  const loadStatus = useCallback(async (): Promise<void> => {
+    if (inFlightRef.current) return
     const fn = getFatiaoAdsApi().modelAuthFatiaoAiFreeQuotaStatus
     if (typeof fn !== 'function') return
-    void (async () => {
-      try {
-        const raw = await fn({})
-        if (cancelled) return
-        const next = unwrapIpcResult<FatiaoAiFreeQuotaStatus>(raw)
-        if (!cancelled && next && typeof next === 'object') {
-          setStatus(next)
-          onStatusChange?.(next)
-        }
-      } catch {
-        /* quota status is best-effort */
+    inFlightRef.current = true
+    const seq = ++seqRef.current
+    try {
+      const raw = await fn({})
+      if (!mountedRef.current || seq !== seqRef.current) return
+      const next = unwrapIpcResult<FatiaoAiFreeQuotaStatus>(raw)
+      if (next && typeof next === 'object') {
+        setStatus(next)
+        onStatusChangeRef.current?.(next)
       }
-    })()
-    return () => {
-      cancelled = true
+    } catch {
+      // Network/worker failure keeps the last known status.
+    } finally {
+      if (seq === seqRef.current) inFlightRef.current = false
     }
-    // `onStatusChange` is the parent setState; the weekly pool is shared.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    void loadStatus()
+  }, [loadStatus])
 
   const progress = deriveWeeklyQuotaProgress(status)
 
@@ -149,6 +162,9 @@ export default function FreeModelQuotaPill({
         decrementCard = !nextStatus
       }
       if (!mountedRef.current) return
+      // Invalidate any status request already in flight before the reset.
+      seqRef.current++
+      inFlightRef.current = false
       if (nextStatus) {
         const applied = applyResetToStatus(nextStatus, decrementCard)
         setStatus(applied)
@@ -175,6 +191,7 @@ export default function FreeModelQuotaPill({
   if (!progress) return null
 
   const expiryYmd = formatShortDateYmd(progress.nextExpiringAt)
+  const nextResetYmdHms = formatFreeQuotaResetLocal(progress.resetAt) || '—'
   const errorCopy =
     errorCode === 'E_FREE_QUOTA_NOT_EXHAUSTED'
       ? t(locale, 'chat.err.E_FREE_QUOTA_NOT_EXHAUSTED')
@@ -190,8 +207,8 @@ export default function FreeModelQuotaPill({
         <span className="ft-chat-quota-popover-title">
           {t(locale, 'chat.freeQuota.title')}
         </span>
-        <span className="ft-free-quota-pill">
-          {t(locale, 'chat.freeQuota.rollingPill')}
+        <span className="ft-free-quota-pill" data-ft-chat-free-quota-next-reset="1">
+          {t(locale, 'chat.freeQuota.nextReset', { time: nextResetYmdHms })}
         </span>
       </div>
       <div className="ft-chat-quota-popover-meta">
@@ -270,7 +287,14 @@ export default function FreeModelQuotaPill({
   )
 
   return (
-    <Popover trigger="click" placement="bottomRight" content={popoverContent}>
+    <Popover
+      trigger="click"
+      placement="bottomRight"
+      content={popoverContent}
+      onOpenChange={(open) => {
+        if (open) void loadStatus()
+      }}
+    >
       <button
         type="button"
         className="ft-chat-quota-pill"

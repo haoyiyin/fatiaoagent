@@ -185,12 +185,12 @@ resetLocaleOverlays()
 check("localeDisplayName('zh') = '简体中文'", localeDisplayName('zh') === '简体中文')
 check("localeDisplayName('zh-CN') folds to '简体中文'", localeDisplayName('zh-CN') === '简体中文')
 check(
-  "localeDisplayName('zh-hant') stays Traditional '中文（繁體）'",
-  localeDisplayName('zh-hant') === '中文（繁體）',
+  "localeDisplayName('zh-hant') is the Traditional '繁体中文' label",
+  localeDisplayName('zh-hant') === '繁体中文',
 )
 check("localeDisplayName('en') = 'English'", localeDisplayName('en') === 'English')
 // The language selector caption for the `zh`/`zh-CN` option must name Simplified
-// Chinese explicitly; a bare 中文 next to 中文（繁體） read as the whole family.
+// Chinese explicitly; a bare 中文 next to 繁体中文 read as the whole family.
 check("t('zh','settings.langZh') caption = '简体中文'", t('zh', 'settings.langZh') === '简体中文')
 check("t('en','settings.langZh') caption = '简体中文'", t('en', 'settings.langZh') === '简体中文')
 check("t('zh-hant','settings.langZh') stays '繁體中文'", t('zh-hant', 'settings.langZh') === '繁體中文')

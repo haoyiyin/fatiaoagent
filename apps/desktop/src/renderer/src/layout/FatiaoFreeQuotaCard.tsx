@@ -9,6 +9,11 @@ import {
   type FatiaoAiFreeQuotaResetResult,
   type FatiaoAiFreeQuotaStatus,
 } from '../chat/freeModelAdsModel'
+import {
+  FREE_QUOTA_FOREGROUND_REFRESH_MS,
+  formatFreeQuotaResetLocal,
+  shouldFetchForResetReached,
+} from '../chat/freeQuotaResetTime'
 
 export interface FatiaoFreeQuotaCardProps {
   locale: AppLocale
@@ -69,11 +74,14 @@ export default function FatiaoFreeQuotaCard({
   locale,
 }: FatiaoFreeQuotaCardProps): JSX.Element | null {
   const [status, setStatus] = useState<FatiaoAiFreeQuotaStatus | null>(null)
-  const [refreshing, setRefreshing] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [resetDone, setResetDone] = useState(false)
   const [errorCode, setErrorCode] = useState<string | null>(null)
   const mountedRef = useRef(true)
+  const inFlightRef = useRef(false)
+  const seqRef = useRef(0)
+  const resetAtRef = useRef('')
+  const handledResetRef = useRef<unknown>(null)
 
   const fetchStatus = useCallback(async (): Promise<FatiaoAiFreeQuotaStatus | null> => {
     const fn = getFatiaoAdsApi().modelAuthFatiaoAiFreeQuotaStatus
@@ -91,30 +99,88 @@ export default function FatiaoFreeQuotaCard({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      seqRef.current++
     }
   }, [])
 
-  useEffect(() => {
-    let cancelled = false
-    void (async () => {
+  // Single-flight loader: concurrent callers share the in-flight request and a
+  // stale (unmounted / superseded, e.g. after a reset or account switch)
+  // response is dropped instead of overwriting fresher state.
+  const load = useCallback(async (): Promise<FatiaoAiFreeQuotaStatus | null> => {
+    if (inFlightRef.current) return null
+    inFlightRef.current = true
+    const seq = ++seqRef.current
+    try {
       const next = await fetchStatus()
-      if (!cancelled && mountedRef.current && next) setStatus(next)
-    })()
-    return () => {
-      cancelled = true
+      if (!mountedRef.current || seq !== seqRef.current) return null
+      if (next) {
+        setStatus(next)
+        const resetAt = deriveWeeklyQuotaProgress(next)?.resetAt ?? ''
+        resetAtRef.current = resetAt
+        handledResetRef.current = resetAt
+      }
+      return next
+    } finally {
+      inFlightRef.current = false
     }
   }, [fetchStatus])
 
-  const progress = deriveWeeklyQuotaProgress(status)
+  // Auto-refresh replaces the old manual refresh button: first mount, a ~60s
+  // poll only while the window is visible, immediate refetch when the window
+  // becomes visible/focused again, and a one-shot refetch when the backend reset
+  // time is reached. Hidden windows never poll.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let cancelled = false
+    const clearTimer = (): void => {
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+    }
+    const arm = (): void => {
+      clearTimer()
+      if (cancelled || document.visibilityState !== 'visible') return
+      const due = shouldFetchForResetReached(
+        resetAtRef.current,
+        handledResetRef.current,
+        Date.now(),
+      )
+      // Consume a reached reset value before fetching so a failing request can
+      // never re-arm an immediate retry loop; the next tick is always ~60s.
+      if (due) handledResetRef.current = resetAtRef.current
+      timer = setTimeout(
+        () => {
+          timer = null
+          void load().finally(() => {
+            if (!cancelled) arm()
+          })
+        },
+        due ? 0 : FREE_QUOTA_FOREGROUND_REFRESH_MS,
+      )
+    }
+    const refreshNow = (): void => {
+      if (cancelled) return
+      void load().finally(() => {
+        if (!cancelled) arm()
+      })
+    }
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') refreshNow()
+      else clearTimer()
+    }
+    refreshNow()
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('focus', refreshNow)
+    return () => {
+      cancelled = true
+      clearTimer()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('focus', refreshNow)
+    }
+  }, [load])
 
-  const handleRefresh = async (): Promise<void> => {
-    if (refreshing) return
-    setRefreshing(true)
-    setErrorCode(null)
-    const next = await fetchStatus()
-    if (mountedRef.current && next) setStatus(next)
-    if (mountedRef.current) setRefreshing(false)
-  }
+  const progress = deriveWeeklyQuotaProgress(status)
 
   const handleReset = async (): Promise<void> => {
     if (resetting || !progress?.canResetNow) return
@@ -138,8 +204,20 @@ export default function FatiaoFreeQuotaCard({
         decrementCard = !nextStatus
       }
       if (mountedRef.current) {
-        if (nextStatus) setStatus(applyResetToStatus(nextStatus, decrementCard))
-        else if (status) setStatus(applyResetToStatus(status, true))
+        // Drop any response that was already in flight before the reset.
+        seqRef.current++
+        inFlightRef.current = false
+        const applied = nextStatus
+          ? applyResetToStatus(nextStatus, decrementCard)
+          : status
+            ? applyResetToStatus(status, true)
+            : null
+        if (applied) {
+          setStatus(applied)
+          const nextResetAt = deriveWeeklyQuotaProgress(applied)?.resetAt ?? ''
+          resetAtRef.current = nextResetAt
+          handledResetRef.current = nextResetAt
+        }
         setResetDone(true)
       }
     } catch (err) {
@@ -158,6 +236,7 @@ export default function FatiaoFreeQuotaCard({
   if (!progress) return null
 
   const expiryYmd = formatShortDateYmd(progress.nextExpiringAt)
+  const nextResetYmdHms = formatFreeQuotaResetLocal(progress.resetAt) || '—'
   const errorCopy =
     errorCode === 'E_FREE_QUOTA_NOT_EXHAUSTED'
       ? t(locale, 'chat.err.E_FREE_QUOTA_NOT_EXHAUSTED')
@@ -171,7 +250,9 @@ export default function FatiaoFreeQuotaCard({
     <div className="ft-free-quota-card" data-ft-fatiao-free-quota-card="1">
       <div className="ft-free-quota-top">
         <span className="ft-free-quota-title">{t(locale, 'chat.freeQuota.title')}</span>
-        <span className="ft-free-quota-pill">{t(locale, 'chat.freeQuota.rollingPill')}</span>
+        <span className="ft-free-quota-pill" data-ft-free-quota-next-reset="1">
+          {t(locale, 'chat.freeQuota.nextReset', { time: nextResetYmdHms })}
+        </span>
         <span className="ft-free-quota-pct" data-ft-free-quota-pct="1">
           {t(locale, 'chat.freeQuota.usedLeft', {
             used: progress.usedPct,
@@ -242,16 +323,6 @@ export default function FatiaoFreeQuotaCard({
           onClick={handleInviteFriends}
         >
           {t(locale, 'chat.freeQuota.inviteFriends')}
-        </button>
-        <button
-          type="button"
-          className="ft-oauth-btn ft-oauth-btn-ghost"
-          data-ft-settings-free-quota-refresh="1"
-          aria-busy={refreshing}
-          disabled={refreshing}
-          onClick={() => void handleRefresh()}
-        >
-          {t(locale, 'chat.freeQuota.refresh')}
         </button>
       </div>
     </div>

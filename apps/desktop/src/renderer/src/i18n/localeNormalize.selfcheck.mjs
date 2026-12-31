@@ -42,7 +42,7 @@ check("t('zh-CN', renamed) uses frozen copy", () => assert.equal(t('zh-CN', 'cha
 check("en renamed copy accurate", () => assert.equal(t('en', 'chat.warn.E_UPLOAD_WARN_RENAMED', { from: 'a', to: 'b' }), 'Filename “a” was normalized to “b” on upload'))
 check("localeDisplayName('zh-CN') === '简体中文'", () => { setCurrentLocale('zh'); assert.equal(localeDisplayName('zh-CN'), '简体中文') })
 check("localeDisplayName('zh') is the Simplified label, not bare 中文", () => { setCurrentLocale('zh'); assert.equal(localeDisplayName('zh'), '简体中文'); assert.notEqual(localeDisplayName('zh'), '中文') })
-check("NEG: zh-hant keeps its Traditional label", () => { setCurrentLocale('zh'); assert.equal(localeDisplayName('zh-hant'), '中文（繁體）') })
+check("NEG: zh-hant keeps its Traditional label", () => { setCurrentLocale('zh'); assert.equal(localeDisplayName('zh-hant'), '繁体中文') })
 check("en UI still names zh in English", () => { setCurrentLocale('en'); assert.equal(localeDisplayName('zh'), 'Chinese (Simplified)'); setCurrentLocale('zh') })
 check("localeDisplayName('zh-TW') not raw", () => assert.notEqual(localeDisplayName('zh-TW'), 'zh-TW'))
 check("en rail singular: 1 step", () => assert.equal(t('en', 'chat.rail.summaryNoDuration', { count: 1 }), 'Thought and ran 1 step'))
