@@ -210,9 +210,9 @@ function writeCredentialsFile(root: string, file: CredentialsFile): void {
 }
 
 /** Raw (still sealed) entry for one provider. */
-export function readStoredEntry(root: string, providerId: string): StoredEntry | undefined {
+export function readStoredEntry(root: string, providerId: string, opts?: { strictRead?: boolean }): StoredEntry | undefined {
   if (!providerId) return undefined
-  return readCredentialsFile(root).items[providerId]
+  return readCredentialsFile(root, opts).items[providerId]
 }
 
 export function listStoredEntries(root: string): Array<{ providerId: string; type: Credential['type'] }> {
@@ -227,8 +227,8 @@ export function listStoredEntries(root: string): Array<{ providerId: string; typ
  * corrupt, or the OS cannot open it on this machine (secretBox returns
  * undefined for all three) — callers treat that as "not configured".
  */
-export function readCredentialSync(root: string, providerId: string): Credential | undefined {
-  const entry = readStoredEntry(root, providerId)
+export function readCredentialSync(root: string, providerId: string, opts?: { strictRead?: boolean }): Credential | undefined {
+  const entry = readStoredEntry(root, providerId, opts)
   if (!entry) return undefined
   const path = credentialsPath(root)
   const plainMap = plainCache.get(path)

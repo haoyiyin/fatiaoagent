@@ -87,6 +87,7 @@ let _initPromise: Promise<void> | null = null
 let _onBeforeProvidersChanged: (() => void) | undefined
 let _fatiaoAiAutoConnectController: AbortController | null = null
 let _sharingManager: SharingManager | null = null
+let _startupSharingReconciled = false
 let _concurrencyCoordinator: ProviderConcurrencyCoordinator | null = null
 let _appVersion: string | undefined
 let _runtimePolicyManager: DesktopRuntimePolicyManager | null = null
@@ -701,8 +702,9 @@ export async function initOAuthHost(): Promise<void> {
         // duplicate removed
       },
     })
-    if (!_sharingManager) {
-      _sharingManager = createSharingManagerForHost()
+    if (!_sharingManager) _sharingManager = createSharingManagerForHost()
+    if (!_startupSharingReconciled) {
+      _startupSharingReconciled = true
       if (getSharingSettings().enabled) {
         void _sharingManager.reconcileAndConnect().catch(() => {})
       }
@@ -758,7 +760,10 @@ async function buildOAuthProviderStatusRow(
   let actionUrl: string | undefined
   let actionLabel: string | undefined
   try {
-    const cred = await _credStore?.read(adapter.id)
+    if (strict && !_credStore) throw new Error('OAuth credential store is not initialized')
+    const cred = strict
+      ? await _credStore!.read(adapter.id, { strictRead: true })
+      : await _credStore?.read(adapter.id)
     if (cred && cred.type === 'oauth') {
       const oauthCred = cred as OAuthStoredCredential
       region = oauthCred.region ?? (typeof oauthCred.extra?.region === 'string' ? oauthCred.extra.region : undefined)
@@ -1336,6 +1341,7 @@ export async function disposeOAuthHost(): Promise<void> {
   clearOAuthAdapters()
   clearRefreshSingleFlight()
   _dataRoot = undefined
+  _startupSharingReconciled = false
   setOAuthCredentialStore(undefined)
   _credStore = undefined
   _sendEvent = undefined

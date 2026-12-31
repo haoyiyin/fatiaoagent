@@ -11,6 +11,7 @@ import { setSecretBackendForTest } from './secretBox'
 import {
   invalidateEncryptedStoreCache,
   readCredentialSync,
+  readStoredEntry,
   writeCredentialSync,
   deleteCredentialSync,
   readCredentialsFile,
@@ -203,6 +204,55 @@ try {
     } finally {
       setEncryptedStoreReadHookForTest(null)
       rmSync(poisonRoot, { recursive: true, force: true })
+    }
+  }
+
+  // ── (k) strictRead propagates lock/read errors while default read tolerates ──
+  {
+    const strictRoot = mkdtempSync(join(tmpdir(), 'fatiao-enc-strict-read-'))
+    try {
+      mkdirSync(join(strictRoot, 'agent'), { recursive: true })
+      writeCredentialSync(strictRoot, 'strict-provider', { type: 'api_key', key: 'sk-strict' })
+      invalidateEncryptedStoreCache()
+      setEncryptedStoreReadHookForTest(() => {
+        throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+      })
+      let tolerant
+      try {
+        tolerant = readCredentialSync(strictRoot, 'strict-provider')
+      } finally {
+        setEncryptedStoreReadHookForTest(null)
+      }
+      check('(k) default read tolerates unreadable credentials.enc as undefined', tolerant === undefined)
+      setEncryptedStoreReadHookForTest(() => {
+        throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+      })
+      let threw = false
+      let thrownCode
+      try {
+        readCredentialSync(strictRoot, 'strict-provider', { strictRead: true })
+      } catch (err) {
+        threw = true
+        thrownCode = err?.code
+      } finally {
+        setEncryptedStoreReadHookForTest(null)
+      }
+      check('(k) strict read throws the underlying lock error', threw && thrownCode === 'EBUSY')
+      setEncryptedStoreReadHookForTest(() => {
+        throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+      })
+      let entryThrew = false
+      try {
+        readStoredEntry(strictRoot, 'strict-provider', { strictRead: true })
+      } catch {
+        entryThrew = true
+      } finally {
+        setEncryptedStoreReadHookForTest(null)
+      }
+      check('(k) readStoredEntry forwards strictRead', entryThrew === true)
+    } finally {
+      setEncryptedStoreReadHookForTest(null)
+      rmSync(strictRoot, { recursive: true, force: true })
     }
   }
 

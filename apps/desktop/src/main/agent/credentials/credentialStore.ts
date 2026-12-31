@@ -39,7 +39,7 @@ import { legacyCredentialFor, legacyReferenceProviderIds, removeLegacyReference 
 
 /** Durable layer; every method is synchronous (see encryptedStore.ts). */
 export type CredentialPersistence = {
-  read: (providerId: string) => Credential | undefined
+  read: (providerId: string, opts?: { strictRead?: boolean }) => Credential | undefined
   list: () => Array<{ providerId: string; type: Credential['type'] }>
   write: (providerId: string, credential: Credential) => void
   remove: (providerId: string) => void
@@ -49,7 +49,7 @@ export type CredentialPersistence = {
  *  auth.json reference fallback layered underneath (see legacyAuthJson.ts). */
 export function encryptedPersistence(root: string): CredentialPersistence {
   return {
-    read: (providerId) => readCredentialSync(root, providerId) ?? legacyCredentialFor(root, providerId),
+    read: (providerId, opts) => readCredentialSync(root, providerId, opts) ?? legacyCredentialFor(root, providerId),
     list: () => {
       const entries = listStoredEntries(root)
       const seen = new Set(entries.map((e) => e.providerId))
@@ -102,17 +102,17 @@ export function createCredentialStoreWith(persist: CredentialPersistence): Fatia
     return next
   }
 
-  function effectiveRead(providerId: string): Credential | undefined {
+  function effectiveRead(providerId: string, opts?: { strictRead?: boolean }): Credential | undefined {
     const override = overrides.get(providerId)
     if (override) return { type: 'api_key', key: override }
-    return persist.read(providerId)
+    return persist.read(providerId, opts)
   }
 
   return {
     persistence: persist,
 
-    async read(providerId: string): Promise<Credential | undefined> {
-      return effectiveRead(providerId)
+    async read(providerId: string, opts?: { strictRead?: boolean }): Promise<Credential | undefined> {
+      return effectiveRead(providerId, opts)
     },
 
     async list(): Promise<readonly CredentialInfo[]> {
