@@ -509,6 +509,37 @@ easier.
   `src/main/tools/e2eBundleWiring.selfcheck.mjs`) rather than probing retired `windows`/`web` packs;
   `acpSessionPool.ts` only enters the same-generation fast wait (`stepUsageSameGenWaitMs`) when
   `startCursor.idx >= 0`.
+- **Model sharing requires a live signed-in eligible third-party OAuth provider.**
+  `SharingManager#sync` (`agent/oauth/sharing/sharingManager.ts`) enforces a centralized fail-closed
+  OAuth gate for every `enabled: true` sync while leaving `enabled: false` unblocked for shutdown
+  and drain, backed by explicit gates on `reconcileAndConnect`, `connect`, `reconcileSyncIfNeeded`,
+  `resumeFromSuspend`, `setProviderPaused`, `reapplyRuntimePolicyEffects`, `setProviderLimits`,
+  `setProviderExcludedModels`, and `handleChatgptObservation`. Live auth probing reads credentials
+  with `{ strictRead: true }` through `FatiaoCredentialStore.read` and
+  `encryptedStore.ts#readCredentialsFile` (`stampOf` treats only `ENOENT` as `'missing'`;
+  non-`ENOENT` errors throw under `strictRead` and never populate the cache) so transient store
+  locks resolve as `'unavailable'` without clearing persisted settings or opening WebSockets.
+  `authEpoch` increments only via `bumpAuthEpoch()` on real auth transitions, disabling, or
+  `dispose()` (never inside `clearProviderRuntimeState`); `applyRemoteDesiredConfigNow()` returns
+  unconditionally on `'unavailable'` and rejects stale versions with
+  `readConfigVersion(...) >= version`; and `initOAuthHost()` (`agent/oauth/index.ts`) tracks
+  `_startupSharingReconciled` separately from lazy `_sharingManager` creation
+  (`sharing/sharingAuthGate.selfcheck.mjs`, `credentials/encryptedStore.selfcheck.mjs`,
+  `credentials/credentialStore.selfcheck.mjs`).
+- **Settings -> Models auto-refreshes without manual buttons, places Gift Card under Balance, and formats weekly free-quota resets locally.**
+  `OAuthProvidersSection.tsx` locks the sharing master toggle via `sharingMasterGate.ts` until a
+  complete provider payload proves an eligible connected third-party OAuth account, auto-refreshes
+  foreground models and balances via `oauthAutoRefresh.ts` (pausing background quota polling when
+  hidden and gating initial mount subscription on foreground visibility) with no manual refresh
+  buttons, moves Redeem Gift Card directly under Top up inside the Balance menu, and removes the
+  Docs menu entry (`layout/sharingMasterGate.selfcheck.mjs`, `layout/oauthAutoRefresh.selfcheck.mjs`,
+  `layout/oauthProvidersSection.selfcheck.mjs`). `FatiaoFreeQuotaCard.tsx` and
+  `FreeModelQuotaPill.tsx` display the weekly quota heading and format `resetAt` in local time as
+  `YYYY-MM-DD-HH-mm-ss` (`—` when absent or invalid) via `chat/freeQuotaResetTime.ts` with a
+  single invite action (`chat/freeQuotaResetTime.selfcheck.mjs`,
+  `chat/referralInvite.selfcheck.mjs`), while Chinese locale picker labels standardize on
+  `简体中文` / `繁体中文` (`簡體中文` / `繁體中文` in `zh-hant`, verified by
+  `i18n/localeNames.selfcheck.mjs`).
 
 ### Anti-patterns
 
