@@ -4,7 +4,7 @@
   "nameEn": "QQ Channel",
   "description": "QQ 机器人渠道：扫码或填写 AppID/AppSecret 绑定官方 QQ Bot，支持一个 Bot 多账号与多 Bot 绑定、双向审批、主会话路由和出站文件发送。",
   "descriptionEn": "QQ bot channel: scan or enter AppID/AppSecret, bind multiple QQ accounts per Fatiao bot and across bots, with bidirectional approvals, session routing and outbound file sending.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": 2,
   "bricks": [
     "ui",
