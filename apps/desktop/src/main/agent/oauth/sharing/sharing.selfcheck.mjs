@@ -4427,7 +4427,12 @@ function autoMsgsOpen(msgs) {
       origin: 'https://fatiaoai.example',
       getAccessToken: async () => ({ accessToken: 'access-sync-test', origin: 'https://fatiaoai.example' }),
       WebSocketCtor: SyncFakeWs,
-      listProviders: async () => [],
+      // These cases exercise the sync/stream wire protocol, not the missing
+      // provider gate: a signed-in eligible third-party provider keeps them
+      // reachable now that connect() fails closed on an empty eligible list.
+      listProviders: async () => cfg.listProviders ?? [
+        { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, defaultApi: 'anthropic-messages' },
+      ],
       listAdapterModels: async () => [],
       getCredential: async () => ({ access: 'tok' }),
       callAdapter: async () => syncJsonRes({}, 404),

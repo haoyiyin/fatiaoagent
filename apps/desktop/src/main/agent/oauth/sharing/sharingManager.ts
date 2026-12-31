@@ -1610,7 +1610,12 @@ export class SharingManager {
           this.lastError = sanitizeOAuthError('Unable to verify signed-in OAuth providers before connecting sharing')
           return
         }
-        if (auth.signedIn.length === 0 && auth.providers.length > 0) {
+        // Fail closed: `auth.providers` only holds *eligible* third-party
+        // providers, so `providers.length > 0` is not evidence of a usable
+        // account. An empty listing or a FatiaoAI-only listing filters down to
+        // zero providers and must still disable sharing instead of falling
+        // through to a WebSocket connect with no shareable provider.
+        if (auth.signedIn.length === 0) {
           await this.disableSharingForMissingAuth()
           return
         }
@@ -3893,24 +3898,28 @@ export class SharingManager {
 
     if (desiredEnabled && authKind === 'ok') {
       const recheck = await this.loadProviderAuthState()
-      const latest = this.getSettings()
       if (recheck.kind === 'unavailable') {
         this.lastError = sanitizeOAuthError('Unable to verify signed-in OAuth providers for remote sharing config')
       }
-      const failed =
+      const latest = this.getSettings()
+      // The recheck just suspended on async work: if the local state moved on
+      // (logout resync bumped the epoch, the manager was disposed, or the user
+      // changed settings and advanced `configVersion`), this remote patch is
+      // stale. Returning here means we never write an outdated `configVersion`
+      // back over the newer local one, and never sync/connect on it.
+      if (
         this.authEpoch !== startEpoch ||
         this.disposed ||
         latest.configVersion > version ||
-        recheck.kind === 'unavailable' ||
-        (recheck.kind === 'ok' && recheck.signedIn.length === 0)
-      if (effectiveEnabled === true && failed) {
-        if (latest.enabled === false) {
-          effectiveEnabled = false
-        } else {
-          // Local sharing is still on and auth changed/unavailable: abort
-          // without writing enabled:true, syncing, or opening a WebSocket.
-          return
-        }
+        recheck.kind === 'unavailable'
+      ) {
+        return
+      }
+      if (recheck.kind === 'ok' && recheck.signedIn.length === 0) {
+        // Signed out between the two probes: only the remote 'enable' intent is
+        // refused. The version bump below is still recorded so the remote side
+        // converges instead of retrying the same generation forever.
+        effectiveEnabled = false
       }
     }
 

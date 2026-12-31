@@ -71,7 +71,17 @@ export function encryptedPersistence(root: string): CredentialPersistence {
   }
 }
 
-export type FatiaoCredentialStore = CredentialStore & {
+/**
+ * Host-facing store type. `CredentialStore` from the SDK declares a
+ * single-argument `read(providerId)`, but this store accepts an optional
+ * `{ strictRead }` second argument (see `effectiveRead`); the host calls it
+ * with that option (e.g. `oauth/index.ts`). Omitting `read` before widening it
+ * keeps the two shapes compatible instead of producing a TS2554 on the call
+ * sites. A one-argument call still satisfies the widened signature, so the
+ * value remains assignable wherever a plain `CredentialStore` is expected.
+ */
+export type FatiaoCredentialStore = Omit<CredentialStore, 'read'> & {
+  read: (providerId: string, opts?: { strictRead?: boolean }) => Promise<Credential | undefined>
   /** In-memory key that shadows disk for this process only (never persisted). */
   setRuntimeApiKey: (providerId: string, apiKey: string) => void
   removeRuntimeApiKey: (providerId: string) => void

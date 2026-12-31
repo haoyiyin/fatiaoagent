@@ -470,4 +470,69 @@ for (const raceMode of ['local-off', 'logout']) {
   }
 }
 
+
+// 14) connect() must fail closed when listProviders yields an empty eligible
+//     set (an empty listing, or a FatiaoAI-only listing that filters down to
+//     zero third-party providers). With the settings flag still on it must
+//     force sharing off instead of bypassing the gate and opening a WebSocket.
+for (const [label, providers] of [
+  ['empty provider list', []],
+  ['only Fatiao AI OAuth', [signedIn('fatiaoai-oauth', { defaultApi: 'openai-completions' })]],
+]) {
+  await withFixture({ enabled: true, listProviders: async () => providers }, async ({ mgr, getSettings, syncBodies, wsState }) => {
+    const before = getSettings().configVersion ?? 0
+    await mgr.connect()
+    await new Promise((r) => setTimeout(r, 5))
+    eq(getSettings().enabled, false, `${label}: connect() disables sharing instead of bypassing the auth gate`)
+    ok((getSettings().configVersion ?? 0) > before, `${label}: connect() advances configVersion when it force-disables`)
+    eq(syncBodies.filter((b) => b.enabled === true).length, 0, `${label}: connect() sends no enabled sync`)
+    eq(wsState.opened, 0, `${label}: connect() opens no WebSocket`)
+  })
+}
+
+// 15) A remote patch that suspended on the auth probe must not write its now
+//     stale configVersion over a newer local one: setEnabled(false) during the
+//     probe advances local configVersion, and the remote apply has to return
+//     without touching settings — enabled stays false and configVersion is not
+//     rolled back to the remote generation.
+await withFixture({ enabled: false, listProviders: async () => [signedIn('deepseek-oauth')] }, async (fx) => {
+  const { mgr, getSettings, syncBodies, wsState } = fx
+  fx.setSettings({ configVersion: 1 })
+  let releaseProbe
+  const probeGate = new Promise((r) => { releaseProbe = r })
+  let probeEnteredResolve
+  const probeEntered = new Promise((r) => { probeEnteredResolve = r })
+  let probeCalls = 0
+  mgr.deps.listProviders = async () => {
+    probeCalls += 1
+    if (probeCalls === 1) {
+      probeEnteredResolve()
+      await probeGate
+    }
+    return [signedIn('deepseek-oauth')]
+  }
+  const applyP = mgr.applyRemoteDesiredConfig(2, {
+    enabled: true,
+    pausedProviders: {},
+    excludedModels: {},
+    providerLimits: {},
+  })
+  await probeEntered
+  await mgr.setEnabled(false)
+  await mgr.setEnabled(false)
+  ok(
+    (getSettings().configVersion ?? 0) >= 3,
+    'local close advances configVersion past the remote generation while the probe is suspended',
+  )
+  releaseProbe()
+  await applyP
+  eq(getSettings().enabled, false, 'stale remote enable cannot flip local sharing back on')
+  ok(
+    (getSettings().configVersion ?? 0) >= 3,
+    'stale remote patch does not roll configVersion back to its generation',
+  )
+  eq(syncBodies.filter((b) => b.enabled === true).length, 0, 'stale remote patch sends no enabled sync')
+  eq(wsState.opened, 0, 'stale remote patch opens no WebSocket')
+})
+
 console.log(`sharingAuthGate.selfcheck: ${checks} assertions passed`)
