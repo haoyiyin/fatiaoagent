@@ -240,6 +240,9 @@ export function formatSharingActionError(locale: string, rawMessage?: string | n
   if (raw.includes('E_SHARING_NO_ELIGIBLE_QUOTA')) {
     return t(locale, 'oauth.sharing.error.noEligibleQuota')
   }
+  if (raw.includes('E_SHARING_NO_SIGNED_IN_PROVIDER')) {
+    return t(locale, 'oauth.sharing.needThirdPartyLogin')
+  }
   return raw || t(locale, 'oauth.sharing.errorGeneric')
 }
 
@@ -430,13 +433,14 @@ export function OAuthProvidersSection(
     const mySeq = ++providersSeqRef.current
     try {
       const res = await window.api.modelAuthListOAuthProviders()
-      const data = extractCompleteProviderList(res)
+      const data = extractCompleteProviderList<OAuthProviderStatusItemView>(res)
       if (!data) {
         if (mountedRef.current && mySeq === providersSeqRef.current) setProvidersLoaded(false)
         return null
       }
-      const normalized: OAuthProviderStatusItemView[] = data.map(p => ({
+      const normalized: OAuthProviderStatusItemView[] = data.map((p) => ({
         ...p,
+        providerId: (p.providerId ?? p.id ?? '').trim(),
         status: p.status ?? (p.signedIn === true ? 'connected' : 'signed_out'),
       }))
       // A stale response (a newer read already landed, or the section is gone)
@@ -544,7 +548,8 @@ export function OAuthProvidersSection(
   }, [fetchProviders, fetchQuotas, setQuotaSubscription, refreshFatiaoBalance])
 
   useEffect(() => {
-    void refreshModelsAndBalances({ subscribe: true })
+    const mountForeground = isAutoRefreshForeground(typeof document === 'undefined' ? undefined : document.visibilityState)
+    void refreshModelsAndBalances(mountForeground ? { subscribe: true } : undefined)
     void loadSharingStatus(false)
     void loadRuntimePolicyStatus()
 

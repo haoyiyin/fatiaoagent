@@ -26,9 +26,9 @@ export interface ThirdPartyOAuthProviderLike {
  * providers array (or with malformed entries): an incomplete read must never
  * be mistaken for "ready enough" to enable sharing.
  */
-export function extractCompleteProviderList(
+export function extractCompleteProviderList<T extends ThirdPartyOAuthProviderLike = ThirdPartyOAuthProviderLike>(
   response: unknown,
-): ThirdPartyOAuthProviderLike[] | null {
+): T[] | null {
   if (!response || typeof response !== 'object') return null
   const outer = response as {
     ok?: unknown
@@ -46,7 +46,7 @@ export function extractCompleteProviderList(
     if (typeof provider.signedIn !== 'boolean') return null
     if (provider.status !== undefined && typeof provider.status !== 'string') return null
   }
-  return raw as ThirdPartyOAuthProviderLike[]
+  return raw as T[]
 }
 
 /**

@@ -91,6 +91,13 @@ ok(
   Array.isArray(extractCompleteProviderList({ ok: true, value: { providers: [{ providerId: 'deepseek-oauth', signedIn: true }] } })),
   'complete list with just the contract fields is accepted',
 )
+ok(
+  (() => {
+    const list = extractCompleteProviderList({ ok: true, value: { providers: [{ id: 'deepseek-oauth', signedIn: true }] } })
+    return Array.isArray(list) && list.length === 1 && list[0].id === 'deepseek-oauth'
+  })(),
+  'entry with only the aliased id field is accepted and never misread as empty',
+)
 
 console.log(`\nsharingMasterGate: ${c} assertions passed`)
 assert.ok(c > 0)
