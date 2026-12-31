@@ -1559,7 +1559,6 @@
   "chat.freeQuota.verifyingCount": "Выдача: {count}",
   "chat.freeQuota.resetNote": "Действует 30 дней · сброс сразу после исчерпания недельного лимита",
   "chat.freeQuota.resetWeeklyNow": "Сбросить",
-  "chat.freeQuota.copyInviteLink": "Копировать ссылку-приглашение",
   "chat.freeQuota.inviteFriends": "Пригласить друзей",
   "chat.freeQuota.thisWeekUsed": "{pct}% за неделю",
   "chat.freeQuota.refresh": "Обновить",

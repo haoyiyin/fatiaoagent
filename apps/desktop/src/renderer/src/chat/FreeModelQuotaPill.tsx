@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Popover } from 'antd'
 import { t, type AppLocale } from '../i18n/i18n'
-import { buildFatiaoWebUrl } from '../layout/quotaRingModel'
+import { openReferralInvite } from './referralInvite'
 import {
   deriveWeeklyQuotaProgress,
   formatShortDateYmd,
@@ -16,8 +16,6 @@ export interface FreeModelQuotaPillProps {
   modelId?: string | null
   initialStatus?: FatiaoAiFreeQuotaStatus | null
   onStatusChange?: (status: FatiaoAiFreeQuotaStatus | null) => void
-  /** Same invite entry the Settings quota card uses: opens the referrals panel. */
-  openExternal?: (url: string) => void | Promise<void>
 }
 
 function readErrorCode(err: unknown): string | null {
@@ -76,7 +74,6 @@ export default function FreeModelQuotaPill({
   modelId,
   initialStatus,
   onStatusChange,
-  openExternal,
 }: FreeModelQuotaPillProps): JSX.Element | null {
   const [status, setStatus] = useState<FatiaoAiFreeQuotaStatus | null>(initialStatus ?? null)
   const [resetting, setResetting] = useState(false)
@@ -173,11 +170,7 @@ export default function FreeModelQuotaPill({
     }
   }
 
-  const handleInviteFriends = (): void => {
-    void Promise.resolve(
-      openExternal?.(buildFatiaoWebUrl('/console', locale, { query: { tab: 'referrals' } })),
-    )
-  }
+  const handleInviteFriends = (): void => openReferralInvite({ locale })
 
   if (!progress) return null
 
@@ -267,7 +260,6 @@ export default function FreeModelQuotaPill({
         <Button
           size="small"
           data-ft-free-quota-invite-friends="1"
-          disabled={!progress.inviteUrl || !openExternal}
           onClick={handleInviteFriends}
         >
           {t(locale, 'chat.freeQuota.inviteFriends')}

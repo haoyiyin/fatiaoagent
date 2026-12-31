@@ -1559,7 +1559,6 @@
   "chat.freeQuota.verifyingCount": "発行中 {count} 枚",
   "chat.freeQuota.resetNote": "30 日間有効 · 週間枠を使い切るとすぐにリセット可能",
   "chat.freeQuota.resetWeeklyNow": "リセット",
-  "chat.freeQuota.copyInviteLink": "招待リンクをコピー",
   "chat.freeQuota.inviteFriends": "友だちを招待",
   "chat.freeQuota.thisWeekUsed": "今週 {pct}%",
   "chat.freeQuota.refresh": "更新",

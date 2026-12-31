@@ -1559,7 +1559,6 @@
   "chat.freeQuota.verifyingCount": "قيد الإصدار {count}",
   "chat.freeQuota.resetNote": "صالحة 30 يومًا · يمكن إعادة التعيين فورًا بعد استهلاك الحصة الأسبوعية",
   "chat.freeQuota.resetWeeklyNow": "إعادة تعيين",
-  "chat.freeQuota.copyInviteLink": "نسخ رابط الدعوة",
   "chat.freeQuota.inviteFriends": "ادعُ أصدقاءك",
   "chat.freeQuota.thisWeekUsed": "{pct}% هذا الأسبوع",
   "chat.freeQuota.refresh": "تحديث",

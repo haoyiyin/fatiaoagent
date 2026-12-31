@@ -1070,7 +1070,6 @@ export type MessageKey =
   | 'chat.freeQuota.verifyingCount'
   | 'chat.freeQuota.resetNote'
   | 'chat.freeQuota.resetWeeklyNow'
-  | 'chat.freeQuota.copyInviteLink'
   | 'chat.freeQuota.inviteFriends'
   | 'chat.freeQuota.thisWeekUsed'
   | 'chat.freeQuota.refresh'
@@ -2789,7 +2788,6 @@ const zh: Record<MessageKey, string> = {
   'chat.freeQuota.verifyingCount': '发放中 {count} 张',
   'chat.freeQuota.resetNote': '30 天有效 · 周额度用完后可立即重置',
   'chat.freeQuota.resetWeeklyNow': '重置',
-  'chat.freeQuota.copyInviteLink': '复制邀请链接',
   'chat.freeQuota.inviteFriends': '邀请好友',
   'chat.freeQuota.thisWeekUsed': '本周 {pct}%',
   'chat.freeQuota.refresh': '刷新',
@@ -4515,7 +4513,6 @@ const en: Record<MessageKey, string> = {
   'chat.freeQuota.verifyingCount': 'Issuing ({count})',
   'chat.freeQuota.resetNote': 'Valid for 30 days · redeem immediately once weekly quota is exhausted',
   'chat.freeQuota.resetWeeklyNow': 'Reset',
-  'chat.freeQuota.copyInviteLink': 'Copy invite link',
   'chat.freeQuota.inviteFriends': 'Invite friends',
   'chat.freeQuota.thisWeekUsed': '{pct}% this week',
   'chat.freeQuota.refresh': 'Refresh',

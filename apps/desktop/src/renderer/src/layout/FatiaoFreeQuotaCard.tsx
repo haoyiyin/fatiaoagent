@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { t, type AppLocale } from '../i18n/i18n'
-import { buildFatiaoWebUrl } from './quotaRingModel'
+import { openReferralInvite } from '../chat/referralInvite'
 import {
   deriveWeeklyQuotaProgress,
   formatShortDateYmd,
@@ -155,11 +155,7 @@ export default function FatiaoFreeQuotaCard({
     }
   }
 
-  const handleInviteFriends = (): void => {
-    void Promise.resolve(
-      openExternal(buildFatiaoWebUrl('/console', locale, { query: { tab: 'referrals' } })),
-    )
-  }
+  const handleInviteFriends = (): void => openReferralInvite({ locale, openExternal })
 
   if (!progress) return null
 
@@ -245,7 +241,6 @@ export default function FatiaoFreeQuotaCard({
           type="button"
           className="ft-oauth-btn ft-oauth-btn-ghost"
           data-ft-free-quota-invite-friends="1"
-          disabled={!progress.inviteUrl}
           onClick={handleInviteFriends}
         >
           {t(locale, 'chat.freeQuota.inviteFriends')}
