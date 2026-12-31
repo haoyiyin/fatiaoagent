@@ -259,6 +259,7 @@ export default function FreeModelQuotaPill({
         </Button>
         <Button
           size="small"
+          autoInsertSpace={false}
           data-ft-free-quota-invite-friends="1"
           onClick={handleInviteFriends}
         >

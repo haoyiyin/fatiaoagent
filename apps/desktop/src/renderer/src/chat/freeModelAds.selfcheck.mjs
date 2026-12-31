@@ -754,6 +754,10 @@ function check(cond, label) {
     'invite buttons stay clickable when the referral link is missing or not generated',
   )
   check(
+    /\bautoInsertSpace=\{false\}/.test(inviteButton(pill)),
+    'chat pill invite button explicitly disables antd autoInsertSpace between CJK characters',
+  )
+  check(
     !chatPanel.includes('handleOpenInviteFriends') && !pill.includes('openExternal'),
     'ChatPanel no longer forwards a duplicate invite opener and the pill takes no invite prop',
   )
