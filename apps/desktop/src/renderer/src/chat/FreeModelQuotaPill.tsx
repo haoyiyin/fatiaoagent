@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Popover } from 'antd'
 import { t, type AppLocale } from '../i18n/i18n'
 import { openReferralInvite } from './referralInvite'
@@ -10,6 +10,10 @@ import {
   type FatiaoAiFreeQuotaResetResult,
   type FatiaoAiFreeQuotaStatus,
 } from './freeModelAdsModel'
+import {
+  formatFreeQuotaResetLocal,
+  isFreeQuotaDocumentVisible,
+} from './freeQuotaResetTime'
 
 export interface FreeModelQuotaPillProps {
   locale: AppLocale
@@ -80,41 +84,78 @@ export default function FreeModelQuotaPill({
   const [resetDone, setResetDone] = useState(false)
   const [errorCode, setErrorCode] = useState<string | null>(null)
   const mountedRef = useRef(true)
+  const inFlightRef = useRef(false)
+  const seqRef = useRef(0)
+  const epochRef = useRef(0)
+  const resettingRef = useRef(false)
+
+  const onStatusChangeRef = useRef(onStatusChange)
+  useEffect(() => {
+    onStatusChangeRef.current = onStatusChange
+  }, [onStatusChange])
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      epochRef.current++
+      seqRef.current++
+      inFlightRef.current = false
+      resettingRef.current = false
     }
   }, [])
 
   useEffect(() => {
+    epochRef.current++
+    seqRef.current++
+    inFlightRef.current = false
+    resettingRef.current = false
+    setResetting(false)
     if (initialStatus && typeof initialStatus === 'object') setStatus(initialStatus)
+    else if (initialStatus === null) setStatus(null)
   }, [initialStatus])
 
+  // Account/model switch: invalidate any response/reset from the previous model
+  // and let the load effect below start a fresh request for the new model.
   useEffect(() => {
-    let cancelled = false
+    epochRef.current++
+    seqRef.current++
+    inFlightRef.current = false
+    resettingRef.current = false
+    setResetting(false)
+    setResetDone(false)
+    setErrorCode(null)
+  }, [modelId])
+
+  // Single-flight fetch shared by mount and popover-open: the chat entry must be
+  // fresh whenever the user opens it, without stacking duplicate requests or
+  // applying a stale response after unmount / reset / account switch.
+  const loadStatus = useCallback(async (): Promise<void> => {
+    if (inFlightRef.current || resettingRef.current) return
+    if (!isFreeQuotaDocumentVisible()) return
     const fn = getFatiaoAdsApi().modelAuthFatiaoAiFreeQuotaStatus
     if (typeof fn !== 'function') return
-    void (async () => {
-      try {
-        const raw = await fn({})
-        if (cancelled) return
-        const next = unwrapIpcResult<FatiaoAiFreeQuotaStatus>(raw)
-        if (!cancelled && next && typeof next === 'object') {
-          setStatus(next)
-          onStatusChange?.(next)
-        }
-      } catch {
-        /* quota status is best-effort */
+    inFlightRef.current = true
+    const seq = ++seqRef.current
+    try {
+      const raw = await fn(modelId ? { modelId } : {})
+      if (!mountedRef.current || seq !== seqRef.current) return
+      const next = unwrapIpcResult<FatiaoAiFreeQuotaStatus>(raw)
+      if (next && typeof next === 'object') {
+        setStatus(next)
+        onStatusChangeRef.current?.(next)
       }
-    })()
-    return () => {
-      cancelled = true
+    } catch {
+      // Network/worker failure keeps the last known status.
+    } finally {
+      if (seq === seqRef.current) inFlightRef.current = false
     }
-    // `onStatusChange` is the parent setState; the weekly pool is shared.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [modelId])
+
+  useEffect(() => {
+    if (!isFreeQuotaDocumentVisible()) return
+    void loadStatus()
+  }, [loadStatus])
 
   const progress = deriveWeeklyQuotaProgress(status)
 
@@ -125,13 +166,18 @@ export default function FreeModelQuotaPill({
       setErrorCode('resetFailed')
       return
     }
+    const epoch = epochRef.current
+    // Invalidate any status request already in flight before the reset.
+    seqRef.current++
+    inFlightRef.current = false
+    resettingRef.current = true
     setResetting(true)
     setErrorCode(null)
     setResetDone(false)
     try {
       const raw = await fn()
       const result = unwrapIpcResult<FatiaoAiFreeQuotaResetResult>(raw)
-      if (!mountedRef.current) return
+      if (!mountedRef.current || epoch !== epochRef.current) return
       let nextStatus: FatiaoAiFreeQuotaStatus | null =
         result?.status && typeof result.status === 'object' ? result.status : null
       let decrementCard = false
@@ -148,25 +194,31 @@ export default function FreeModelQuotaPill({
         }
         decrementCard = !nextStatus
       }
-      if (!mountedRef.current) return
+      if (!mountedRef.current || epoch !== epochRef.current) return
+      // Invalidate any status request that started while the reset was pending.
+      seqRef.current++
+      inFlightRef.current = false
       if (nextStatus) {
         const applied = applyResetToStatus(nextStatus, decrementCard)
         setStatus(applied)
-        onStatusChange?.(applied)
+        onStatusChangeRef.current?.(applied)
       } else if (status) {
         const applied = applyResetToStatus(status, true)
         setStatus(applied)
-        onStatusChange?.(applied)
+        onStatusChangeRef.current?.(applied)
       }
       setResetDone(true)
     } catch (err) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || epoch !== epochRef.current) return
       const code = readErrorCode(err)
       if (code === 'E_FREE_QUOTA_NOT_EXHAUSTED') setErrorCode('E_FREE_QUOTA_NOT_EXHAUSTED')
       else if (code === 'E_NO_RESET_VOUCHER') setErrorCode('E_NO_RESET_VOUCHER')
       else setErrorCode('resetFailed')
     } finally {
-      if (mountedRef.current) setResetting(false)
+      if (epoch === epochRef.current) {
+        resettingRef.current = false
+        if (mountedRef.current) setResetting(false)
+      }
     }
   }
 
@@ -175,6 +227,7 @@ export default function FreeModelQuotaPill({
   if (!progress) return null
 
   const expiryYmd = formatShortDateYmd(progress.nextExpiringAt)
+  const nextResetYmdHms = formatFreeQuotaResetLocal(progress.resetAt) || '—'
   const errorCopy =
     errorCode === 'E_FREE_QUOTA_NOT_EXHAUSTED'
       ? t(locale, 'chat.err.E_FREE_QUOTA_NOT_EXHAUSTED')
@@ -190,8 +243,8 @@ export default function FreeModelQuotaPill({
         <span className="ft-chat-quota-popover-title">
           {t(locale, 'chat.freeQuota.title')}
         </span>
-        <span className="ft-free-quota-pill">
-          {t(locale, 'chat.freeQuota.rollingPill')}
+        <span className="ft-free-quota-pill" data-ft-chat-free-quota-next-reset="1">
+          {t(locale, 'chat.freeQuota.nextReset', { time: nextResetYmdHms })}
         </span>
       </div>
       <div className="ft-chat-quota-popover-meta">
@@ -270,7 +323,14 @@ export default function FreeModelQuotaPill({
   )
 
   return (
-    <Popover trigger="click" placement="bottomRight" content={popoverContent}>
+    <Popover
+      trigger="click"
+      placement="bottomRight"
+      content={popoverContent}
+      onOpenChange={(open) => {
+        if (open) void loadStatus()
+      }}
+    >
       <button
         type="button"
         className="ft-chat-quota-pill"

@@ -11,6 +11,7 @@ import { setSecretBackendForTest } from './secretBox'
 import {
   invalidateEncryptedStoreCache,
   readCredentialSync,
+  readStoredEntry,
   writeCredentialSync,
   deleteCredentialSync,
   readCredentialsFile,
@@ -206,6 +207,55 @@ try {
     }
   }
 
+  // ── (k) strictRead propagates lock/read errors while default read tolerates ──
+  {
+    const strictRoot = mkdtempSync(join(tmpdir(), 'fatiao-enc-strict-read-'))
+    try {
+      mkdirSync(join(strictRoot, 'agent'), { recursive: true })
+      writeCredentialSync(strictRoot, 'strict-provider', { type: 'api_key', key: 'sk-strict' })
+      invalidateEncryptedStoreCache()
+      setEncryptedStoreReadHookForTest(() => {
+        throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+      })
+      let tolerant
+      try {
+        tolerant = readCredentialSync(strictRoot, 'strict-provider')
+      } finally {
+        setEncryptedStoreReadHookForTest(null)
+      }
+      check('(k) default read tolerates unreadable credentials.enc as undefined', tolerant === undefined)
+      setEncryptedStoreReadHookForTest(() => {
+        throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+      })
+      let threw = false
+      let thrownCode
+      try {
+        readCredentialSync(strictRoot, 'strict-provider', { strictRead: true })
+      } catch (err) {
+        threw = true
+        thrownCode = err?.code
+      } finally {
+        setEncryptedStoreReadHookForTest(null)
+      }
+      check('(k) strict read throws the underlying lock error', threw && thrownCode === 'EBUSY')
+      setEncryptedStoreReadHookForTest(() => {
+        throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+      })
+      let entryThrew = false
+      try {
+        readStoredEntry(strictRoot, 'strict-provider', { strictRead: true })
+      } catch {
+        entryThrew = true
+      } finally {
+        setEncryptedStoreReadHookForTest(null)
+      }
+      check('(k) readStoredEntry forwards strictRead', entryThrew === true)
+    } finally {
+      setEncryptedStoreReadHookForTest(null)
+      rmSync(strictRoot, { recursive: true, force: true })
+    }
+  }
+
   // ── (j) corrupt parse is never cached under the real stamp ──────────────
   {
     const corruptRoot = mkdtempSync(join(tmpdir(), 'fatiao-enc-corrupt-cache-'))
@@ -226,6 +276,47 @@ try {
     } finally {
       rmSync(corruptRoot, { recursive: true, force: true })
     }
+  }
+
+  // ── (l) a non-ENOENT stat failure is NOT "missing" ─────────────────────
+  // Using a regular file as the data root makes statSync(<root>/agent/
+  // credentials.enc) fail with ENOTDIR. Treating that as "no file" lets the
+  // write path replace a store it could not actually read; the tolerant read
+  // must stay empty (boot survives) while strictRead propagates the error.
+  {
+    const fakeRoot = join(root, 'not-a-data-root')
+    writeFileSync(fakeRoot, 'a regular file, not a data root', 'utf8')
+    invalidateEncryptedStoreCache()
+    let tolerant
+    let tolerantErr
+    try {
+      tolerant = readCredentialsFile(fakeRoot)
+    } catch (err) {
+      tolerantErr = err
+    }
+    check(
+      '(l) ENOTDIR tolerant read returns empty without throwing',
+      tolerantErr === undefined && Object.keys(tolerant?.items ?? {}).length === 0,
+      String(tolerantErr),
+    )
+    let strictThrew = false
+    let strictCode
+    try {
+      readCredentialsFile(fakeRoot, { strictRead: true })
+    } catch (err) {
+      strictThrew = true
+      strictCode = err?.code
+    }
+    check('(l) ENOTDIR strict read propagates the stat error', strictThrew && strictCode === 'ENOTDIR', String(strictCode))
+    // The tolerant read must not poison the cache with an empty file: the
+    // strict read afterwards still has to fail closed.
+    let strictThrewAgain = false
+    try {
+      readCredentialsFile(fakeRoot, { strictRead: true })
+    } catch {
+      strictThrewAgain = true
+    }
+    check('(l) an unreadable stat is never cached as an empty file', strictThrewAgain === true)
   }
 } finally {
   rmSync(root, { recursive: true, force: true })

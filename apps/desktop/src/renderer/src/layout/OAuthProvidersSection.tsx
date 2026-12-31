@@ -17,12 +17,13 @@ import {
   pickVersionGateNotice,
   sharingLimitBoundsForProvider,
   sharingMasterState,
-  sharingNeedsSubscription,
   sharingProviderState,
   type SharingProviderDisplayStateView,
 } from './FatiaoSharingModal'
 import SteamBonusBanner from './SteamBonusBanner'
 import FatiaoFreeQuotaCard from './FatiaoFreeQuotaCard'
+import { AUTO_REFRESH_INTERVAL_MS, isAutoRefreshForeground, shouldAutoRefresh } from './oauthAutoRefresh'
+import { extractCompleteProviderList, hasEligibleConnectedThirdPartyProvider } from './sharingMasterGate'
 export { sharingLimitBoundsForProvider } from './FatiaoSharingModal'
 
 import {
@@ -239,6 +240,9 @@ export function formatSharingActionError(locale: string, rawMessage?: string | n
   if (raw.includes('E_SHARING_NO_ELIGIBLE_QUOTA')) {
     return t(locale, 'oauth.sharing.error.noEligibleQuota')
   }
+  if (raw.includes('E_SHARING_NO_SIGNED_IN_PROVIDER')) {
+    return t(locale, 'oauth.sharing.needThirdPartyLogin')
+  }
   return raw || t(locale, 'oauth.sharing.errorGeneric')
 }
 
@@ -252,6 +256,23 @@ function formatRecheckCooldown(remainingMs: number): string {
 /** Only the built-in subscription providers own this panel — plugin-pack OAuth flows must not hijack it. */
 export function isBuiltinOAuthProviderId(id: unknown): id is string {
   return typeof id === 'string' && BUILTIN_OAUTH_PROVIDER_IDS.has(id)
+}
+
+/** A signed-in FatiaoAI account may have its wallet re-read on resume. */
+function isFatiaoBalanceRefreshEligible(provider: OAuthProviderStatusItemView): boolean {
+  if ((provider.providerId ?? provider.id) !== FATIAOAI_OAUTH_PROVIDER_ID) return false
+  if (provider.signedIn !== true) return false
+  return provider.status === undefined || provider.status === 'connected'
+}
+
+function extractQuotasMap(res: unknown): Record<string, QuotaSnapshotView> | undefined {
+  const obj = res as {
+    ok?: boolean
+    value?: { quotas?: Record<string, QuotaSnapshotView> }
+    quotas?: Record<string, QuotaSnapshotView>
+  } | null | undefined
+  if (!obj || obj.ok === false) return undefined
+  return obj.value?.quotas ?? obj.quotas
 }
 
 export interface OAuthProvidersSectionProps {
@@ -290,9 +311,14 @@ export function OAuthProvidersSection(
   const [loginError, setLoginError] = useState<string | null>(null)
   const [fatiaoLoginError, setFatiaoLoginError] = useState<string | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
-  const [refreshingAll, setRefreshingAll] = useState(false)
   const [refreshError, setRefreshError] = useState<string | null>(null)
-  const refreshAllSeqRef = useRef(0)
+  const [providersLoaded, setProvidersLoaded] = useState(false)
+  /** Guards auto refresh against unmount setState and out-of-order responses. */
+  const mountedRef = useRef(true)
+  const autoRefreshAtRef = useRef(0)
+  const providersSeqRef = useRef(0)
+  const quotasSeqRef = useRef(0)
+  const quotaSubscriptionActiveRef = useRef(false)
   const cooldownTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const loginSeqRef = useRef(0)
   // ── FatiaoAI sign-in card (Google / GitHub / Steam) ───────────────────────
@@ -384,6 +410,12 @@ export function OAuthProvidersSection(
     const id = setInterval(() => setNowMs(Date.now()), 1000)
     return () => clearInterval(id)
   }, [hasActiveCooldowns])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   useEffect(() => () => {
     for (const handle of cooldownTimeoutsRef.current.values()) clearTimeout(handle)
     cooldownTimeoutsRef.current.clear()
@@ -398,44 +430,126 @@ export function OAuthProvidersSection(
   }, [])
 
   const fetchProviders = useCallback(async (): Promise<OAuthProviderStatusItemView[] | null> => {
+    const mySeq = ++providersSeqRef.current
     try {
       const res = await window.api.modelAuthListOAuthProviders()
-      const data = (res as { ok?: boolean; value?: { providers: OAuthProviderStatusItemView[] } }).value?.providers ?? (res as { providers?: OAuthProviderStatusItemView[] }).providers
-      if (data) {
-        const normalized: OAuthProviderStatusItemView[] = data.map(p => ({
-          ...p,
-          status: p.status ?? (p.signedIn === true ? 'connected' : 'signed_out'),
-        }))
-        setProviders(normalized)
-        // A fresh provider list is the source of truth for a stale popover:
-        // once FatiaoAI is no longer actively connected the open balance menu closes.
-        const fatiaoActive = normalized.some((p) => {
-          if ((p.providerId ?? p.id) !== FATIAOAI_OAUTH_PROVIDER_ID) return false
-          return (
-            p.status === 'connected' ||
-            (p.signedIn === true && p.status !== 'expired' && p.status !== 'action_required')
-          )
-        })
-        if (!fatiaoActive) setFatiaoMenuOpen(false)
-        return normalized
+      const data = extractCompleteProviderList<OAuthProviderStatusItemView>(res)
+      if (!data) {
+        if (mountedRef.current && mySeq === providersSeqRef.current) setProvidersLoaded(false)
+        return null
       }
-    } catch {}
-    return null
+      const normalized: OAuthProviderStatusItemView[] = data.map((p) => ({
+        ...p,
+        providerId: (p.providerId ?? p.id ?? '').trim(),
+        status: p.status ?? (p.signedIn === true ? 'connected' : 'signed_out'),
+      }))
+      // A stale response (a newer read already landed, or the section is gone)
+      // must never write back into state.
+      if (!mountedRef.current || mySeq !== providersSeqRef.current) return normalized
+      setProvidersLoaded(true)
+      setProviders(normalized)
+      // A fresh provider list is the source of truth for a stale popover:
+      // once FatiaoAI is no longer actively connected the open balance menu closes.
+      const fatiaoActive = normalized.some((p) => {
+        if ((p.providerId ?? p.id) !== FATIAOAI_OAUTH_PROVIDER_ID) return false
+        return (
+          p.status === 'connected' ||
+          (p.signedIn === true && p.status !== 'expired' && p.status !== 'action_required')
+        )
+      })
+      if (!fatiaoActive) setFatiaoMenuOpen(false)
+      return normalized
+    } catch {
+      if (mountedRef.current && mySeq === providersSeqRef.current) setProvidersLoaded(false)
+      return null
+    }
   }, [])
 
-  const subscribeQuotas = useCallback(async (subscribe: boolean) => {
+  /**
+   * Read cached balances from the host. Passing `subscribe` toggles the host's
+   * 60s polling; omitting it is a pure read, and every read carries a sequence
+   * so an older response can never overwrite a newer balance.
+   */
+  const fetchQuotas = useCallback(async (
+    subscribe?: boolean,
+    options?: { apply?: boolean },
+  ): Promise<Record<string, QuotaSnapshotView> | null> => {
+    const shouldApply = options?.apply !== false
+    const mySeq = shouldApply ? ++quotasSeqRef.current : quotasSeqRef.current
     try {
       const res = await window.api.modelAuthOAuthQuotas(subscribe)
-      const data = (res as { ok?: boolean; value?: { quotas: Record<string, QuotaSnapshotView> } }).value?.quotas ?? (res as { quotas?: Record<string, QuotaSnapshotView> }).quotas
-      if (data) {
+      const data = extractQuotasMap(res)
+      if (shouldApply && data && mountedRef.current && mySeq === quotasSeqRef.current) {
         setQuotas(data)
       }
-    } catch {}
+      return data ?? null
+    } catch {
+      return null
+    }
   }, [])
 
+  const setQuotaSubscription = useCallback(async (active: boolean): Promise<void> => {
+    if (quotaSubscriptionActiveRef.current === active) return
+    quotaSubscriptionActiveRef.current = active
+    if (active) await fetchQuotas(true)
+    else await fetchQuotas(false, { apply: false })
+  }, [fetchQuotas])
+
+  /** Force-refresh only the signed-in FatiaoAI wallet (never third parties). */
+  const refreshFatiaoBalance = useCallback(async (): Promise<boolean> => {
+    if (typeof window.api.modelAuthOAuthRefreshQuota !== 'function') return false
+    const mySeq = ++quotasSeqRef.current
+    try {
+      const res = await window.api.modelAuthOAuthRefreshQuota(FATIAOAI_OAUTH_PROVIDER_ID, true)
+      const data = extractQuotasMap(res)
+      if (!data) return false
+      if (!mountedRef.current || mySeq !== quotasSeqRef.current) return true
+      setQuotas(data)
+      return true
+    } catch {
+      return false
+    }
+  }, [])
+
+  /**
+   * Refresh models + cached balances. Regular foreground ticks/reads use the
+   * host's cached snapshot without re-subscribing; foreground resume also
+   * force-refreshes a signed-in FatiaoAI wallet, while third-party providers
+   * stay on the host's own background polling and manual row buttons.
+   */
+  const refreshModelsAndBalances = useCallback(async (options?: {
+    force?: boolean
+    subscribe?: boolean
+    refreshFatiaoBalance?: boolean
+    skipQuotaRead?: boolean
+  }): Promise<void> => {
+    const now = Date.now()
+    if (options?.force !== true && !shouldAutoRefresh(now, autoRefreshAtRef.current)) {
+      // A visibility resume inside the min gap still has to pair the hidden
+      // unsubscribe with a fresh host subscription; only the refresh is skipped.
+      if (options?.subscribe === true) await setQuotaSubscription(true)
+      return
+    }
+    autoRefreshAtRef.current = now
+    const listPromise = fetchProviders()
+    const quotaPromise = options?.skipQuotaRead
+      ? Promise.resolve(null)
+      : options?.subscribe === true
+        ? setQuotaSubscription(true)
+        : fetchQuotas(undefined)
+    if (options?.refreshFatiaoBalance === true) {
+      const list = await listPromise
+      const fatiao = list?.find(isFatiaoBalanceRefreshEligible)
+      if (fatiao) await refreshFatiaoBalance()
+      await quotaPromise
+    } else {
+      await Promise.all([listPromise, quotaPromise])
+    }
+  }, [fetchProviders, fetchQuotas, setQuotaSubscription, refreshFatiaoBalance])
+
   useEffect(() => {
-    fetchProviders()
-    subscribeQuotas(true)
+    const mountForeground = isAutoRefreshForeground(typeof document === 'undefined' ? undefined : document.visibilityState)
+    void refreshModelsAndBalances(mountForeground ? { subscribe: true } : undefined)
     void loadSharingStatus(false)
     void loadRuntimePolicyStatus()
 
@@ -449,13 +563,14 @@ export function OAuthProvidersSection(
         if (snapshot) setSharingStatus(snapshot)
         else void loadSharingStatus(true)
       } else if (ev.type === 'oauth_providers_changed') {
-        fetchProviders()
-        subscribeQuotas(true)
+        void fetchProviders()
+        void fetchQuotas(undefined)
         void loadSharingStatus(true)
       } else if (ev.type === 'oauth_quota_updated') {
         const pid = ev.providerId ?? ev.snapshot?.providerId
         const snap = ev.snapshot
         if (snap && isBuiltinOAuthProviderId(pid)) {
+          quotasSeqRef.current++
           setQuotas(prev => ({ ...prev, [pid]: snap }))
         }
       } else if (ev.type === 'device_code' && isBuiltinOAuthProviderId(ev.providerId) && ev.providerId !== FATIAOAI_OAUTH_PROVIDER_ID) {
@@ -516,9 +631,58 @@ export function OAuthProvidersSection(
     return () => {
       unsubAll()
       unsubPrompt()
-      subscribeQuotas(false)
+      void setQuotaSubscription(false)
     }
-  }, [fetchProviders, subscribeQuotas, loadSharingStatus, loadRuntimePolicyStatus])
+  }, [fetchProviders, fetchQuotas, setQuotaSubscription, refreshModelsAndBalances, loadSharingStatus, loadRuntimePolicyStatus])
+
+  /**
+   * Foreground-only auto refresh: a 60s timer while the window is visible, a
+   * paired host-polling unsubscribe when hidden and resubscribe on resume, and
+   * an immediate resume refresh (including a signed-in FatiaoAI wallet read)
+   * with a min-gap so focus + visibility resuming together cannot storm the host.
+   */
+  useEffect(() => {
+    const doc = typeof document === 'undefined' ? null : document
+    const visible = (): boolean => isAutoRefreshForeground(doc?.visibilityState)
+    let timer: ReturnType<typeof setInterval> | null = null
+    const stopTimer = () => {
+      if (timer !== null) {
+        clearInterval(timer)
+        timer = null
+      }
+    }
+    const startTimer = () => {
+      if (timer !== null) return
+      timer = setInterval(() => {
+        if (!visible()) return
+        void refreshModelsAndBalances()
+      }, AUTO_REFRESH_INTERVAL_MS)
+    }
+    const syncTimer = () => {
+      if (visible()) startTimer()
+      else stopTimer()
+    }
+    const handleVisibility = () => {
+      syncTimer()
+      if (visible()) {
+        void refreshModelsAndBalances({ subscribe: true, refreshFatiaoBalance: true })
+      } else {
+        void setQuotaSubscription(false)
+      }
+    }
+    const handleFocus = () => {
+      if (!visible()) return
+      void refreshModelsAndBalances({ refreshFatiaoBalance: true })
+    }
+    doc?.addEventListener?.('visibilitychange', handleVisibility)
+    window.addEventListener?.('focus', handleFocus)
+    syncTimer()
+    return () => {
+      stopTimer()
+      doc?.removeEventListener?.('visibilitychange', handleVisibility)
+      window.removeEventListener?.('focus', handleFocus)
+    }
+  }, [refreshModelsAndBalances, setQuotaSubscription])
 
   // Probe local Steam availability for the signed-out "Continue with Steam"
   // direct login. This probe never switches the login card into bind mode.
@@ -723,7 +887,11 @@ export function OAuthProvidersSection(
       if (loginSeqRef.current !== mySeq) { void fetchProviders(); return }
       setFatiaoLoginInFlight(false)
       activeLoginProviderRef.current = null
-      if (succeeded) { await fetchProviders(); await subscribeQuotas(true) } else { await fetchProviders() }
+      if (succeeded) {
+        await refreshModelsAndBalances({ force: true, refreshFatiaoBalance: true })
+      } else {
+        await fetchProviders()
+      }
     }
   }
 
@@ -754,7 +922,11 @@ export function OAuthProvidersSection(
       if (loginSeqRef.current !== mySeq) { void fetchProviders(); return }
       setFatiaoLoginInFlight(false)
       activeLoginProviderRef.current = null
-      if (succeeded) { await fetchProviders(); await subscribeQuotas(true) } else { await fetchProviders() }
+      if (succeeded) {
+        await refreshModelsAndBalances({ force: true, refreshFatiaoBalance: true })
+      } else {
+        await fetchProviders()
+      }
     }
   }
 
@@ -810,8 +982,7 @@ export function OAuthProvidersSection(
       setPrompt(null)
       activeLoginProviderRef.current = null
       if (succeeded) {
-        await fetchProviders()
-        await subscribeQuotas(true)
+        await refreshModelsAndBalances({ force: true })
       } else {
         await fetchProviders()
       }
@@ -827,46 +998,25 @@ export function OAuthProvidersSection(
     try {
       await window.api.modelAuthOAuthLogout(id)
     } catch {}
-    await fetchProviders()
+    await refreshModelsAndBalances({ force: true })
   }
 
-  const handleRefreshAll = useCallback(async () => {
-    if (refreshingAll) return
-    const mySeq = ++refreshAllSeqRef.current
-    setRefreshingAll(true)
-    setRefreshError(null)
-    try {
-      const res = await window.api.modelAuthOAuthRefreshQuota(undefined, true)
-      if (refreshAllSeqRef.current !== mySeq) return
-      const data = (res as { ok?: boolean; value?: { quotas: Record<string, QuotaSnapshotView> } }).value?.quotas ?? (res as { quotas?: Record<string, QuotaSnapshotView> }).quotas
-      if ((res as { ok?: boolean } | undefined)?.ok === false) {
-        setRefreshError((res as { message?: string }).message || t(locale, 'oauth.quota.unavailable'))
-      } else if (data) {
-        setQuotas(data)
-      }
-    } catch (err) {
-      if (refreshAllSeqRef.current === mySeq) setRefreshError(err instanceof Error ? err.message : String(err))
-    } finally {
-      if (refreshAllSeqRef.current === mySeq) setRefreshingAll(false)
-    }
-    if (refreshAllSeqRef.current === mySeq) await fetchProviders()
-  }, [fetchProviders, locale, refreshingAll])
-
-  // A completed top-up changes the wallet immediately: pull the fresh FatiaoAI
-  // quota snapshot (force) so the row's balance does not wait for the next tick.
+  // A completed top-up or gift-card redemption changes the wallet immediately:
+  // force the FatiaoAI snapshot first, then refresh models without issuing a
+  // second stale-able snapshot read (an older in-flight read is sequenced out).
   const handleTopupCompleted = useCallback(async () => {
-    try {
-      const res = await window.api.modelAuthOAuthRefreshQuota(FATIAOAI_OAUTH_PROVIDER_ID, true)
-      const data = (res as { ok?: boolean; value?: { quotas: Record<string, QuotaSnapshotView> } }).value?.quotas ?? (res as { quotas?: Record<string, QuotaSnapshotView> }).quotas
-      if (data) setQuotas(data)
-    } catch {}
-    await fetchProviders()
-  }, [fetchProviders])
+    const refreshed = await refreshFatiaoBalance()
+    await refreshModelsAndBalances({ force: true, skipQuotaRead: refreshed })
+  }, [refreshFatiaoBalance, refreshModelsAndBalances])
 
   const handleSharingMasterToggle = useCallback(async () => {
     if (sharingBusy) return
     if (typeof window.api.modelAuthSharingSetEnabled !== 'function') return
     const nextEnabled = sharingMasterState(sharingStatus) !== 'on'
+    // Turning sharing on requires a complete provider list and a genuinely
+    // signed-in, sharing-eligible third-party account. Turning it off always
+    // stays available so an already-enabled switch can be closed.
+    if (nextEnabled && (!providersLoaded || !hasEligibleConnectedThirdPartyProvider(providers))) return
     setSharingBusy(true)
     setSharingError(null)
     try {
@@ -892,7 +1042,7 @@ export function OAuthProvidersSection(
     } finally {
       setSharingBusy(false)
     }
-  }, [loadSharingStatus, locale, sharingBusy, sharingStatus])
+  }, [loadSharingStatus, locale, providers, providersLoaded, sharingBusy, sharingStatus])
 
   const handleSharingProviderToggle = useCallback(async (providerId: string) => {
     if (busyProviderIds[providerId]) return
@@ -1217,6 +1367,14 @@ export function OAuthProvidersSection(
 
   const thirdPartyRows = mergedRows.filter((r) => r.id !== FATIAOAI_OAUTH_PROVIDER_ID)
   const fatiaoMergedRow = mergedRows.find((row) => row.id === FATIAOAI_OAUTH_PROVIDER_ID)
+  /**
+   * The master sharing switch may only be turned on when a supported
+   * third-party OAuth account is actually logged in. FatiaoAI login or a
+   * cached quota snapshot is not evidence; the real provider list is.
+   */
+  const sharingMasterEnabled = sharingMasterState(sharingStatus) === 'on'
+  const sharingThirdPartyReady = hasEligibleConnectedThirdPartyProvider(providers)
+  const sharingMasterBlocked = !sharingMasterEnabled && (!providersLoaded || !sharingThirdPartyReady)
   const hasConnectedThirdPartyAccounts = thirdPartyRows.some((r) => isProviderVisibleInConnectedList(r.statusInfo))
   const hasConnectedAccounts = hasConnectedThirdPartyAccounts
   const fatiaoRowVisible = mergedRows.some((row) =>
@@ -1315,6 +1473,17 @@ export function OAuthProvidersSection(
           >
             {t(locale, 'oauth.fatiao.topup.button')}
           </button>
+          {fatiaoActiveConnected && (
+            <button
+              type="button"
+              role="menuitem"
+              className="ft-fatiao-balance-menu-item"
+              data-ft-oauth-fatiao-giftcard="1"
+              onClick={() => closeMenuAndRun(() => setGiftCardOpen(true))}
+            >
+              {t(locale, 'oauth.fatiao.redeemGiftCardButton')}
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"
@@ -1332,15 +1501,6 @@ export function OAuthProvidersSection(
             onClick={() => closeMenuAndRun(() => { void openExternal(buildFatiaoWebUrl('/console', locale, { query: { tab: 'usage' } })) })}
           >
             {t(locale, 'oauth.fatiao.menu.usageDetails')}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="ft-fatiao-balance-menu-item ft-fatiao-balance-menu-item--secondary"
-            data-ft-fatiao-docs-link="1"
-            onClick={() => closeMenuAndRun(() => { void openExternal(buildFatiaoWebUrl('/docs', locale)) })}
-          >
-            {t(locale, 'oauth.fatiao.links.docs')}
           </button>
         </div>
       </div>
@@ -1512,16 +1672,6 @@ export function OAuthProvidersSection(
             {renderFatiaoBalanceTrigger()}
           </div>
           <div className="ft-oauth-row-actions">
-            {fatiaoActiveConnected && (
-              <button
-                type="button"
-                className="ft-oauth-btn ft-oauth-btn-ghost"
-                data-ft-fatiao-giftcard-open="1"
-                onClick={() => setGiftCardOpen(true)}
-              >
-                {t(locale, 'oauth.fatiao.redeemGiftCardButton')}
-              </button>
-            )}
             {fatiaoNeedsRelogin && (
               <button
                 type="button"
@@ -1530,35 +1680,6 @@ export function OAuthProvidersSection(
                 onClick={() => openFatiaoLogin()}
               >
                 {t(locale, 'oauth.actions.reauth')}
-              </button>
-            )}
-            {supportsActiveQuotaRefresh(fatiaoStatusInfo.snapshot?.quotaSupport ?? fatiaoStatusInfo.quotaSupport ?? fatiaoMergedRow?.quotaSupport) && (
-              <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={async () => {
-                setRefreshError(null)
-                try {
-                  const res = await window.api.modelAuthOAuthRefreshQuota(FATIAOAI_OAUTH_PROVIDER_ID, true)
-                  const resObj = res as { ok?: boolean; message?: string; value?: { quotas: Record<string, QuotaSnapshotView> }; quotas?: Record<string, QuotaSnapshotView> } | undefined
-                  if (resObj?.ok === false) {
-                    setRefreshError(resObj.message || t(locale, 'oauth.quota.unavailable'))
-                  } else {
-                    const data = resObj?.value?.quotas ?? resObj?.quotas
-                    if (data) setQuotas(data)
-                    const cooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS
-                    setCooldowns(prev => ({ ...prev, [FATIAOAI_OAUTH_PROVIDER_ID]: cooldownUntil }))
-                    const existingTimer = cooldownTimeoutsRef.current.get(FATIAOAI_OAUTH_PROVIDER_ID)
-                    if (existingTimer) clearTimeout(existingTimer)
-                    const timer = setTimeout(() => {
-                      cooldownTimeoutsRef.current.delete(FATIAOAI_OAUTH_PROVIDER_ID)
-                      setCooldowns(prev => { const next = { ...prev }; delete next[FATIAOAI_OAUTH_PROVIDER_ID]; return next })
-                    }, PROVIDER_COOLDOWN_MS)
-                    cooldownTimeoutsRef.current.set(FATIAOAI_OAUTH_PROVIDER_ID, timer)
-                  }
-                } catch (err) {
-                  setRefreshError(err instanceof Error ? err.message : String(err))
-                }
-                await fetchProviders()
-              }} disabled={(cooldowns[FATIAOAI_OAUTH_PROVIDER_ID] || 0) > Date.now()}>
-                {(cooldowns[FATIAOAI_OAUTH_PROVIDER_ID] || 0) > Date.now() ? `${Math.max(0, Math.ceil(((cooldowns[FATIAOAI_OAUTH_PROVIDER_ID] || 0) - Date.now()) / 1000))}s` : t(locale, 'oauth.actions.refresh')}
               </button>
             )}
             <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={() => handleSignOut(FATIAOAI_OAUTH_PROVIDER_ID)}>
@@ -1612,11 +1733,12 @@ export function OAuthProvidersSection(
           <button
             type="button"
             role="switch"
-            aria-checked={sharingMasterState(sharingStatus) === 'on'}
+            aria-checked={sharingMasterEnabled}
             aria-label={t(locale, 'oauth.sharing.masterLabel')}
+            aria-describedby={sharingMasterBlocked ? 'ft-sharing-need-third-party-login' : undefined}
             className="ft-sharing-master-toggle"
             data-ft-sharing-master-toggle="1"
-            disabled={sharingBusy || typeof window.api.modelAuthSharingSetEnabled !== 'function'}
+            disabled={sharingBusy || sharingMasterBlocked || typeof window.api.modelAuthSharingSetEnabled !== 'function'}
             onClick={() => { void handleSharingMasterToggle() }}
           >
             <span className="ft-sharing-toggle-thumb" aria-hidden="true" />
@@ -1625,7 +1747,7 @@ export function OAuthProvidersSection(
             className={`ft-sharing-badge ft-sharing-badge--${sharingMasterState(sharingStatus)}`}
             data-ft-sharing-master-state={sharingMasterState(sharingStatus)}
           >
-            {sharingMasterState(sharingStatus) === 'on' ? t(locale, 'oauth.sharing.statusOn') : t(locale, 'oauth.sharing.statusPaused')}
+            {sharingMasterEnabled ? t(locale, 'oauth.sharing.statusOn') : t(locale, 'oauth.sharing.statusPaused')}
           </span>
           <span className="ft-sharing-earnings" data-ft-sharing-earnings-amount="1">
             {t(locale, 'oauth.sharing.earningsSummary', { amount: formatUsdFromUnits(sharingAvailableUnits) })}
@@ -1647,13 +1769,14 @@ export function OAuthProvidersSection(
             {t(locale, 'oauth.sharing.viewDetails')}
           </button>
           {sharingError && <span className="ft-oauth-error ft-sharing-error-inline" data-ft-sharing-error="1" role="alert">{sharingError}</span>}
-          {!sharingError && sharingNeedsSubscription(sharingStatus) && (
+          {sharingMasterBlocked && (
             <span
-              className="ft-sharing-subscription-hint"
-              data-ft-sharing-needs-subscription="1"
+              id="ft-sharing-need-third-party-login"
+              className="ft-sharing-subscription-hint ft-sharing-need-third-party-login"
+              data-ft-sharing-needs-third-party-login="1"
               role="status"
             >
-              {t(locale, 'oauth.sharing.connectSubscriptionHint')}
+              {t(locale, 'oauth.sharing.needThirdPartyLogin')}
             </span>
           )}
         </div>
@@ -1861,9 +1984,6 @@ export function OAuthProvidersSection(
               </button>
             </div>
           )}
-          <button type="button" className="ft-oauth-btn" data-ft-oauth-refresh-all="1" onClick={handleRefreshAll} disabled={!hasConnectedAccounts || refreshingAll}>
-            {t(locale, 'oauth.refresh')}
-          </button>
           <button type="button" className="ft-oauth-btn ft-oauth-btn-primary" data-ft-oauth-add="1" onClick={handleToggleLogin}>
             {t(locale, 'oauth.addLogin')}
           </button>
@@ -2632,28 +2752,31 @@ export function OAuthProvidersSection(
                   {supportsActiveQuotaRefresh(quotaSupport) && (
                     <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={async () => {
                       setRefreshError(null)
+                      const requestSeq = ++quotasSeqRef.current
                       try {
                         const res = await window.api.modelAuthOAuthRefreshQuota(row.id!, true)
                         const resObj = res as { ok?: boolean; message?: string; value?: { quotas: Record<string, QuotaSnapshotView> }; quotas?: Record<string, QuotaSnapshotView> } | undefined
                         if (resObj?.ok === false) {
-                          setRefreshError(resObj.message || t(locale, 'oauth.quota.unavailable'))
+                          if (mountedRef.current) setRefreshError(resObj.message || t(locale, 'oauth.quota.unavailable'))
                         } else {
+                          if (!mountedRef.current) return
                           const data = resObj?.value?.quotas ?? resObj?.quotas
-                          if (data) setQuotas(data)
+                          if (data && requestSeq === quotasSeqRef.current) setQuotas(data)
                           const cooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS
                           setCooldowns(prev => ({ ...prev, [row.id!]: cooldownUntil }))
                           const existingTimer = cooldownTimeoutsRef.current.get(row.id!)
                           if (existingTimer) clearTimeout(existingTimer)
                           const timer = setTimeout(() => {
                             cooldownTimeoutsRef.current.delete(row.id!)
+                            if (!mountedRef.current) return
                             setCooldowns(prev => { const next = { ...prev }; delete next[row.id!]; return next })
                           }, PROVIDER_COOLDOWN_MS)
                           cooldownTimeoutsRef.current.set(row.id!, timer)
                         }
                       } catch (err) {
-                        setRefreshError(err instanceof Error ? err.message : String(err))
+                        if (mountedRef.current) setRefreshError(err instanceof Error ? err.message : String(err))
                       }
-                      await fetchProviders()
+                      if (mountedRef.current) await fetchProviders()
                     }} disabled={(cooldowns[row.id!] || 0) > Date.now()}>
                       {(cooldowns[row.id!] || 0) > Date.now() ? `${Math.max(0, Math.ceil(((cooldowns[row.id!] || 0) - Date.now()) / 1000))}s` : t(locale, 'oauth.actions.refresh')}
                     </button>

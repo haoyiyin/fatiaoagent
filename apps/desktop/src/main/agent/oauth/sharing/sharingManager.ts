@@ -93,6 +93,7 @@ export type SharingProviderSource = {
   providerId: string
   displayName: string
   signedIn: boolean
+  authStatus?: string
   accountLabel?: string
   defaultApi?: string
 }
@@ -393,6 +394,11 @@ function normalizePausedProviders(raw: unknown): Record<string, boolean> {
   return out
 }
 
+function readConfigVersion(settings: SharingSettings): number {
+  const v = settings.configVersion
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0
+}
+
 function normalizeProviderLimitsForConfig(raw: unknown): Record<string, ProviderSharingLimits> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
   const out: Record<string, ProviderSharingLimits> = {}
@@ -679,6 +685,7 @@ export class SharingManager {
   private lastInventoryPushAt = 0
   private lastPushedQuotaSigs = new Map<string, string>()
   private lastPushedChatgptControlsSig = ''
+  private authEpoch = 0
 
   constructor(deps: SharingManagerDeps) {
     this.deps = deps
@@ -776,6 +783,84 @@ export class SharingManager {
     this.autoPauseReasons.delete(providerId)
     this.rpmTimestampsByProvider.delete(providerId)
     this.clearProviderAutoPause(providerId)
+  }
+  /** Advance the auth generation only on real sign-in/out or master close. */
+  private bumpAuthEpoch(): void {
+    this.authEpoch += 1
+  }
+  private isLiveSignedInSource(p: SharingProviderSource | undefined): boolean {
+    if (!p || !isEligibleProviderId(p.providerId) || p.signedIn !== true) return false
+    const raw = p as SharingProviderSource & { status?: unknown }
+    const authStatus = p.authStatus ?? raw.status
+    if (typeof authStatus === 'string' && authStatus !== 'connected') return false
+    return true
+  }
+  private async loadProviderAuthState(): Promise<
+    | { kind: 'ok'; providers: SharingProviderSource[]; signedIn: SharingProviderSource[] }
+    | { kind: 'unavailable'; error: unknown }
+  > {
+    try {
+      const listed = await this.deps.listProviders()
+      if (!Array.isArray(listed)) return { kind: 'unavailable', error: new Error('Invalid provider list') }
+      const providers = listed.filter((p) => p && isEligibleProviderId(p.providerId))
+      const signedIn = providers.filter((p) => this.isLiveSignedInSource(p))
+      return { kind: 'ok', providers, signedIn }
+    } catch (error) {
+      return { kind: 'unavailable', error }
+    }
+  }
+  private async requireLiveSignedIn(requiredProviderId?: string): Promise<{
+    providers: SharingProviderSource[]
+    signedIn: SharingProviderSource[]
+  }> {
+    const state = await this.loadProviderAuthState()
+    if (state.kind === 'unavailable') {
+      throw new Error('E_SHARING_AUTH_UNAVAILABLE: unable to verify signed-in OAuth providers')
+    }
+    const matched = requiredProviderId
+      ? state.signedIn.filter((p) => p.providerId === requiredProviderId)
+      : state.signedIn
+    if (matched.length === 0) {
+      throw new Error(
+        requiredProviderId
+          ? `E_SHARING_NO_SIGNED_IN_PROVIDER: provider ${requiredProviderId} is not signed in`
+          : 'E_SHARING_NO_SIGNED_IN_PROVIDER: no signed-in eligible third-party OAuth provider',
+      )
+    }
+    return state
+  }
+  private assertAuthEpoch(epoch: number): void {
+    if (epoch !== this.authEpoch) {
+      throw new Error('E_SHARING_AUTH_STATE_CHANGED: provider sign-in state changed while enabling sharing')
+    }
+  }
+  private async disableSharingForMissingAuth(): Promise<void> {
+    const latest = this.getSettings()
+    if (latest.enabled !== true) return
+    this.bumpAuthEpoch()
+    this.setSettings({ enabled: false, configVersion: this.nextConfigVersion(latest) })
+    if (this.autoResumeTimer) { clearTimeout(this.autoResumeTimer); this.autoResumeTimer = null }
+    await this.stopAndDrain(8000).catch(() => {})
+  }
+  private async checkLiveSharingForSync(epoch: number): Promise<boolean> {
+    if (this.disposed || this.draining) return false
+    if (this.getSettings().enabled !== true || this.authEpoch !== epoch) return false
+    const auth = await this.loadProviderAuthState()
+    if (
+      this.disposed ||
+      this.draining ||
+      this.getSettings().enabled !== true ||
+      this.authEpoch !== epoch
+    ) return false
+    if (auth.kind === 'unavailable') {
+      this.lastError = sanitizeOAuthError('Unable to verify signed-in OAuth providers for sharing sync')
+      return false
+    }
+    if (auth.signedIn.length === 0) {
+      await this.disableSharingForMissingAuth()
+      return false
+    }
+    return true
   }
   private now(): number { return this.deps.nowFn ? this.deps.nowFn() : Date.now() }
   private probeCooldownMs(): number {
@@ -1248,12 +1333,12 @@ export class SharingManager {
   private async rebuildMappings(): Promise<SharableModelMapping[]> {
     const providers = await this.deps.listProviders()
     for (const p of providers) {
-      if (isEligibleProviderId(p.providerId) && !p.signedIn) {
+      if (isEligibleProviderId(p.providerId) && !this.isLiveSignedInSource(p)) {
         this.clearProviderRuntimeState(p.providerId)
       }
     }
     if (!this.cached) return this.mappings
-    const eligible = providers.filter((p) => isEligibleProviderId(p.providerId) && p.signedIn)
+    const eligible = providers.filter((p) => isEligibleProviderId(p.providerId) && this.isLiveSignedInSource(p))
     const adapters = await Promise.all(
       eligible.map(async (p) => {
         const models = await this.deps.listAdapterModels(p.providerId).catch(() => [])
@@ -1334,12 +1419,59 @@ export class SharingManager {
   }
 
   async sync(opts?: { rotateCredential?: boolean; enabled?: boolean; _conflictRetried?: boolean; _skipReconcile?: boolean }): Promise<{ secret?: string; nodePublicId?: string }> {
+    const syncEpoch = this.authEpoch
     const settings = this.getSettings()
     if (!settings.deviceId) {
       try { this.setSettings({ deviceId: randomUUID() }) } catch {}
     }
     let current = this.getSettings()
     let enabled = opts?.enabled ?? current.enabled
+    // Single fail-closed OAuth gate for every `enabled: true` sync. `enabled:
+    // false` always proceeds so closing/draining sharing is never blocked.
+    if (enabled === true) {
+      if (this.disposed || this.draining) {
+        throw new DesktopSyncError('Sharing manager is not active; skipping enabled sync', {
+          status: 0,
+          code: 'E_SHARING_NOT_ACTIVE',
+          nonRetryable: true,
+        })
+      }
+      const auth = await this.loadProviderAuthState()
+      if (this.disposed || this.draining || this.authEpoch !== syncEpoch) {
+        throw new DesktopSyncError('Sharing auth state changed before sync', {
+          status: 0,
+          code: 'E_SHARING_AUTH_STATE_CHANGED',
+          nonRetryable: true,
+        })
+      }
+      if (auth.kind === 'unavailable') {
+        this.lastError = sanitizeOAuthError('Unable to verify signed-in OAuth providers for sharing sync')
+        throw new DesktopSyncError('Unable to verify signed-in OAuth providers for sharing sync', {
+          status: 0,
+          code: 'E_SHARING_AUTH_UNAVAILABLE',
+          nonRetryable: true,
+        })
+      }
+      if (auth.signedIn.length === 0) {
+        // disableSharingForMissingAuth() only issues an `enabled: false` sync,
+        // so it cannot re-enter this gate.
+        await this.disableSharingForMissingAuth()
+        throw new DesktopSyncError('E_SHARING_NO_SIGNED_IN_PROVIDER: no signed-in eligible third-party OAuth provider', {
+          status: 0,
+          code: 'E_SHARING_NO_SIGNED_IN_PROVIDER',
+          nonRetryable: true,
+        })
+      }
+      current = this.getSettings()
+      enabled = opts?.enabled ?? current.enabled
+      if (enabled !== true) {
+        throw new DesktopSyncError('Sharing was disabled before sync', {
+          status: 0,
+          code: 'E_SHARING_NOT_ACTIVE',
+          nonRetryable: true,
+        })
+      }
+    }
     if (enabled === true && !this.cached) {
       await this.fetchServerStatus(true).catch(() => null)
       const latest = this.getSettings()
@@ -1359,6 +1491,13 @@ export class SharingManager {
       : 0
     const localConfig = buildLocalSharingConfig(current)
     const inventory = await this.buildReportedInventory(current, current.enabled === true)
+    if (enabled === true && (this.disposed || this.draining || this.authEpoch !== syncEpoch)) {
+      throw new DesktopSyncError('Sharing auth state changed before sync', {
+        status: 0,
+        code: 'E_SHARING_AUTH_STATE_CHANGED',
+        nonRetryable: true,
+      })
+    }
     const body = {
       deviceId: current.deviceId,
       enabled,
@@ -1457,6 +1596,28 @@ export class SharingManager {
   async reconcileAndConnect(): Promise<void> {
     const current = this.getSettings()
     if (!current.enabled || this.disposed || this.suspended) return
+    const epoch = this.authEpoch
+    // Every step after the first async probe re-checks that this run is still
+    // the live, enabled generation it started with.
+    const live = (): boolean =>
+      this.getSettings().enabled === true &&
+      this.authEpoch === epoch &&
+      !this.disposed &&
+      !this.suspended &&
+      !this.draining
+    const auth = await this.loadProviderAuthState()
+    if (this.disposed || this.suspended) return
+    if (auth.kind === 'unavailable') {
+      this.lastError = sanitizeOAuthError('Unable to verify signed-in OAuth providers during startup recovery')
+      return
+    }
+    if (!this.getSettings().enabled) return
+    if (auth.signedIn.length === 0) {
+      await this.disableSharingForMissingAuth()
+      const status = await this.getStatus().catch(() => undefined)
+      if (status) this.emit(status)
+      return
+    }
     // Issue #109 migration: legacy #105 quota_exhausted entries hard-paused the
     // provider (`pausedProviders[id] === true`). Flip them back to standby ON.
     const providerAutoPause = this.getProviderAutoPauseMap(current)
@@ -1498,11 +1659,13 @@ export class SharingManager {
         }
       }
     }
-    if (migrated) this.setSettings({ pausedProviders, providerAutoPause })
+    if (migrated && live()) this.setSettings({ pausedProviders, providerAutoPause })
     try { await this.fetchServerStatus(true) } catch {}
-    try { await this.sync() } catch (err) { this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err)) }
+    if (live()) {
+      try { await this.sync() } catch (err) { this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err)) }
+    }
     if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
-    void this.connect().catch(() => {})
+    if (live()) void this.connect().catch(() => {})
   }
 
   async connect(): Promise<void> {
@@ -1511,9 +1674,45 @@ export class SharingManager {
     if (!this.getSettings().enabled || this.draining || this.disposed || this.suspended) return
     this.connecting = (async () => {
       try {
+        const connectEpoch = this.authEpoch
+        const auth = await this.loadProviderAuthState()
+        if (auth.kind === 'unavailable') {
+          this.lastError = sanitizeOAuthError('Unable to verify signed-in OAuth providers before connecting sharing')
+          return
+        }
+        // Fail closed: `auth.providers` only holds *eligible* third-party
+        // providers, so `providers.length > 0` is not evidence of a usable
+        // account. An empty listing or a FatiaoAI-only listing filters down to
+        // zero providers and must still disable sharing instead of falling
+        // through to a WebSocket connect with no shareable provider.
+        if (auth.signedIn.length === 0) {
+          await this.disableSharingForMissingAuth()
+          return
+        }
+        if (
+          !this.getSettings().enabled ||
+          this.draining ||
+          this.disposed ||
+          this.suspended ||
+          this.authEpoch !== connectEpoch
+        ) return
         if (this.backendDisabled) {
-          await this.sync({ enabled: true }).catch(() => {})
+          // Only a successful enabled sync proves the backend accepts this
+          // node again; a failed auth-gated sync must not clear the flag or
+          // fall through to a WebSocket connect.
+          try {
+            await this.sync({ enabled: true })
+          } catch {
+            return
+          }
           this.backendDisabled = false
+          if (
+            !this.getSettings().enabled ||
+            this.draining ||
+            this.disposed ||
+            this.suspended ||
+            this.authEpoch !== connectEpoch
+          ) return
         }
         let node = await this.readNodeSecret()
         if (!node?.secret) {
@@ -1525,6 +1724,13 @@ export class SharingManager {
         const url = fatiaoWsUrlFromOrigin(origin)
         const Ctor = this.deps.WebSocketCtor ?? (globalThis as unknown as { WebSocket: WebSocketCtorLike }).WebSocket
         if (!Ctor) return
+        if (
+          !this.getSettings().enabled ||
+          this.draining ||
+          this.disposed ||
+          this.suspended ||
+          this.authEpoch !== connectEpoch
+        ) return
         this.rotatedOnceThisConnect = false
         const ws = new Ctor(url, { headers: { Authorization: `Bearer ${node.secret}` } })
         this.wsGeneration += 1
@@ -1705,17 +1911,22 @@ export class SharingManager {
 
   private async reapplyRuntimePolicyEffects(): Promise<void> {
     if (this.disposed) return
+    const epoch = this.authEpoch
     const settings = this.getSettings()
     if (settings.enabled === true) {
-      await this.ensureCachedServerStatus()
-      await this.rebuildMappings().catch(() => {})
-      try {
-        await this.sync({ enabled: true })
-      } catch (err) {
-        this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+      if (await this.checkLiveSharingForSync(epoch)) {
+        await this.ensureCachedServerStatus()
+        await this.rebuildMappings().catch(() => {})
+        if (this.getSettings().enabled === true && this.authEpoch === epoch && !this.disposed && !this.draining) {
+          try {
+            await this.sync({ enabled: true })
+          } catch (err) {
+            this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+          }
+        }
       }
     }
-    if (this.wsOpened) this.sendHeartbeat(!this.draining)
+    if (this.wsOpened && this.getSettings().enabled === true && !this.disposed) this.sendHeartbeat(!this.draining)
     if (this.autoProbeSchedulerActive && !this.disposed) {
       if (!this.chatgptDowngradeEnabled()) {
         if (this.autoProbeTimer) {
@@ -2599,7 +2810,7 @@ export class SharingManager {
       return
     }
     const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
-    const signedIn = new Set(providers.filter((p) => p.signedIn && isEligibleProviderId(p.providerId)).map((p) => p.providerId))
+    const signedIn = new Set(providers.filter((p) => this.isLiveSignedInSource(p)).map((p) => p.providerId))
     for (const providerId of dueIds) {
       const settings = this.getSettings()
       if (settings.enabled !== true) break
@@ -2951,22 +3162,52 @@ export class SharingManager {
     this.suspended = false
     if (this.autoProbeSchedulerActive && !this.disposed) this.scheduleChatgptAutoProbe()
     if (this.autoResumeSchedulerActive && !this.disposed) this.scheduleNextAutoResume()
-    if (this.getSettings().enabled) void this.connect().catch(() => {})
+    if (this.getSettings().enabled) void this.reconcileAndConnect().catch(() => {})
   }
   async resyncProviders(): Promise<void> {
+    this.bumpAuthEpoch()
+    const epoch = this.authEpoch
+    // Steps after the async probes only run while this resync generation is
+    // still the live, enabled one.
+    const live = (): boolean =>
+      this.getSettings().enabled === true &&
+      this.authEpoch === epoch &&
+      !this.disposed &&
+      !this.suspended &&
+      !this.draining
+    if (this.disposed) return
     if (!this.getSettings().enabled) return
+    const auth = await this.loadProviderAuthState()
+    if (this.disposed) return
+    if (auth.kind === 'unavailable') {
+      this.lastError = sanitizeOAuthError('Unable to verify signed-in OAuth providers during provider resync')
+      return
+    }
+    if (!this.getSettings().enabled) return
+    if (auth.signedIn.length === 0) {
+      await this.disableSharingForMissingAuth()
+      this.mappings = []
+      const status = await this.getStatus().catch(() => undefined)
+      if (status) this.emit(status)
+      return
+    }
     await this.fetchServerStatus(true).catch(() => {})
     await this.rebuildMappings().catch(() => {})
-    try { await this.sync() } catch {}
+    if (live()) {
+      try { await this.sync() } catch {}
+    }
     if (this.wsOpened) {
-      this.sendHeartbeat(!this.draining)
+      if (live()) this.sendHeartbeat(!this.draining)
     } else if (!this.ws) {
-      void this.connect().catch(() => {})
+      if (live()) void this.connect().catch(() => {})
     }
   }
 
   async dispose(): Promise<void> {
     this.disposed = true
+    // Invalidate in-flight enable/resume work: a pending checkProviderQuotaForEnable
+    // or loadProviderAuthState must not resurrect a destroyed manager.
+    this.bumpAuthEpoch()
     this.resetQuotaSyncSession()
     this.lastSyncedModelsSig = null
     this.stopChatgptAutoProbeScheduler()
@@ -2993,11 +3234,29 @@ export class SharingManager {
     opts: { requirePriorSync: boolean; connectIfOffline: boolean },
   ): Promise<void> {
     if (settings.enabled !== true || this.cached === null || this.disposed || this.suspended || this.draining) return
+    const epoch = this.authEpoch
     const nextSig = this.syncModelsSignature(this.buildSyncModels(settings))
     if (opts.requirePriorSync && this.lastSyncedModelsSig === null && !this.wsOpened) return
     if (nextSig === this.lastSyncedModelsSig) return
+    const auth = await this.loadProviderAuthState()
+    if (
+      this.disposed ||
+      this.suspended ||
+      this.draining ||
+      this.getSettings().enabled !== true ||
+      this.authEpoch !== epoch
+    ) return
+    if (auth.kind === 'unavailable') {
+      this.lastError = sanitizeOAuthError('Unable to verify signed-in OAuth providers during sharing sync')
+      return
+    }
+    if (auth.signedIn.length === 0) {
+      await this.disableSharingForMissingAuth()
+      return
+    }
     try {
       await this.sync({ enabled: true })
+      if (this.getSettings().enabled !== true || this.authEpoch !== epoch) return
       if (this.wsOpened) {
         this.sendHeartbeat(!this.draining)
       } else if (opts.connectIfOffline && !this.ws) {
@@ -3353,7 +3612,7 @@ export class SharingManager {
     const chatgptDowngraded = downgradeEnabled && downgradeStatus?.downgraded === true
     const items = ELIGIBLE_PROVIDER_IDS.map((providerId) => {
       const src = byId.get(providerId)
-      const signedIn = src?.signedIn === true
+      const signedIn = this.isLiveSignedInSource(src)
       const paused = pausedMap[providerId] === true
       const policyDisabled = this.isProviderPolicyDisabled(providerId, policy)
       const quotaSnap = this.deps.getQuotaSnapshot?.(providerId)
@@ -3480,7 +3739,7 @@ export class SharingManager {
     const autoPauseMap = this.getProviderAutoPauseMap(settings)
     const reportedProviders: DesktopReportedProvider[] = ELIGIBLE_PROVIDER_IDS.map((providerId) => {
       const src = byId.get(providerId)
-      const signedIn = src?.signedIn === true
+      const signedIn = this.isLiveSignedInSource(src)
       const paused = pausedMap[providerId] === true || this.isProviderPolicyDisabled(providerId, policy)
       const quotaSnap = this.deps.getQuotaSnapshot?.(providerId)
       if (quotaSnap) this.evaluateQuotaBackoff(providerId, quotaSnap)
@@ -3593,6 +3852,8 @@ export class SharingManager {
   }
 
   private async applyRemoteDesiredConfigNow(version: number, desired: DesktopSharingConfig): Promise<void> {
+    if (this.disposed) return
+    const startEpoch = this.authEpoch
     const current = this.getSettings()
     const now = this.now()
     const nowIso = new Date(now).toISOString()
@@ -3618,81 +3879,110 @@ export class SharingManager {
 
     const providerAutoPause = this.getProviderAutoPauseMap(current)
     let autoPauseChanged = false
+    let effectiveEnabled = desiredEnabled
+    let authKind: 'none' | 'ok' | 'unavailable' = 'none'
+    let providersForRemote: SharingProviderSource[] = []
     if (desiredEnabled) {
-      const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
-      const byId = new Map(providers.map((p) => [p.providerId, p]))
-      const quotaWired =
-        typeof this.deps.refreshProviderQuota === 'function' || typeof this.deps.getQuotaSnapshot === 'function'
-      const extraHardReasons = new Set(['auth_expired', 'account_restricted', 'service_unavailable'])
-      for (const providerId of ELIGIBLE_PROVIDER_IDS) {
-        if (desiredPaused[providerId] === true) continue
-        const src = byId.get(providerId)
-        if (src?.signedIn !== true) continue
-        if (providerId === 'chatgpt-api' && this.isChatgptDowngradeBlocking(current)) continue
-        const existingEntry = providerAutoPause[providerId]
-        const existingReason =
-          typeof existingEntry?.reason === 'string' ? existingEntry.reason : this.autoPauseReasons.get(providerId)
-        if (
-          existingReason &&
-          (isHardSharingPauseReason(existingReason as SharingAutoPauseReason) || extraHardReasons.has(existingReason))
-        ) {
-          pausedProviders[providerId] = true
-          if (!existingEntry || existingEntry.reason !== existingReason) {
-            providerAutoPause[providerId] = {
-              reason: existingReason as SharingAutoPauseReason,
-              pausedAt: existingEntry?.pausedAt ?? nowIso,
-              autoResumeEligible: false,
-            }
-            autoPauseChanged = true
-          }
-          this.autoPauseReasons.set(providerId, existingReason)
-          this.providerCooldowns.delete(providerId)
-          this.providerPoolCooldowns.delete(providerId)
-          continue
+      const auth = await this.loadProviderAuthState()
+      authKind = auth.kind
+      if (auth.kind === 'unavailable') {
+        // Fail closed and return unconditionally: an unverifiable auth state
+        // must not write any part of this patch (no pausedProviders merge, no
+        // bypass of hard pauses / quota vetoes, no configVersion bump, no
+        // sync, no connect).
+        if (!this.disposed) {
+          this.lastError = sanitizeOAuthError('Unable to verify signed-in OAuth providers for remote sharing config')
         }
-        if (quotaWired) {
-          const avail = await this.checkProviderQuotaForEnable(providerId)
-          if (!avail.available) {
-            if (avail.reason === 'quota_exhausted') {
-              pausedProviders[providerId] = false
-              const existing = providerAutoPause[providerId]
-              const validAutoResumeAt =
-                this.normalizeAutoResumeAt(avail.autoResumeAt, now) ??
-                this.normalizeAutoResumeAt(existing?.autoResumeAt, now)
+        return
+      }
+      providersForRemote = auth.providers
+      if (auth.signedIn.length === 0) effectiveEnabled = false
+      const afterFirst = this.getSettings()
+      if (this.authEpoch !== startEpoch || this.disposed || readConfigVersion(afterFirst) >= version) return
+      if (authKind === 'ok') {
+        const providers = providersForRemote
+        const byId = new Map(providers.map((p) => [p.providerId, p]))
+        const quotaWired =
+          typeof this.deps.refreshProviderQuota === 'function' || typeof this.deps.getQuotaSnapshot === 'function'
+        const extraHardReasons = new Set(['auth_expired', 'account_restricted', 'service_unavailable'])
+        for (const providerId of ELIGIBLE_PROVIDER_IDS) {
+          if (desiredPaused[providerId] === true) continue
+          const src = byId.get(providerId)
+          if (!this.isLiveSignedInSource(src)) continue
+          if (providerId === 'chatgpt-api' && this.isChatgptDowngradeBlocking(current)) continue
+          const existingEntry = providerAutoPause[providerId]
+          const existingReason =
+            typeof existingEntry?.reason === 'string' ? existingEntry.reason : this.autoPauseReasons.get(providerId)
+          if (
+            existingReason &&
+            (isHardSharingPauseReason(existingReason as SharingAutoPauseReason) || extraHardReasons.has(existingReason))
+          ) {
+            pausedProviders[providerId] = true
+            if (!existingEntry || existingEntry.reason !== existingReason) {
               providerAutoPause[providerId] = {
-                reason: 'quota_exhausted',
-                pausedAt: existing?.pausedAt ?? nowIso,
-                autoResumeEligible: true,
-                ...(validAutoResumeAt
-                  ? { autoResumeAt: validAutoResumeAt }
-                  : { nextCheckAt: new Date(now + this.noResetQuotaRetryMs()).toISOString() }),
-              }
-              autoPauseChanged = true
-              this.autoPauseReasons.set(providerId, 'quota_exhausted')
-              this.providerCooldowns.delete(providerId)
-              this.providerPoolCooldowns.delete(providerId)
-            } else if (avail.reason === 'quota_unavailable') {
-              pausedProviders[providerId] = false
-              const existing = providerAutoPause[providerId]
-              providerAutoPause[providerId] = {
-                reason: 'quota_unavailable',
-                pausedAt: existing?.pausedAt ?? nowIso,
-                autoResumeEligible: true,
-                nextCheckAt: new Date(now + this.quotaUnavailableRetryMs()).toISOString(),
-              }
-              autoPauseChanged = true
-              this.autoPauseReasons.set(providerId, 'quota_unavailable')
-              this.providerCooldowns.delete(providerId)
-              this.providerPoolCooldowns.delete(providerId)
-            } else {
-              pausedProviders[providerId] = true
-              providerAutoPause[providerId] = {
-                reason: avail.reason as SharingAutoPauseReason,
-                pausedAt: nowIso,
+                reason: existingReason as SharingAutoPauseReason,
+                pausedAt: existingEntry?.pausedAt ?? nowIso,
                 autoResumeEligible: false,
               }
               autoPauseChanged = true
-              this.autoPauseReasons.set(providerId, avail.reason)
+            }
+            this.autoPauseReasons.set(providerId, existingReason)
+            this.providerCooldowns.delete(providerId)
+            this.providerPoolCooldowns.delete(providerId)
+            continue
+          }
+          if (quotaWired) {
+            const avail = await this.checkProviderQuotaForEnable(providerId)
+            if (!avail.available) {
+              if (avail.reason === 'quota_exhausted') {
+                pausedProviders[providerId] = false
+                const existing = providerAutoPause[providerId]
+                const validAutoResumeAt =
+                  this.normalizeAutoResumeAt(avail.autoResumeAt, now) ??
+                  this.normalizeAutoResumeAt(existing?.autoResumeAt, now)
+                providerAutoPause[providerId] = {
+                  reason: 'quota_exhausted',
+                  pausedAt: existing?.pausedAt ?? nowIso,
+                  autoResumeEligible: true,
+                  ...(validAutoResumeAt
+                    ? { autoResumeAt: validAutoResumeAt }
+                    : { nextCheckAt: new Date(now + this.noResetQuotaRetryMs()).toISOString() }),
+                }
+                autoPauseChanged = true
+                this.autoPauseReasons.set(providerId, 'quota_exhausted')
+                this.providerCooldowns.delete(providerId)
+                this.providerPoolCooldowns.delete(providerId)
+              } else if (avail.reason === 'quota_unavailable') {
+                pausedProviders[providerId] = false
+                const existing = providerAutoPause[providerId]
+                providerAutoPause[providerId] = {
+                  reason: 'quota_unavailable',
+                  pausedAt: existing?.pausedAt ?? nowIso,
+                  autoResumeEligible: true,
+                  nextCheckAt: new Date(now + this.quotaUnavailableRetryMs()).toISOString(),
+                }
+                autoPauseChanged = true
+                this.autoPauseReasons.set(providerId, 'quota_unavailable')
+                this.providerCooldowns.delete(providerId)
+                this.providerPoolCooldowns.delete(providerId)
+              } else {
+                pausedProviders[providerId] = true
+                providerAutoPause[providerId] = {
+                  reason: avail.reason as SharingAutoPauseReason,
+                  pausedAt: nowIso,
+                  autoResumeEligible: false,
+                }
+                autoPauseChanged = true
+                this.autoPauseReasons.set(providerId, avail.reason)
+                this.providerCooldowns.delete(providerId)
+                this.providerPoolCooldowns.delete(providerId)
+              }
+            } else {
+              if (Object.prototype.hasOwnProperty.call(providerAutoPause, providerId)) {
+                delete providerAutoPause[providerId]
+                autoPauseChanged = true
+              }
+              this.autoPauseReasons.delete(providerId)
               this.providerCooldowns.delete(providerId)
               this.providerPoolCooldowns.delete(providerId)
             }
@@ -3705,20 +3995,40 @@ export class SharingManager {
             this.providerCooldowns.delete(providerId)
             this.providerPoolCooldowns.delete(providerId)
           }
-        } else {
-          if (Object.prototype.hasOwnProperty.call(providerAutoPause, providerId)) {
-            delete providerAutoPause[providerId]
-            autoPauseChanged = true
-          }
-          this.autoPauseReasons.delete(providerId)
-          this.providerCooldowns.delete(providerId)
-          this.providerPoolCooldowns.delete(providerId)
         }
       }
     }
 
+    if (desiredEnabled && authKind === 'ok') {
+      const recheck = await this.loadProviderAuthState()
+      if (recheck.kind === 'unavailable') {
+        if (!this.disposed) {
+          this.lastError = sanitizeOAuthError('Unable to verify signed-in OAuth providers for remote sharing config')
+        }
+        return
+      }
+      const latest = this.getSettings()
+      // The recheck just suspended on async work: if the local state moved on
+      // (logout resync bumped the epoch, the manager was disposed, or the user
+      // changed settings and advanced `configVersion`), this remote patch is
+      // stale. `>=` matters: a concurrent local write can advance
+      // configVersion to exactly `version` without bumping the epoch, and this
+      // expired patch must not overwrite it. Returning here means we never
+      // write an outdated `configVersion` back over the newer local one, and
+      // never sync/connect on it.
+      if (this.authEpoch !== startEpoch || this.disposed || readConfigVersion(latest) >= version) {
+        return
+      }
+      if (recheck.signedIn.length === 0) {
+        // Signed out between the two probes: only the remote 'enable' intent is
+        // refused. The version bump below is still recorded so the remote side
+        // converges instead of retrying the same generation forever.
+        effectiveEnabled = false
+      }
+    }
+
     const patch: Partial<SharingSettings> = {
-      enabled: desiredEnabled,
+      enabled: effectiveEnabled,
       pausedProviders,
       excludedModels: desiredExcluded,
       configVersion: version,
@@ -3727,7 +4037,7 @@ export class SharingManager {
     }
     this.setSettings(patch)
 
-    if (!desiredEnabled) {
+    if (!effectiveEnabled) {
       if (this.autoResumeTimer) {
         clearTimeout(this.autoResumeTimer)
         this.autoResumeTimer = null
@@ -3738,12 +4048,28 @@ export class SharingManager {
       this.backendDisabled = false
       await this.ensureCachedServerStatus()
       await this.rebuildMappings().catch(() => {})
-      try {
-        await this.sync({ enabled: true, _skipReconcile: true })
-      } catch (err) {
-        this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+      if (
+        this.getSettings().enabled === true &&
+        this.authEpoch === startEpoch &&
+        !this.disposed &&
+        !this.draining
+      ) {
+        try {
+          await this.sync({ enabled: true, _skipReconcile: true })
+        } catch (err) {
+          this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+        }
+        if (
+          this.getSettings().enabled === true &&
+          this.authEpoch === startEpoch &&
+          !this.disposed &&
+          !this.draining &&
+          !this.wsOpened &&
+          !this.ws
+        ) {
+          await this.connect().catch(() => {})
+        }
       }
-      if (!this.wsOpened && !this.ws) await this.connect().catch(() => {})
       if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
     }
     const status = await this.getStatus().catch(() => undefined)
@@ -3773,6 +4099,7 @@ export class SharingManager {
     ) {
       throw new Error(`maxRpm must be an integer between ${bounds.minRpm} and ${bounds.maxRpm}`)
     }
+    const epoch = this.authEpoch
     const current = this.getSettings()
     const providerLimits = {
       ...(current.providerLimits ?? {}),
@@ -3780,8 +4107,10 @@ export class SharingManager {
     }
     this.setSettings({ providerLimits, configVersion: this.nextConfigVersion(current) })
     if (current.enabled === true) {
-      try { await this.sync() } catch (err) {
-        this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+      if (await this.checkLiveSharingForSync(epoch)) {
+        try { await this.sync({ enabled: true }) } catch (err) {
+          this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+        }
       }
     }
     const status = await this.getStatus()
@@ -3816,6 +4145,7 @@ export class SharingManager {
       sanitized.push(trimmed)
       if (sanitized.length >= 200) break
     }
+    const epoch = this.authEpoch
     const current = this.getSettings()
     const nextExcludedModels: Record<string, string[]> = { ...(current.excludedModels ?? {}) }
     if (sanitized.length === 0) delete nextExcludedModels[providerId]
@@ -3838,10 +4168,14 @@ export class SharingManager {
     } else {
       this.setSettings({ excludedModels: nextExcludedModels, configVersion: nextConfigVersion })
     }
-    if (current.enabled === true || autoPaused) {
-      try {
-        await this.sync({ enabled: current.enabled === true })
-      } catch (err) {
+    if (current.enabled === true) {
+      if (await this.checkLiveSharingForSync(epoch)) {
+        try { await this.sync({ enabled: true }) } catch (err) {
+          this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+        }
+      }
+    } else if (autoPaused) {
+      try { await this.sync({ enabled: false }) } catch (err) {
         this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
       }
     }
@@ -3891,6 +4225,7 @@ export class SharingManager {
 
   async handleChatgptObservation(obs: ChatgptObservation): Promise<void> {
     if (!this.chatgptDowngradeEnabled()) return
+    const epoch = this.authEpoch
     const current = this.getSettings()
     const existing = current.chatgptDowngrade
     const prevDowngraded = existing?.downgraded === true
@@ -3910,8 +4245,10 @@ export class SharingManager {
       // `state: 'downgraded'`); preserve whatever pausedProviders held.
       this.setSettings({ chatgptDowngrade: next })
       if (current.enabled === true) {
-        try { await this.sync({ enabled: true }) } catch (err) {
-          this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+        if (await this.checkLiveSharingForSync(epoch)) {
+          try { await this.sync({ enabled: true }) } catch (err) {
+            this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+          }
         }
       }
       if (prevDowngraded !== true) {
@@ -3926,15 +4263,27 @@ export class SharingManager {
       this.setSettings({ chatgptDowngrade: next })
       try { this.deps.onChatgptDowngradeChanged?.(false) } catch {}
       if (current.enabled === true && (current.pausedProviders ?? {})['chatgpt-api'] !== true) {
-        await this.ensureCachedServerStatus()
-        await this.rebuildMappings().catch(() => {})
-        try {
-          await this.sync({ enabled: true })
-        } catch (err) {
-          this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+        if (await this.checkLiveSharingForSync(epoch)) {
+          await this.ensureCachedServerStatus()
+          await this.rebuildMappings().catch(() => {})
+          const stillLive = (): boolean =>
+            this.getSettings().enabled === true &&
+            this.authEpoch === epoch &&
+            !this.disposed &&
+            !this.draining &&
+            !this.suspended
+          if (stillLive()) {
+            try {
+              await this.sync({ enabled: true })
+            } catch (err) {
+              this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+            }
+          }
+          if (stillLive() && !this.wsOpened && !this.ws) void this.connect().catch(() => {})
+          if (stillLive()) {
+            this.emitLifecycleEvent('provider_resumed', 'info', 'chatgpt_recovered', { adapter_id: 'chatgpt-api' })
+          }
         }
-        if (!this.wsOpened && !this.ws) void this.connect().catch(() => {})
-        this.emitLifecycleEvent('provider_resumed', 'info', 'chatgpt_recovered', { adapter_id: 'chatgpt-api' })
       }
       const status = await this.getStatus()
       this.emit(status)
@@ -4107,6 +4456,7 @@ export class SharingManager {
   async setEnabled(enabled: boolean): Promise<FatiaoSharingStatusSnapshot> {
     if (!enabled) {
       const current = this.getSettings()
+      this.bumpAuthEpoch()
       this.setSettings({ enabled: false, configVersion: this.nextConfigVersion(current) })
       if (this.autoResumeTimer) { clearTimeout(this.autoResumeTimer); this.autoResumeTimer = null }
       await this.stopAndDrain(8000).catch(() => {})
@@ -4118,8 +4468,9 @@ export class SharingManager {
     const next = this.getSettings()
     const nextConfigVersion = this.nextConfigVersion(next)
     const now = this.now()
-    const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
-    const signedIn = providers.filter((p) => p.signedIn && isEligibleProviderId(p.providerId))
+    const authEpoch = this.authEpoch
+    const authState = await this.requireLiveSignedIn()
+    const signedIn = authState.signedIn
     const pausedMap = { ...(next.pausedProviders ?? {}) }
     const origPausedMap = { ...(next.pausedProviders ?? {}) }
     const chatgptDowngraded = this.isChatgptDowngradeBlocking(next)
@@ -4208,6 +4559,7 @@ export class SharingManager {
         }
         if (candidates.length > 0 && accepted === 0) {
           for (const id of unavailableIds) pausedMap[id] = origPausedMap[id] === true
+          this.assertAuthEpoch(authEpoch)
           this.setSettings({ enabled: false, pausedProviders: pausedMap, providerAutoPause, configVersion: nextConfigVersion })
           const status = await this.getStatus()
           this.emit(status)
@@ -4229,6 +4581,12 @@ export class SharingManager {
         if (pausedMap[p.providerId] === false) this.clearExcludedIfAllMatchedExcluded(p.providerId)
       }
     }
+    const latestAuth = await this.requireLiveSignedIn()
+    this.assertAuthEpoch(authEpoch)
+    const enabledByProvider = new Set(latestAuth.signedIn.map((p) => p.providerId))
+    if (!signedIn.some((p) => enabledByProvider.has(p.providerId))) {
+      throw new Error('E_SHARING_NO_SIGNED_IN_PROVIDER: no signed-in eligible third-party OAuth provider')
+    }
     if (quotaWired) {
       this.setSettings({ enabled: true, pausedProviders: pausedMap, providerAutoPause, configVersion: nextConfigVersion })
     } else if (allPausedBranch) {
@@ -4244,7 +4602,22 @@ export class SharingManager {
         if (pausedMap[p.providerId] === false) this.clearExcludedIfAllMatchedExcluded(p.providerId)
       }
     }
+    const canActivate = () =>
+      this.getSettings().enabled === true &&
+      this.authEpoch === authEpoch &&
+      !this.disposed &&
+      !this.draining
+    if (!canActivate()) {
+      const raced = await this.getStatus()
+      this.emit(raced)
+      return raced
+    }
     try { await this.sync({ enabled: true }) } catch (err) { this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err)) }
+    if (!canActivate()) {
+      const raced = await this.getStatus()
+      this.emit(raced)
+      return raced
+    }
     void this.connect().catch(() => {})
     this.scheduleNextAutoResume()
     const s = await this.getStatus()
@@ -4256,7 +4629,28 @@ export class SharingManager {
     if (providerId === 'fatiaoai-oauth' || !isEligibleProviderId(providerId)) {
       throw new Error(`Unknown or ineligible sharing provider: ${providerId}`)
     }
+    const epoch = this.authEpoch
     const current = this.getSettings()
+    const syncAfterPause = async (enabled: boolean): Promise<void> => {
+      if (enabled && this.getSettings().enabled === true) {
+        if (!(await this.checkLiveSharingForSync(epoch))) return
+        try { await this.sync({ enabled: true }) } catch (err) {
+          this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+        }
+        if (
+          this.getSettings().enabled === true &&
+          this.authEpoch === epoch &&
+          !this.disposed &&
+          !this.draining &&
+          !this.wsOpened &&
+          !this.ws
+        ) {
+          void this.connect().catch(() => {})
+        }
+        return
+      }
+      try { await this.sync({ enabled: false }) } catch {}
+    }
     if (paused) {
       this.clearProviderAutoPause(providerId)
       this.autoPauseReasons.delete(providerId)
@@ -4269,12 +4663,13 @@ export class SharingManager {
       if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
       await this.fetchServerStatus(true).catch(() => {})
       await this.rebuildMappings().catch(() => {})
-      try { await this.sync({ enabled }) } catch {}
-      if (enabled && !this.wsOpened && !this.ws) void this.connect().catch(() => {})
+      await syncAfterPause(enabled)
       const s = await this.getStatus()
       this.emit(s)
       return s
     }
+
+    await this.requireLiveSignedIn(providerId)
 
     if (providerId === 'chatgpt-api' && this.isChatgptDowngradeBlocking(current)) {
       const latest = this.getSettings()
@@ -4287,10 +4682,12 @@ export class SharingManager {
       pausedProviders[providerId] = false
       let enabled = latest.enabled === true
       if (!enabled) {
+        const live = await this.requireLiveSignedIn(providerId)
+        this.assertAuthEpoch(epoch)
         enabled = true
-        const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+        const providers = live.providers
         for (const p of providers) {
-          if (!p.signedIn || !isEligibleProviderId(p.providerId) || p.providerId === providerId) continue
+          if (!this.isLiveSignedInSource(p) || p.providerId === providerId) continue
           if (pausedProviders[p.providerId] !== false) pausedProviders[p.providerId] = true
         }
       }
@@ -4300,8 +4697,7 @@ export class SharingManager {
       await this.fetchServerStatus(true).catch(() => {})
       await this.rebuildMappings().catch(() => {})
       this.clearExcludedIfAllMatchedExcluded(providerId)
-      try { await this.sync({ enabled }) } catch {}
-      if (enabled && !this.wsOpened && !this.ws) void this.connect().catch(() => {})
+      await syncAfterPause(enabled)
       const s = await this.getStatus()
       this.emit(s)
       return s
@@ -4331,10 +4727,12 @@ export class SharingManager {
       this.providerPoolCooldowns.delete(providerId)
       let enabled = latest.enabled === true
       if (!enabled) {
+        const live = await this.requireLiveSignedIn(providerId)
+        this.assertAuthEpoch(epoch)
         enabled = true
-        const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+        const providers = live.providers
         for (const p of providers) {
-          if (!p.signedIn || !isEligibleProviderId(p.providerId) || p.providerId === providerId) continue
+          if (!this.isLiveSignedInSource(p) || p.providerId === providerId) continue
           if (pausedProviders[p.providerId] !== false) pausedProviders[p.providerId] = true
         }
       }
@@ -4344,8 +4742,7 @@ export class SharingManager {
       await this.fetchServerStatus(true).catch(() => {})
       await this.rebuildMappings().catch(() => {})
       this.clearExcludedIfAllMatchedExcluded(providerId)
-      try { await this.sync({ enabled }) } catch {}
-      if (enabled && !this.wsOpened && !this.ws) void this.connect().catch(() => {})
+      await syncAfterPause(enabled)
       const status = await this.getStatus()
       this.emit(status)
       return status
@@ -4365,7 +4762,9 @@ export class SharingManager {
       this.providerPoolCooldowns.delete(providerId)
       this.setSettings({ pausedProviders, providerAutoPause, configVersion: this.nextConfigVersion(latest) })
       if (latest.enabled === true) {
-        try { await this.sync({ enabled: true }) } catch {}
+        if (await this.checkLiveSharingForSync(epoch)) {
+          try { await this.sync({ enabled: true }) } catch {}
+        }
       }
       if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
       const status = await this.getStatus()
@@ -4384,10 +4783,12 @@ export class SharingManager {
     this.providerPoolCooldowns.delete(providerId)
     let enabled = latest.enabled === true
     if (!enabled) {
+      const live = await this.requireLiveSignedIn(providerId)
+      this.assertAuthEpoch(epoch)
       enabled = true
-      const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+      const providers = live.providers
       for (const p of providers) {
-        if (!p.signedIn || !isEligibleProviderId(p.providerId) || p.providerId === providerId) continue
+        if (!this.isLiveSignedInSource(p) || p.providerId === providerId) continue
         if (pausedProviders[p.providerId] !== false) pausedProviders[p.providerId] = true
       }
     }
@@ -4399,8 +4800,7 @@ export class SharingManager {
     await this.fetchServerStatus(true).catch(() => {})
     await this.rebuildMappings().catch(() => {})
     this.clearExcludedIfAllMatchedExcluded(providerId)
-    try { await this.sync({ enabled }) } catch {}
-    if (enabled && !this.wsOpened && !this.ws) void this.connect().catch(() => {})
+    await syncAfterPause(enabled)
     const s = await this.getStatus()
     this.emit(s)
     return s
@@ -4661,6 +5061,7 @@ export class SharingManager {
   /** Test/inspection seams. */
   getMappings(): readonly SharableModelMapping[] { return this.mappings }
   async deleteNodeSecretForLogout(): Promise<void> {
+    this.bumpAuthEpoch()
     await this.stopAndDrain(2000).catch(() => {})
     this.lastSyncedModelsSig = null
     this.setSettings({ enabled: false, deviceId: undefined })

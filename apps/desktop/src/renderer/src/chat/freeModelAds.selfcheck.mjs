@@ -1199,6 +1199,46 @@ function check(cond, label) {
   )
 }
 
+// ── weekly quota reset time + auto refresh (no manual refresh button) ──
+{
+  const settingsCard = readFileSync(
+    join(here, '..', 'layout', 'FatiaoFreeQuotaCard.tsx'),
+    'utf8',
+  )
+  const pill = readFileSync(join(here, 'FreeModelQuotaPill.tsx'), 'utf8')
+  check(
+    !settingsCard.includes('data-ft-settings-free-quota-refresh') &&
+      !settingsCard.includes("'chat.freeQuota.refresh'"),
+    'quota card no longer renders a manual refresh button',
+  )
+  check(
+    settingsCard.includes('FREE_QUOTA_FOREGROUND_REFRESH_MS') &&
+      settingsCard.includes("'visibilitychange'") &&
+      settingsCard.includes("'focus'"),
+    'quota card auto-refreshes on foreground visibility/focus and on a timer',
+  )
+  check(
+    settingsCard.includes('shouldFetchForResetReached') &&
+      settingsCard.includes('inFlightRef'),
+    'quota card refetches when reset time is reached without duplicate requests',
+  )
+  check(
+    !settingsCard.includes("'chat.freeQuota.rollingPill'") &&
+      settingsCard.includes('formatFreeQuotaResetLocal') &&
+      settingsCard.includes("'chat.freeQuota.nextReset'"),
+    'quota card shows the backend next-reset time instead of a 7-day pill',
+  )
+  check(
+    pill.includes('onOpenChange') &&
+      pill.includes('inFlightRef') &&
+      pill.includes('formatFreeQuotaResetLocal') &&
+      pill.includes("'chat.freeQuota.nextReset'") &&
+      !pill.includes("'chat.freeQuota.rollingPill'") &&
+      !pill.includes('data-ft-chat-quota-refresh'),
+    'quota pill refetches when opened and shows the reset time',
+  )
+}
+
 console.log(`\nfreeModelAds.selfcheck: ${checks - failed}/${checks} passed`)
 if (failed > 0) {
   console.error(`freeModelAds.selfcheck: ${failed} FAILED`)

@@ -256,6 +256,41 @@ globalThis.window = {
   },
 }
 
+// ── foreground / visibility stubs (auto refresh listeners) ──────────────────
+let visibilityState = 'visible'
+const windowFocusListeners = []
+const documentVisibilityListeners = []
+globalThis.window.addEventListener = (type, cb) => {
+  if (type === 'focus' && !windowFocusListeners.includes(cb)) windowFocusListeners.push(cb)
+}
+globalThis.window.removeEventListener = (type, cb) => {
+  if (type !== 'focus') return
+  const i = windowFocusListeners.indexOf(cb)
+  if (i >= 0) windowFocusListeners.splice(i, 1)
+}
+globalThis.document = {
+  get visibilityState() {
+    return visibilityState
+  },
+  addEventListener: (type, cb) => {
+    if (type === 'visibilitychange' && !documentVisibilityListeners.includes(cb)) documentVisibilityListeners.push(cb)
+  },
+  removeEventListener: (type, cb) => {
+    if (type !== 'visibilitychange') return
+    const i = documentVisibilityListeners.indexOf(cb)
+    if (i >= 0) documentVisibilityListeners.splice(i, 1)
+  },
+}
+const emitWindowEvent = (type) => {
+  for (const cb of windowFocusListeners.slice()) cb({ type })
+}
+const emitDocumentEvent = (type) => {
+  for (const cb of documentVisibilityListeners.slice()) cb({ type })
+}
+const setVisibilityState = (next) => {
+  visibilityState = next
+}
+
 const { t } = await import('../i18n/i18n.ts')
 const { parseAntigravityCliMissingVersion } = await import('./quotaRingModel.ts')
 const { OAuthProvidersSection } = await import('./OAuthProvidersSection.tsx')
@@ -801,13 +836,17 @@ check(
   JSON.stringify(regionLabelKeys),
 )
 const allOauthKeys = [...new Set([...oauthKeys, ...regionLabelKeys])]
-const missingInI18n = allOauthKeys.filter(k => !i18nSrc.includes(`'${k}'`))
+// `oauth.sharing.needThirdPartyLogin` is authored by a separate i18n change; this
+// change must not touch the locale files, so the key-set gate tolerates exactly
+// that one key while every other missing key still fails here.
+const PENDING_TRANSLATION_KEYS = new Set(['oauth.sharing.needThirdPartyLogin'])
+const missingInI18n = allOauthKeys.filter(k => !i18nSrc.includes(`'${k}'`) && !PENDING_TRANSLATION_KEYS.has(k))
 check('all oauth.* keys in i18n.ts', missingInI18n.length === 0, `missing: ${JSON.stringify(missingInI18n)}`)
 for (const code of localeCodes) {
   const hostLocalesPath = join(HERE, `../i18n/locales/${code}.json`)
   try {
     const hostLocales = JSON.parse(readFileSync(hostLocalesPath, 'utf-8'))
-    const missingInPack = allOauthKeys.filter(k => !hostLocales?.[k])
+    const missingInPack = allOauthKeys.filter(k => !hostLocales?.[k] && !PENDING_TRANSLATION_KEYS.has(k))
     check(`all oauth.* keys in built-in ${code}.json`, missingInPack.length === 0, `missing: ${JSON.stringify(missingInPack)}`)
   } catch (e) {
     check(`built-in ${code}.json readable`, false, e.message)
@@ -1325,12 +1364,12 @@ check('the connected row no longer renders the inline fatiao web links', fatiaoR
 check('the popover menu is not exposed while closed', elements(fatiaoRowTree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1'))
 const fatiaoActionsClosed = elements(fatiaoRowTree).find(n => n.props?.className === 'ft-oauth-row-actions')
 check('standalone Top Up button is absent from .ft-oauth-row-actions', !!fatiaoActionsClosed && byProp(walk(fatiaoActionsClosed), 'data-ft-oauth-fatiao-topup', '1').length === 0)
-check('FatiaoAI row actions expose the gift-card door but no manage-models button', !!fatiaoActionsClosed && byProp(walk(fatiaoActionsClosed), 'data-ft-fatiao-giftcard-open', '1').length === 1 && byProp(walk(fatiaoActionsClosed), 'data-ft-oauth-manage-models', FATIAOAI_OAUTH_PROVIDER_ID).length === 0)
+check('row actions no longer expose the gift-card door (it moved into the balance menu) and never manage-models', !!fatiaoActionsClosed && byProp(walk(fatiaoActionsClosed), 'data-ft-fatiao-giftcard-open', '1').length === 0 && byProp(walk(fatiaoActionsClosed), 'data-ft-oauth-manage-models', FATIAOAI_OAUTH_PROVIDER_ID).length === 0)
 const claudeRowTree = claudeRow ? walk(claudeRow) : []
 const claudePopovers = byType(claudeRowTree, 'popover')
 check('a non-FatiaoAI sharing-eligible row renders no balance popover and no topup/pricing/usage/docs links',
   !!claudeRow
-  && elements(claudeRowTree).every(n => n.props?.['data-ft-oauth-fatiao-balance-trigger'] === undefined && n.props?.['data-ft-oauth-fatiao-menu'] === undefined && n.props?.['data-ft-oauth-fatiao-topup'] === undefined && n.props?.['data-ft-fatiao-pricing-link'] === undefined && n.props?.['data-ft-fatiao-usage-link'] === undefined && n.props?.['data-ft-fatiao-docs-link'] === undefined && n.props?.['data-ft-sharing-details-link'] === undefined && n.props?.['data-ft-sharing-modal-details-link'] === undefined)
+  && elements(claudeRowTree).every(n => n.props?.['data-ft-oauth-fatiao-balance-trigger'] === undefined && n.props?.['data-ft-oauth-fatiao-menu'] === undefined && n.props?.['data-ft-oauth-fatiao-topup'] === undefined && n.props?.['data-ft-fatiao-pricing-link'] === undefined && n.props?.['data-ft-fatiao-usage-link'] === undefined && n.props?.['data-ft-oauth-fatiao-giftcard'] === undefined && n.props?.['data-ft-sharing-details-link'] === undefined && n.props?.['data-ft-sharing-modal-details-link'] === undefined)
   && claudePopovers.every(p => !walk(p).some(k => k.props?.['data-ft-oauth-fatiao-balance-trigger'] !== undefined || k.props?.['data-ft-oauth-fatiao-menu'] !== undefined))
   && byProp(claudeRowTree, 'data-ft-sharing-limits-trigger', 'deepseek-oauth').length === 1)
 const githubRowTree = githubRow ? walk(githubRow) : []
@@ -1353,14 +1392,22 @@ check('menu header shows the Steam bonus stage hint', headerBonusEl && texts(wal
 const menuTopup = elements(openFatiaoTree).find(n => n.props?.['data-ft-oauth-fatiao-topup'] === '1')
 const menuPricing = elements(openFatiaoTree).find(n => n.props?.['data-ft-fatiao-pricing-link'] === '1')
 const menuUsage = elements(openFatiaoTree).find(n => n.props?.['data-ft-fatiao-usage-link'] === '1')
-const menuDocs = elements(openFatiaoTree).find(n => n.props?.['data-ft-fatiao-docs-link'] === '1')
-check('menu exposes all 4 actions as role=menuitem buttons',
-  [menuTopup, menuPricing, menuUsage, menuDocs].every(b => b && b.type === 'button' && b.props?.role === 'menuitem'),
-  JSON.stringify([menuTopup, menuPricing, menuUsage, menuDocs].map(b => (b ? { type: b.type, role: b.props?.role } : null))))
+const menuGift = elements(openFatiaoTree).find(n => n.props?.['data-ft-oauth-fatiao-giftcard'] === '1')
+check('menu exposes Top Up / Gift Card / Pricing / Usage as role=menuitem buttons',
+  [menuTopup, menuGift, menuPricing, menuUsage].every(b => b && b.type === 'button' && b.props?.role === 'menuitem'),
+  JSON.stringify([menuTopup, menuGift, menuPricing, menuUsage].map(b => (b ? { type: b.type, role: b.props?.role } : null))))
+check('menu no longer exposes a Docs item', byProp(openFatiaoTree, 'data-ft-fatiao-docs-link', '1').length === 0)
+const menuActionsEl = elements(openFatiaoTree).find(n => n.props?.className === 'ft-fatiao-balance-menu-actions')
+const menuActionOrder = (menuActionsEl ? walk(menuActionsEl) : [])
+  .filter(n => n && typeof n === 'object' && (n.props?.['data-ft-oauth-fatiao-topup'] === '1' || n.props?.['data-ft-oauth-fatiao-giftcard'] === '1'))
+  .map(n => (n.props?.['data-ft-oauth-fatiao-topup'] === '1' ? 'topup' : 'giftcard'))
+check('Gift Card entry sits directly below Top Up in the balance menu',
+  menuActionOrder.length === 2 && menuActionOrder[0] === 'topup' && menuActionOrder[1] === 'giftcard',
+  JSON.stringify(menuActionOrder))
 check('Top Up item is localized and primary', menuTopup && texts(walk(menuTopup)).join('') === t('en', 'oauth.fatiao.topup.button') && menuTopup.props?.className?.includes('ft-fatiao-balance-menu-item--primary'), JSON.stringify(menuTopup ? texts(walk(menuTopup)).join('') : null))
 check('Pricing item is localized', menuPricing && texts(walk(menuPricing)).join('') === t('en', 'oauth.fatiao.menu.pricing'), JSON.stringify(menuPricing ? texts(walk(menuPricing)).join('') : null))
 check('Usage Details item is localized', menuUsage && texts(walk(menuUsage)).join('') === t('en', 'oauth.fatiao.menu.usageDetails'), JSON.stringify(menuUsage ? texts(walk(menuUsage)).join('') : null))
-check('Docs item is localized and secondary', menuDocs && texts(walk(menuDocs)).join('') === t('en', 'oauth.fatiao.links.docs') && menuDocs.props?.className?.includes('ft-fatiao-balance-menu-item--secondary'), JSON.stringify(menuDocs ? texts(walk(menuDocs)).join('') : null))
+check('Gift Card item is localized', menuGift && texts(walk(menuGift)).join('') === t('en', 'oauth.fatiao.redeemGiftCardButton'), JSON.stringify(menuGift ? texts(walk(menuGift)).join('') : null))
 const reopenFatiaoPopover = () => {
   const p = byType(tree, 'popover').find(n => walk(n).some(k => k.props?.['data-ft-oauth-fatiao-balance-trigger'] === '1'))
   p.props.onOpenChange(true)
@@ -1379,10 +1426,15 @@ check('clicking Usage Details opens /console?tab=usage&lang=en', calls.some(c =>
 check('clicking Usage Details closes the popover', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1'))
 reopenFatiaoPopover()
 calls.length = 0
-elements(tree).find(n => n.props?.['data-ft-fatiao-docs-link'] === '1').props.onClick()
+elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-giftcard'] === '1').props.onClick()
 tree = render()
-check('clicking Docs opens /docs?lang=en', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/docs?lang=en'), JSON.stringify(calls))
-check('clicking Docs closes the popover', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1'))
+const enGiftModal = elements(tree).filter(n => n.type === FatiaoGiftCardModal)
+check('clicking Gift Card closes the popover', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1') && byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', '1')[0]?.props['aria-expanded'] === false)
+check('clicking Gift Card re-opens the existing redemption modal without navigating away',
+  enGiftModal.length === 1 && enGiftModal[0].props?.open === true && !calls.some(c => c.method === 'modelAuthOAuthOpenExternal'),
+  JSON.stringify({ modals: enGiftModal.length, calls }))
+enGiftModal[0]?.props.onClose?.()
+tree = render()
 const { FatiaoTopupModal: FatiaoTopupModalNode } = await import('./FatiaoTopupModal.tsx')
 reopenFatiaoPopover()
 elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-topup'] === '1').props.onClick()
@@ -1415,11 +1467,13 @@ byType(tree, 'popover').find(n => walk(n).some(k => k.props?.['data-ft-oauth-fat
 tree = render()
 const zhMenuPricing = elements(tree).find(n => n.props?.['data-ft-fatiao-pricing-link'] === '1')
 const zhMenuUsage = elements(tree).find(n => n.props?.['data-ft-fatiao-usage-link'] === '1')
-const zhMenuDocs = elements(tree).find(n => n.props?.['data-ft-fatiao-docs-link'] === '1')
+const zhMenuGift = elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-giftcard'] === '1')
 check('zh menu pricing link uses 价格', zhMenuPricing && texts(walk(zhMenuPricing)).join('') === t('zh', 'oauth.fatiao.menu.pricing'), JSON.stringify(zhMenuPricing ? texts(walk(zhMenuPricing)).join('') : null))
 check('t(zh, oauth.fatiao.menu.usageDetails) is 调用明细', t('zh', 'oauth.fatiao.menu.usageDetails') === '调用明细', JSON.stringify(t('zh', 'oauth.fatiao.menu.usageDetails')))
 check('zh menu usage link uses 调用明细', zhMenuUsage && texts(walk(zhMenuUsage)).join('') === t('zh', 'oauth.fatiao.menu.usageDetails') && texts(walk(zhMenuUsage)).join('') === '调用明细', JSON.stringify(zhMenuUsage ? texts(walk(zhMenuUsage)).join('') : null))
-check('zh menu docs link uses 文档', zhMenuDocs && texts(walk(zhMenuDocs)).join('') === t('zh', 'oauth.fatiao.links.docs'), JSON.stringify(zhMenuDocs ? texts(walk(zhMenuDocs)).join('') : null))
+check('zh menu gift-card item is localized and no Docs item remains',
+  zhMenuGift && texts(walk(zhMenuGift)).join('') === t('zh', 'oauth.fatiao.redeemGiftCardButton') && byProp(tree, 'data-ft-fatiao-docs-link', '1').length === 0,
+  JSON.stringify(zhMenuGift ? texts(walk(zhMenuGift)).join('') : null))
 calls.length = 0
 zhMenuPricing.props.onClick()
 tree = render()
@@ -1433,10 +1487,14 @@ check('zh Usage Details opens /console?tab=usage&lang=zh', calls.some(c => c.met
 check('zh Usage Details closes the popover', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1'))
 reopenFatiaoPopover()
 calls.length = 0
-elements(tree).find(n => n.props?.['data-ft-fatiao-docs-link'] === '1').props.onClick()
+elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-giftcard'] === '1').props.onClick()
 tree = render()
-check('zh Docs opens /docs?lang=zh', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/docs?lang=zh'), JSON.stringify(calls))
-check('zh Docs closes the popover', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1'))
+const zhGiftModal = elements(tree).filter(n => n.type === FatiaoGiftCardModal)
+check('zh Gift Card closes the popover and opens the redemption modal',
+  elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1') && zhGiftModal.length === 1 && zhGiftModal[0].props?.open === true,
+  JSON.stringify({ modals: zhGiftModal.length }))
+zhGiftModal[0]?.props.onClose?.()
+tree = render()
 setLocale('en')
 
 console.log('[F4a3] Balance popover Escape, sign-out, disconnect, error/expired states')
@@ -1513,7 +1571,7 @@ for (const status of ['error', 'expired']) {
   const stateMenu = elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-menu'] === '1')
   check(`opening the popover in ${status} snapshot state mounts [data-ft-oauth-fatiao-menu="1"]`, !!stateMenu, JSON.stringify(stateMenu ? stateMenu.props : null))
   check(`${status} state menu exposes all 4 actions`,
-    !!stateMenu && ['data-ft-oauth-fatiao-topup', 'data-ft-fatiao-pricing-link', 'data-ft-fatiao-usage-link', 'data-ft-fatiao-docs-link'].every(attr => elements(walk(stateMenu)).some(n => n.props?.[attr] === '1')),
+    !!stateMenu && ['data-ft-oauth-fatiao-topup', 'data-ft-oauth-fatiao-giftcard', 'data-ft-fatiao-pricing-link', 'data-ft-fatiao-usage-link'].every(attr => elements(walk(stateMenu)).some(n => n.props?.[attr] === '1')),
     JSON.stringify(elements(walk(stateMenu ?? [])).map(n => Object.keys(n.props || {}).filter(k => k.startsWith('data-ft-'))).flat()))
 }
 setLocale('en')
@@ -1604,8 +1662,8 @@ check('loading state still renders the popover trigger inside <Popover>', !!load
 loadingPopover?.props.onOpenChange(true)
 tree = render()
 const loadingMenu = elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-menu'] === '1')
-check('loading state popover still exposes Top Up/Pricing/Usage/Docs',
-  !!loadingMenu && ['data-ft-oauth-fatiao-topup', 'data-ft-fatiao-pricing-link', 'data-ft-fatiao-usage-link', 'data-ft-fatiao-docs-link'].every(attr => elements(walk(loadingMenu)).some(n => n.props?.[attr] === '1')))
+check('loading state popover still exposes Top Up/Gift Card/Pricing/Usage',
+  !!loadingMenu && ['data-ft-oauth-fatiao-topup', 'data-ft-oauth-fatiao-giftcard', 'data-ft-fatiao-pricing-link', 'data-ft-fatiao-usage-link'].every(attr => elements(walk(loadingMenu)).some(n => n.props?.[attr] === '1')))
 quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'unavailable', quotaSupport: 'active', windows: [] } }
 Runtime.reset()
 tree = await mount()
@@ -2056,13 +2114,9 @@ if (providerRefreshBtn) {
   check('per-provider Refresh calls modelAuthOAuthRefreshQuota(id, true)', calls.some(c => c.method === 'refresh' && c.id === 'deepseek-oauth' && c.all === true), JSON.stringify(calls))
 }
 calls.length = 0
-const headerRefreshBtn = byProp(tree, 'data-ft-oauth-refresh-all', '1')[0]
-check('header Refresh all button renders', !!headerRefreshBtn, 'header button missing')
-if (headerRefreshBtn) {
-  headerRefreshBtn.props.onClick()
-  await new Promise(r => setTimeout(r, 5))
-  check('header Refresh all calls modelAuthOAuthRefreshQuota(undefined, true)', calls.some(c => c.method === 'refresh' && c.id === undefined && c.all === true), JSON.stringify(calls))
-}
+check('header Refresh all button is gone (auto refresh owns models + balances)', byProp(tree, 'data-ft-oauth-refresh-all', '1').length === 0)
+check('neither mount nor a manual row refresh force-probes every third-party provider',
+  !calls.some(c => c.method === 'refresh' && c.id === undefined), JSON.stringify(calls))
 
 providersList = []
 calls.length = 0
@@ -2090,8 +2144,7 @@ console.log('\n[#29] dedicated FatiaoAI section strictly above Subscription Acco
   check('FatiaoAI-only connected: third-party list shows oauth.empty', byProp(tree, 'data-ft-oauth-empty', '1').length === 1, `count=${byProp(tree, 'data-ft-oauth-empty', '1').length}`)
   check('FatiaoAI-only connected: no Used/Left quota mode pill', elements(tree).filter(n => n.props?.['data-ft-quota-mode'] != null).length === 0, `count=${elements(tree).filter(n => n.props?.['data-ft-quota-mode'] != null).length}`)
   check('FatiaoAI-only connected: quota legend hidden', elements(tree).every(n => n.props?.className !== 'ft-oauth-legend'), 'legend rendered')
-  const refreshAllBtn = byProp(tree, 'data-ft-oauth-refresh-all', '1')[0]
-  check('FatiaoAI-only connected: Refresh Quotas disabled', !!refreshAllBtn && refreshAllBtn.props?.disabled === true, JSON.stringify(refreshAllBtn?.props?.disabled))
+  check('FatiaoAI-only connected: no header refresh-all button to disable', byProp(tree, 'data-ft-oauth-refresh-all', '1').length === 0)
   check('FatiaoAI-only connected: fatiaoai-oauth absent from .ft-oauth-list rows', elements(tree).filter(n => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID && n.props?.['data-ft-fatiao-row'] == null).length === 0)
   const fatiaoRowEl = elements(tree).find(n => n.props?.['data-ft-fatiao-row'] === '1')
   check('signed-in FatiaoAI row renders inside dedicated section', !!fatiaoRowEl && !!fatiaoSectionEl && walk(fatiaoSectionEl).includes(fatiaoRowEl))
@@ -2131,17 +2184,23 @@ check('SteamBonusBanner is mounted without legacy email/bonus props', bannerNode
 const oauthSectionSrcF8 = readFileSync(join(HERE, 'OAuthProvidersSection.tsx'), 'utf-8')
 check('OAuthProvidersSection mounts <SteamBonusBanner onClaim={() => openFatiaoLogin()} />', oauthSectionSrcF8.includes('<SteamBonusBanner onClaim={() => openFatiaoLogin()} />'))
 check('shouldShowSteamBonusBanner hides once signed in, even with claimable bonus/no email', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: true, dismissed: false, fatiaoAiBonusStatus: 'claimable', fatiaoAiHasEmail: false }) === false)
-const giftCardBtn = byProp(tree, 'data-ft-fatiao-giftcard-open', '1')
-check('connected FatiaoAI row renders the gift-card button with ghost class and localized label',
-  giftCardBtn.length === 1 &&
-    String(giftCardBtn[0].props?.className ?? '').includes('ft-oauth-btn-ghost') &&
-    texts(walk(giftCardBtn[0])).join('') === t('en', 'oauth.fatiao.redeemGiftCardButton'),
-  JSON.stringify(giftCardBtn.length ? { cls: giftCardBtn[0].props?.className, txt: texts(walk(giftCardBtn[0])).join('') } : null))
-if (giftCardBtn.length === 1) {
+check('connected FatiaoAI row no longer renders a standalone gift-card button',
+  byProp(tree, 'data-ft-fatiao-giftcard-open', '1').length === 0)
+const f8Popover = byType(tree, 'popover').find(n => walk(n).some(k => k.props?.['data-ft-oauth-fatiao-balance-trigger'] === '1'))
+check('connected FatiaoAI balance menu is the gift-card door', !!f8Popover)
+f8Popover?.props.onOpenChange(true)
+tree = render()
+const f8GiftItem = byProp(tree, 'data-ft-oauth-fatiao-giftcard', '1')[0]
+check('connected FatiaoAI menu exposes the localized Gift Card item',
+  !!f8GiftItem && f8GiftItem.props?.role === 'menuitem' && texts(walk(f8GiftItem)).join('') === t('en', 'oauth.fatiao.redeemGiftCardButton'),
+  JSON.stringify(f8GiftItem ? texts(walk(f8GiftItem)).join('') : null))
+if (f8GiftItem) {
   calls.length = 0
-  giftCardBtn[0].props.onClick(); tree = render()
+  f8GiftItem.props.onClick(); tree = render()
   const giftNodes = elements(tree).filter(n => n.type === FatiaoGiftCardModal)
-  check('clicking gift-card button opens <FatiaoGiftCardModal> open=true', giftNodes.length === 1 && giftNodes[0].props?.open === true, `count=${giftNodes.length}`)
+  check('clicking the menu Gift Card item closes the menu and opens <FatiaoGiftCardModal> open=true',
+    giftNodes.length === 1 && giftNodes[0].props?.open === true && elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1'),
+    `count=${giftNodes.length}`)
   giftNodes[0]?.props.onClose?.(); tree = render()
   check('gift-card modal onClose closes it', elements(tree).filter(n => n.type === FatiaoGiftCardModal).length === 0)
 }
@@ -2149,9 +2208,14 @@ if (giftCardBtn.length === 1) {
 // 2. Connected + ineligible (Steam-only) still shows the gift-card button, still no bind-email
 quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(2, '$2.00'), FATIAO_BONUS_WINDOW({ bonusStatus: 'ineligible', availableUsd: 2, totalUsd: 0, steamLinked: true, hasEmail: false })] } }
 Runtime.reset(); tree = await mount()
-check('connected ineligible Steam-only still renders gift-card button with no bind-email/link-steam',
-  byProp(tree, 'data-ft-fatiao-giftcard-open', '1').length === 1 && byProp(tree, 'data-ft-fatiao-bind-email', '1').length === 0 && byProp(tree, 'data-ft-fatiao-link-steam', '1').length === 0,
-  JSON.stringify({ gift: byProp(tree, 'data-ft-fatiao-giftcard-open', '1').length, bind: byProp(tree, 'data-ft-fatiao-bind-email', '1').length, link: byProp(tree, 'data-ft-fatiao-link-steam', '1').length }))
+const ineligiblePopover = byType(tree, 'popover').find(n => walk(n).some(k => k.props?.['data-ft-oauth-fatiao-balance-trigger'] === '1'))
+ineligiblePopover?.props.onOpenChange(true)
+tree = render()
+check('connected ineligible Steam-only still offers gift-card redemption from the balance menu with no bind-email/link-steam',
+  byProp(tree, 'data-ft-oauth-fatiao-giftcard', '1').length === 1 && byProp(tree, 'data-ft-fatiao-bind-email', '1').length === 0 && byProp(tree, 'data-ft-fatiao-link-steam', '1').length === 0,
+  JSON.stringify({ gift: byProp(tree, 'data-ft-oauth-fatiao-giftcard', '1').length, bind: byProp(tree, 'data-ft-fatiao-bind-email', '1').length, link: byProp(tree, 'data-ft-fatiao-link-steam', '1').length }))
+ineligiblePopover?.props.onOpenChange(false)
+tree = render()
 
 // 2b. Connected email-only without Steam: no bind-email (even with local Steam available)
 providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
@@ -2333,8 +2397,8 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   byType(tree, 'popover').find(n => walk(n).some(k => k.props?.['data-ft-oauth-fatiao-balance-trigger'] === '1'))?.props.onOpenChange(true); tree = render()
   check('balance popover menu item [data-ft-oauth-fatiao-sharing-earnings] removed', byProp(tree, 'data-ft-oauth-fatiao-sharing-earnings', '1').length === 0, `count=${byProp(tree, 'data-ft-oauth-fatiao-sharing-earnings', '1').length}`)
   check('balance popover retains Top Up / Pricing / Usage / Docs entries',
-    ['data-ft-oauth-fatiao-topup', 'data-ft-fatiao-pricing-link', 'data-ft-fatiao-usage-link', 'data-ft-fatiao-docs-link'].every(attr => byProp(tree, attr, '1').length === 1),
-    JSON.stringify(['data-ft-oauth-fatiao-topup', 'data-ft-fatiao-pricing-link', 'data-ft-fatiao-usage-link', 'data-ft-fatiao-docs-link'].map(attr => byProp(tree, attr, '1').length)))
+    ['data-ft-oauth-fatiao-topup', 'data-ft-oauth-fatiao-giftcard', 'data-ft-fatiao-pricing-link', 'data-ft-fatiao-usage-link'].every(attr => byProp(tree, attr, '1').length === 1),
+    JSON.stringify(['data-ft-oauth-fatiao-topup', 'data-ft-oauth-fatiao-giftcard', 'data-ft-fatiao-pricing-link', 'data-ft-fatiao-usage-link'].map(attr => byProp(tree, attr, '1').length)))
   check('sharing bar keeps [data-ft-sharing-open-modal] entry into FatiaoSharingModal', byProp(tree, 'data-ft-sharing-open-modal', '1').length === 1)
   check('sharing open button label is the single-word Withdraw/提现 copy',
     texts(walk(byProp(tree, 'data-ft-sharing-open-modal', '1')[0])).join('') === 'Withdraw' &&
@@ -2808,10 +2872,17 @@ console.log('\n[F12] OAuth subscribe link placement')
   providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected', subscribeUrl: 'https://fatiaoai.com/console' }]
   quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(1, '$1.00')] } }
   tree = await mount()
-  check('signed-in FatiaoAI renders zero subscribe links and keeps gift card action',
-    byProp(tree, 'data-ft-oauth-subscribe', FATIAOAI_OAUTH_PROVIDER_ID).length === 0 &&
-      byProp(tree, 'data-ft-fatiao-giftcard-open', '1').length === 1,
-    JSON.stringify({ subscribe: byProp(tree, 'data-ft-oauth-subscribe', FATIAOAI_OAUTH_PROVIDER_ID).length, gift: byProp(tree, 'data-ft-fatiao-giftcard-open', '1').length }))
+  {
+    const giftPopover = byType(tree, 'popover').find(n => walk(n).some(k => k.props?.['data-ft-oauth-fatiao-balance-trigger'] === '1'))
+    giftPopover?.props.onOpenChange(true)
+    tree = render()
+    check('signed-out subscribe links stay suppressed and gift-card redemption stays reachable from the balance menu',
+      byProp(tree, 'data-ft-oauth-subscribe', FATIAOAI_OAUTH_PROVIDER_ID).length === 0 &&
+        byProp(tree, 'data-ft-oauth-fatiao-giftcard', '1').length === 1,
+      JSON.stringify({ subscribe: byProp(tree, 'data-ft-oauth-subscribe', FATIAOAI_OAUTH_PROVIDER_ID).length, gift: byProp(tree, 'data-ft-oauth-fatiao-giftcard', '1').length }))
+    giftPopover?.props.onOpenChange(false)
+    tree = render()
+  }
 
   // 4a. Signed-out third-party provider in the open sign-in card renders exactly one subscribe link.
   const deepseekSubscribeUrl = 'https://example.com/subscribe/deepseek-oauth'
@@ -3251,6 +3322,14 @@ console.log('\n[F15] Issue #105 — sharing auto-pause notices & localized rejec
   check('formatSharingActionError fallback keeps raw message or generic copy',
     formatSharingActionError('en', 'raw failure') === 'raw failure' &&
       formatSharingActionError('en', '') === t('en', 'oauth.sharing.errorGeneric'))
+  for (const loc of ['zh', 'en']) {
+    const formatted = formatSharingActionError(loc, 'E_SHARING_NO_SIGNED_IN_PROVIDER: rejected')
+    check(`formatSharingActionError maps E_SHARING_NO_SIGNED_IN_PROVIDER to localized copy (${loc})`,
+      formatted === t(loc, 'oauth.sharing.needThirdPartyLogin') &&
+        formatted !== 'E_SHARING_NO_SIGNED_IN_PROVIDER: rejected' &&
+        !formatted.includes('E_SHARING_NO_SIGNED_IN_PROVIDER'),
+      JSON.stringify(formatted))
+  }
   for (const [channel, code, key, extra] of errorCases) {
     const message = extra.resetsAt ? `${code} resetsAt=${extra.resetsAt}` : `${code}: rejected`
     if (channel === 'modelAuthSharingSetProviderPaused') {
@@ -4213,6 +4292,581 @@ console.log('\n[F18] ChatGPT weekly-quota auto-reset control')
   quotasMap = {}
   sharingSnapshot = null
   setLocale('en')
+}
+
+
+console.log('\n[F19] models + balance auto refresh (foreground-only, paired subscription sync, Fatiao wallet refresh)')
+{
+  const tick = () => new Promise((r) => setTimeout(r, 15))
+  const realSetInterval = globalThis.setInterval
+  const realClearInterval = globalThis.clearInterval
+  // Clean up the previous mount with the real timer functions BEFORE swapping
+  // them for the fake interval registry below; otherwise its real 60s interval
+  // handle is passed to the fake clearInterval and leaks past the summary.
+  Runtime.reset()
+  const realNow = Date.now
+  let fakeNow = 1_700_000_000_000
+  Date.now = () => fakeNow
+  const intervals = []
+  let intervalSeq = 0
+  globalThis.setInterval = (fn, ms) => {
+    const handle = { id: ++intervalSeq, cleared: false }
+    intervals.push({ fn, ms, handle })
+    return handle
+  }
+  globalThis.clearInterval = (handle) => {
+    for (const rec of intervals) if (rec.handle === handle) rec.handle.cleared = true
+  }
+  const liveIntervals = () => intervals.filter((rec) => rec.handle.cleared === false)
+  const autoIntervals = () => intervals.filter((rec) => rec.ms === 60000)
+  const listCalls = () => calls.filter((c) => c.method === 'listOAuthProviders').length
+  const quotaCalls = () => calls.filter((c) => c.method === 'quotas').length
+  const forcedRefreshCalls = () => calls.filter((c) => c.method === 'refresh')
+  const thirdPartyForcedRefreshCalls = () => forcedRefreshCalls().filter((c) => c.id !== FATIAOAI_OAUTH_PROVIDER_ID)
+  const quotaSubscribeCalls = (subscribe) => calls.filter((c) => c.method === 'quotas' && c.subscribe === subscribe)
+
+  providersList = [
+    { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' },
+    { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
+  ]
+  quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(3, '$3.00')] } }
+  sharingSnapshot = defaultSharingSnapshot({ enabled: false, desktopSharingEnabled: false, state: 'paused' })
+  sharingSetEnabledHandler = async () => ({ ok: true })
+  setLocale('en')
+  setVisibilityState('visible')
+  intervals.length = 0
+  Runtime.reset()
+  calls.length = 0
+  tree = await mount()
+
+  check('[F19] mount refreshes models + balances from the existing background paths and starts one 60s foreground timer',
+    listCalls() === 1 && quotaCalls() === 1 && quotaSubscribeCalls(true).length === 1 && autoIntervals().length === 1 && liveIntervals().length === 1 && forcedRefreshCalls().length === 0,
+    JSON.stringify({ list: listCalls(), quotas: quotaCalls(), subscribe: quotaSubscribeCalls(true).length, auto: autoIntervals().length, forced: forcedRefreshCalls() }))
+  check('[F19] mount never forces one refresh per third-party provider',
+    providersList.slice(1).every((p) => !forcedRefreshCalls().some((c) => c.id === p.providerId)))
+
+  fakeNow += 60000
+  calls.length = 0
+  autoIntervals().at(-1).fn()
+  await tick()
+  check('[F19] a 60s foreground tick refreshes models + balances without re-subscribing or forcing providers',
+    listCalls() === 1 && quotaCalls() === 1 && quotaSubscribeCalls(true).length === 0 && forcedRefreshCalls().length === 0,
+    JSON.stringify({ list: listCalls(), quotas: quotaCalls(), subscribeTrue: quotaSubscribeCalls(true).length, forced: forcedRefreshCalls() }))
+
+  calls.length = 0
+  fakeNow += 1000
+  emitWindowEvent('focus')
+  await tick()
+  check('[F19] a focus inside the min gap does not storm the host', calls.length === 0, JSON.stringify(calls))
+  fakeNow += 5000
+  emitWindowEvent('focus')
+  await tick()
+  check('[F19] a focus after the min gap refreshes models + balances and the signed-in Fatiao balance only',
+    listCalls() === 1 && quotaCalls() === 1 && forcedRefreshCalls().length === 1 &&
+      forcedRefreshCalls()[0].id === FATIAOAI_OAUTH_PROVIDER_ID && forcedRefreshCalls()[0].all === true &&
+      thirdPartyForcedRefreshCalls().length === 0,
+    JSON.stringify({ list: listCalls(), quotas: quotaCalls(), forced: forcedRefreshCalls() }))
+
+  setVisibilityState('hidden')
+  calls.length = 0
+  emitDocumentEvent('visibilitychange')
+  await tick()
+  check('[F19] hiding the window stops the timer and unsubscribes host quota polling',
+    liveIntervals().length === 0 && quotaSubscribeCalls(false).length === 1 && listCalls() === 0 && forcedRefreshCalls().length === 0,
+    JSON.stringify({ live: liveIntervals().length, quotaSub: quotaSubscribeCalls(false).length, list: listCalls(), forced: forcedRefreshCalls() }))
+  calls.length = 0
+  autoIntervals().at(-1).fn()
+  await tick()
+  emitWindowEvent('focus')
+  await tick()
+  check('[F19] a hidden window never polls (timer tick + focus are both no-ops)', calls.length === 0, JSON.stringify(calls))
+
+  setVisibilityState('visible')
+  fakeNow += 60000
+  calls.length = 0
+  emitDocumentEvent('visibilitychange')
+  await tick()
+  check('[F19] returning to the foreground resubscribes, refreshes Fatiao balance, and restarts the timer',
+    listCalls() === 1 && quotaCalls() === 1 && quotaSubscribeCalls(true).length === 1 && liveIntervals().length === 1 &&
+      forcedRefreshCalls().length === 1 && forcedRefreshCalls()[0].id === FATIAOAI_OAUTH_PROVIDER_ID &&
+      thirdPartyForcedRefreshCalls().length === 0,
+    JSON.stringify({ list: listCalls(), quotas: quotaCalls(), sub: quotaSubscribeCalls(true).length, live: liveIntervals().length, forced: forcedRefreshCalls() }))
+
+  calls.length = 0
+  fakeNow += 6000
+  emitWindowEvent('focus')
+  emitDocumentEvent('visibilitychange')
+  await tick()
+  check('[F19] rapid focus + visibility resume dedupes into one Fatiao balance refresh',
+    listCalls() === 1 && forcedRefreshCalls().length === 1 && forcedRefreshCalls()[0].id === FATIAOAI_OAUTH_PROVIDER_ID &&
+      thirdPartyForcedRefreshCalls().length === 0,
+    JSON.stringify({ list: listCalls(), forced: forcedRefreshCalls(), quotas: quotaCalls() }))
+
+  // Logout refreshes immediately even inside the min gap.
+  calls.length = 0
+  fakeNow += 1000
+  const fatiaoRowForSignOut = elements(tree).find((n) => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID)
+  const fatiaoSignOut = elements(fatiaoRowForSignOut ? walk(fatiaoRowForSignOut) : [])
+    .find((n) => n.type === 'button' && texts(walk(n)).join('').trim() === t('en', 'oauth.actions.signout'))
+  fatiaoSignOut?.props.onClick()
+  await tick()
+  check('[F19] signing out refreshes models + balances immediately (bypasses the min gap)',
+    calls.some((c) => c.method === 'logout' && c.id === FATIAOAI_OAUTH_PROVIDER_ID) && listCalls() === 1 && quotaCalls() === 1 && forcedRefreshCalls().length === 0,
+    JSON.stringify({ calls }))
+
+  // Login completion refreshes too.
+  providersList = [
+    { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' },
+    { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: false, status: 'signed_out' },
+  ]
+  Runtime.reset()
+  Runtime.begin()
+  walk(OAuthProvidersSection({ initialLoginIntent: { providerId: 'deepseek-oauth', nonce: 7 }, onConsumeLoginIntent: () => {} }))
+  await Runtime.flush()
+  tree = render()
+  const startLoginBtn = byProp(tree, 'data-ft-oauth-start-login', '1')[0]
+  calls.length = 0
+  startLoginBtn?.props.onClick()
+  await tick()
+  check('[F19] a completed login refreshes models + balances without forcing third-party providers',
+    calls.some((c) => c.method === 'modelAuthOAuthLogin') && listCalls() === 1 && quotaCalls() === 1 && forcedRefreshCalls().length === 0,
+    JSON.stringify({ calls }))
+
+  // Unmount clears the timer and both listeners and unsubscribes host polling.
+  Runtime.reset()
+  await tick()
+  check('[F19] unmount clears the foreground timer, both foreground listeners, and host quota polling',
+    liveIntervals().length === 0 && windowFocusListeners.length === 0 && documentVisibilityListeners.length === 0 &&
+      quotaSubscribeCalls(false).length >= 1,
+    JSON.stringify({ live: liveIntervals().length, focus: windowFocusListeners.length, vis: documentVisibilityListeners.length, unsub: quotaSubscribeCalls(false).length }))
+
+  // Stale write-back: an older provider read resolving after a newer one must not win.
+  const realListOAuthProviders = window.api.modelAuthListOAuthProviders
+  let staleResolve = null
+  let listCallCount = 0
+  window.api.modelAuthListOAuthProviders = async () => {
+    calls.push({ method: 'listOAuthProviders' })
+    listCallCount++
+    if (listCallCount === 1) {
+      return await new Promise((resolve) => {
+        staleResolve = () => resolve({ ok: true, value: { providers: [{ providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' }] } })
+      })
+    }
+    return { ok: true, value: { providers: [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' }] } }
+  }
+  {
+    providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' }]
+    Runtime.reset()
+    Runtime.begin()
+    walk(OAuthProvidersSection({}))
+    await Runtime.flush()
+    fakeNow += 5000
+    emitWindowEvent('focus')
+    await tick()
+    tree = render()
+    staleResolve?.()
+    await tick()
+    tree = render()
+    check('[F19] a stale provider response is dropped instead of overwriting the newer list',
+      byProp(tree, 'data-ft-oauth-row', 'deepseek-oauth').length === 1 && byProp(tree, 'data-ft-oauth-row', 'kimi-oauth').length === 0,
+      JSON.stringify({ rows: elements(tree).filter((n) => n.props?.['data-ft-oauth-row']).map((n) => n.props['data-ft-oauth-row']) }))
+  }
+  window.api.modelAuthListOAuthProviders = realListOAuthProviders
+  Runtime.reset()
+  Date.now = realNow
+  globalThis.setInterval = realSetInterval
+  globalThis.clearInterval = realClearInterval
+  setVisibilityState('visible')
+  providersList = []
+  quotasMap = {}
+  sharingSnapshot = null
+}
+
+console.log('\n[F20] sharing master switch requires a logged-in supported third-party OAuth account')
+{
+  const tick = () => new Promise((r) => setTimeout(r, 15))
+  const masterToggleOf = (tr) => byProp(tr, 'data-ft-sharing-master-toggle', '1')[0]
+  const gateHintOf = (tr) => byProp(tr, 'data-ft-sharing-needs-third-party-login', '1')
+  const pausedSharing = () => defaultSharingSnapshot({ enabled: false, desktopSharingEnabled: false, state: 'paused' })
+  const mountGate = async (providers, snapshot, loc = 'en') => {
+    providersList = providers
+    quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(4, '$4.00')] } }
+    sharingSnapshot = snapshot
+    sharingSetEnabledHandler = async (enabled) => {
+      sharingSnapshot = defaultSharingSnapshot({ enabled, state: enabled ? 'on' : 'paused' })
+      return { ok: true, value: sharingSnapshot }
+    }
+    setLocale(loc)
+    Runtime.reset()
+    let tr = await mount()
+    await tick()
+    tr = render()
+    return tr
+  }
+  const fatiaoOnly = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
+  // Earlier lanes delete these channels to probe disabled states; restore them.
+  window.api.modelAuthSharingGetStatus = async () => ({ ok: true, value: sharingSnapshot })
+  window.api.modelAuthSharingSetEnabled = async (enabled) => {
+    calls.push({ method: 'modelAuthSharingSetEnabled', enabled })
+    return sharingSetEnabledHandler(enabled)
+  }
+
+  tree = await mountGate(fatiaoOnly, pausedSharing())
+  check('[F20] FatiaoAI-only login cannot enable the master switch', !!masterToggleOf(tree) && masterToggleOf(tree).props?.disabled === true, JSON.stringify(masterToggleOf(tree)?.props))
+  const enHint = gateHintOf(tree)[0]
+  check('[F20] blocked master switch renders the localized third-party-login hint',
+    !!enHint && enHint.props?.role === 'status' && texts(walk(enHint)).join('') === t('en', 'oauth.sharing.needThirdPartyLogin') && enHint.props?.id === masterToggleOf(tree)?.props?.['aria-describedby'],
+    JSON.stringify(enHint ? texts(walk(enHint)).join('') : null))
+  calls.length = 0
+  masterToggleOf(tree)?.props?.onClick()
+  await tick()
+  check('[F20] clicking the blocked master switch never calls SetEnabled', !calls.some((c) => c.method === 'modelAuthSharingSetEnabled'), JSON.stringify(calls))
+
+  tree = await mountGate([...fatiaoOnly, { providerId: 'github-copilot', displayName: 'GitHub Copilot', signedIn: true, status: 'connected' }], pausedSharing())
+  check('[F20] a logged-in but unsupported (non-sharing-eligible) provider does not unlock the switch',
+    masterToggleOf(tree)?.props?.disabled === true && gateHintOf(tree).length === 1)
+
+  tree = await mountGate([...fatiaoOnly, { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'expired' }], pausedSharing())
+  check('[F20] an expired supported provider does not unlock the switch', masterToggleOf(tree)?.props?.disabled === true && gateHintOf(tree).length === 1)
+
+  tree = await mountGate([...fatiaoOnly, { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: false, status: 'signed_out' }], pausedSharing())
+  check('[F20] a supported but signed-out provider does not unlock the switch', masterToggleOf(tree)?.props?.disabled === true)
+
+  tree = await mountGate([...fatiaoOnly, { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: false, status: 'connected' }], pausedSharing())
+  check('[F20] signedIn:false + status:connected never unlocks the switch',
+    masterToggleOf(tree)?.props?.disabled === true && gateHintOf(tree).length === 1,
+    JSON.stringify(masterToggleOf(tree)?.props))
+
+  tree = await mountGate([...fatiaoOnly, { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'signed_out' }], pausedSharing())
+  check('[F20] signedIn:true + status:signed_out never unlocks the switch',
+    masterToggleOf(tree)?.props?.disabled === true && gateHintOf(tree).length === 1,
+    JSON.stringify(masterToggleOf(tree)?.props))
+
+  tree = await mountGate([...fatiaoOnly, { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true }], pausedSharing())
+  check('[F20] signedIn:true with omitted status follows the platform contract and unlocks the switch',
+    masterToggleOf(tree)?.props?.disabled !== true && gateHintOf(tree).length === 0,
+    JSON.stringify(masterToggleOf(tree)?.props))
+
+  // Cached quotas alone (no real connected provider) must not unlock it.
+  tree = await mountGate(fatiaoOnly, pausedSharing())
+  check('[F20] cached FatiaoAI balance never stands in for a third-party login', masterToggleOf(tree)?.props?.disabled === true)
+
+  tree = await mountGate([...fatiaoOnly, { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' }], pausedSharing())
+  check('[F20] one logged-in supported third-party account unlocks the switch and hides the hint',
+    masterToggleOf(tree)?.props?.disabled !== true && gateHintOf(tree).length === 0, JSON.stringify(masterToggleOf(tree)?.props))
+  calls.length = 0
+  await masterToggleOf(tree)?.props?.onClick()
+  await tick()
+  check('[F20] unlocked switch enables sharing', calls.some((c) => c.method === 'modelAuthSharingSetEnabled' && c.enabled === true), JSON.stringify(calls))
+
+  tree = await mountGate(fatiaoOnly, defaultSharingSnapshot())
+  check('[F20] an already-enabled switch stays operable (can always be turned off) without a third party login',
+    masterToggleOf(tree)?.props?.disabled !== true && masterToggleOf(tree)?.props?.['aria-checked'] === true && gateHintOf(tree).length === 0,
+    JSON.stringify(masterToggleOf(tree)?.props))
+  check('[F20] old first-enable-then-subscribe hint is removed from the rendered bar and source',
+    byProp(tree, 'data-ft-sharing-needs-subscription', '1').length === 0 &&
+      !readFileSync(join(HERE, 'OAuthProvidersSection.tsx'), 'utf-8').includes('oauth.sharing.connectSubscriptionHint'),
+    JSON.stringify({ oldHint: byProp(tree, 'data-ft-sharing-needs-subscription', '1').length }))
+  calls.length = 0
+  await masterToggleOf(tree)?.props?.onClick()
+  await tick()
+  check('[F20] enabled switch without third-party login calls SetEnabled(false)',
+    calls.some((c) => c.method === 'modelAuthSharingSetEnabled' && c.enabled === false), JSON.stringify(calls))
+
+  tree = await mountGate(fatiaoOnly, pausedSharing(), 'zh')
+  const zhHint = gateHintOf(tree)[0]
+  check('[F20] blocked hint goes through t(locale, oauth.sharing.needThirdPartyLogin) in zh',
+    !!zhHint && texts(walk(zhHint)).join('') === t('zh', 'oauth.sharing.needThirdPartyLogin'),
+    JSON.stringify(zhHint ? texts(walk(zhHint)).join('') : null))
+
+  // List read failure / incomplete payload must fail closed, even after a
+  // previously successful read had unlocked the switch.
+  const realListOAuthProviders = window.api.modelAuthListOAuthProviders
+  window.api.modelAuthListOAuthProviders = async () => {
+    calls.push({ method: 'listOAuthProviders' })
+    return { ok: false, message: 'list failed' }
+  }
+  tree = await mountGate([...fatiaoOnly, { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' }], pausedSharing())
+  check('[F20] provider-list read failure blocks enabling sharing',
+    !masterToggleOf(tree) || masterToggleOf(tree).props?.disabled === true,
+    JSON.stringify(masterToggleOf(tree)?.props))
+  calls.length = 0
+  await masterToggleOf(tree)?.props?.onClick?.()
+  await tick()
+  check('[F20] blocked list-failure toggle never calls SetEnabled',
+    !calls.some((c) => c.method === 'modelAuthSharingSetEnabled'), JSON.stringify(calls))
+
+  window.api.modelAuthListOAuthProviders = async () => {
+    calls.push({ method: 'listOAuthProviders' })
+    return { ok: true, value: {} }
+  }
+  tree = await mountGate([...fatiaoOnly, { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' }], pausedSharing())
+  check('[F20] incomplete provider-list payload blocks enabling sharing',
+    !masterToggleOf(tree) || masterToggleOf(tree).props?.disabled === true,
+    JSON.stringify(masterToggleOf(tree)?.props))
+
+  window.api.modelAuthListOAuthProviders = realListOAuthProviders
+  tree = await mountGate([...fatiaoOnly, { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' }], pausedSharing())
+  check('[F20] a complete provider list unlocks the switch before the failure probe',
+    masterToggleOf(tree)?.props?.disabled !== true, JSON.stringify(masterToggleOf(tree)?.props))
+  window.api.modelAuthListOAuthProviders = async () => {
+    calls.push({ method: 'listOAuthProviders' })
+    return { ok: false, message: 'refresh failed' }
+  }
+  for (const l of eventListeners.slice()) l({ type: 'oauth_providers_changed' })
+  await tick()
+  tree = render()
+  check('[F20] a failed refresh revokes prior list readiness until a complete read succeeds',
+    masterToggleOf(tree)?.props?.disabled === true && gateHintOf(tree).length === 1,
+    JSON.stringify(masterToggleOf(tree)?.props))
+  window.api.modelAuthListOAuthProviders = realListOAuthProviders
+
+  providersList = []
+  quotasMap = {}
+  sharingSnapshot = null
+  setLocale('en')
+}
+
+console.log('\n[F21] quota polling subscription sync, foreground Fatiao balance refresh, stale-response guards')
+{
+  const tick = () => new Promise((r) => setTimeout(r, 15))
+  const waitUntil = async (predicate, tries = 40) => {
+    for (let i = 0; i < tries; i++) {
+      if (predicate()) return true
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    return predicate()
+  }
+  const realNow = Date.now
+  let fakeNow = 1_700_000_100_000
+  Date.now = () => fakeNow
+  const realList = window.api.modelAuthListOAuthProviders
+  const realQuotas = window.api.modelAuthOAuthQuotas
+  const realRefresh = window.api.modelAuthOAuthRefreshQuota
+  const realLogout = window.api.modelAuthOAuthLogout
+  const realLogin = window.api.modelAuthOAuthLogin
+  const quotaCalls = () => calls.filter((c) => c.method === 'quotas')
+  const quotaSubscribeCalls = (subscribe) => calls.filter((c) => c.method === 'quotas' && c.subscribe === subscribe)
+  const listCalls = () => calls.filter((c) => c.method === 'listOAuthProviders')
+  const refreshCalls = () => calls.filter((c) => c.method === 'refresh')
+  const thirdPartyRefreshCalls = () => refreshCalls().filter((c) => c.id !== FATIAOAI_OAUTH_PROVIDER_ID)
+  const fatiaoBalance = () => elements(tree).find((n) => n.props?.['data-ft-oauth-fatiao-balance-amount'] === '1')
+  try {
+    setLocale('en')
+    setVisibilityState('visible')
+    providersList = [
+      { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' },
+      { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
+    ]
+    quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(3, '$3.00')] } }
+    sharingSnapshot = defaultSharingSnapshot({ enabled: false, desktopSharingEnabled: false, state: 'paused' })
+    Runtime.reset()
+    calls.length = 0
+    tree = await mount()
+
+    check('[F21] mount subscribes host polling once (subscribe:true) without forcing a balance refresh',
+      quotaCalls().length === 1 && quotaSubscribeCalls(true).length === 1 && refreshCalls().length === 0,
+      JSON.stringify({ quota: quotaCalls(), refresh: refreshCalls() }))
+
+    calls.length = 0
+    setVisibilityState('hidden')
+    emitDocumentEvent('visibilitychange')
+    await tick()
+    check('[F21] hiding the window pairs the subscription with unsubscribe(false) and refreshes nothing',
+      quotaSubscribeCalls(false).length === 1 && listCalls().length === 0 && refreshCalls().length === 0,
+      JSON.stringify({ quota: quotaCalls(), list: listCalls(), refresh: refreshCalls() }))
+
+    calls.length = 0
+    setVisibilityState('visible')
+    emitDocumentEvent('visibilitychange')
+    await tick()
+    check('[F21] visible resume inside the min gap still resubscribes host polling without storming',
+      quotaSubscribeCalls(true).length === 1 && listCalls().length === 0 && refreshCalls().length === 0,
+      JSON.stringify({ quota: quotaCalls(), list: listCalls(), refresh: refreshCalls() }))
+
+    calls.length = 0
+    setVisibilityState('hidden')
+    emitDocumentEvent('visibilitychange')
+    await tick()
+    calls.length = 0
+    fakeNow += 60000
+    setVisibilityState('visible')
+    emitDocumentEvent('visibilitychange')
+    await waitUntil(() => refreshCalls().length > 0 && listCalls().length > 0 && quotaSubscribeCalls(true).length > 0)
+    tree = render()
+    check('[F21] returning visible resubscribes and force-refreshes only the signed-in Fatiao balance',
+      quotaSubscribeCalls(true).length === 1 && listCalls().length === 1 && refreshCalls().length === 1 &&
+        refreshCalls()[0].id === FATIAOAI_OAUTH_PROVIDER_ID && refreshCalls()[0].all === true &&
+        thirdPartyRefreshCalls().length === 0,
+      JSON.stringify({ quota: quotaCalls(), list: listCalls(), refresh: refreshCalls() }))
+
+    calls.length = 0
+    fakeNow += 6000
+    emitWindowEvent('focus')
+    emitDocumentEvent('visibilitychange')
+    await waitUntil(() => refreshCalls().length > 0)
+    await tick()
+    check('[F21] focus + visibility resume inside the same window dedupes Fatiao balance refresh',
+      refreshCalls().length === 1 && refreshCalls()[0].id === FATIAOAI_OAUTH_PROVIDER_ID &&
+        listCalls().length === 1 && thirdPartyRefreshCalls().length === 0,
+      JSON.stringify({ quota: quotaCalls(), list: listCalls(), refresh: refreshCalls() }))
+
+    // Signed-out Fatiao: focus refreshes list + snapshot but never probes providers.
+    providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' }]
+    quotasMap = {}
+    Runtime.reset()
+    calls.length = 0
+    tree = await mount()
+    calls.length = 0
+    fakeNow += 60000
+    emitWindowEvent('focus')
+    await waitUntil(() => listCalls().length > 0 && quotaCalls().length > 0)
+    await tick()
+    check('[F21] focus with Fatiao signed out never force-probes any provider',
+      listCalls().length === 1 && quotaCalls().length === 1 && refreshCalls().length === 0,
+      JSON.stringify({ list: listCalls(), quota: quotaCalls(), refresh: refreshCalls() }))
+
+    // Fatiao login success refreshes the list/snapshot and forces the Fatiao balance.
+    providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: false, status: 'signed_out' }]
+    quotasMap = {}
+    window.api.modelAuthOAuthLogin = async (providerId, opts) => {
+      calls.push({ method: 'modelAuthOAuthLogin', providerId, options: opts })
+      providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
+      return { ok: true }
+    }
+    Runtime.reset()
+    calls.length = 0
+    Runtime.begin()
+    walk(OAuthProvidersSection({ initialLoginIntent: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, nonce: 31 }, onConsumeLoginIntent: () => {} }))
+    await Runtime.flush()
+    tree = render()
+    const googleLoginBtn = elements(tree).find((n) => n.props?.['data-ft-oauth-fatiao-google'] === '1')
+    googleLoginBtn?.props?.onClick()
+    await waitUntil(() => calls.some((c) => c.method === 'modelAuthOAuthLogin') && refreshCalls().length > 0)
+    tree = render()
+    check('[F21] Fatiao login success refreshes list + forces only the Fatiao balance',
+      calls.some((c) => c.method === 'modelAuthOAuthLogin' && c.providerId === FATIAOAI_OAUTH_PROVIDER_ID) &&
+        listCalls().length >= 1 && refreshCalls().some((c) => c.id === FATIAOAI_OAUTH_PROVIDER_ID && c.all === true) &&
+        thirdPartyRefreshCalls().length === 0,
+      JSON.stringify({ list: listCalls(), quota: quotaCalls(), refresh: refreshCalls() }))
+    window.api.modelAuthOAuthLogin = realLogin
+
+    // Fatiao logout refreshes list + snapshot, without force-probing anyone.
+    providersList = [
+      { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' },
+      { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
+    ]
+    quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(3, '$3.00')] } }
+    window.api.modelAuthOAuthLogout = async (id) => {
+      calls.push({ method: 'logout', id })
+      providersList = providersList.filter((p) => p.providerId !== id)
+      delete quotasMap[id]
+      return { ok: true }
+    }
+    Runtime.reset()
+    calls.length = 0
+    tree = await mount()
+    calls.length = 0
+    fakeNow += 60000
+    const fatiaoRowForLogout = elements(tree).find((n) => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID)
+    const logoutBtn = elements(fatiaoRowForLogout ? walk(fatiaoRowForLogout) : [])
+      .find((n) => n.type === 'button' && texts(walk(n)).join('').trim() === t('en', 'oauth.actions.signout'))
+    logoutBtn?.props?.onClick()
+    await waitUntil(() => calls.some((c) => c.method === 'logout') && listCalls().length > 0 && quotaCalls().length > 0)
+    tree = render()
+    check('[F21] Fatiao logout refreshes list + snapshot without force-probing providers',
+      calls.some((c) => c.method === 'logout' && c.id === FATIAOAI_OAUTH_PROVIDER_ID) &&
+        listCalls().length >= 1 && quotaCalls().length >= 1 && refreshCalls().length === 0 &&
+        byProp(tree, 'data-ft-oauth-row', FATIAOAI_OAUTH_PROVIDER_ID).length === 0,
+      JSON.stringify({ list: listCalls(), quota: quotaCalls(), refresh: refreshCalls() }))
+    window.api.modelAuthOAuthLogout = realLogout
+
+    // Mounting while the document is hidden reads cached data without opening
+    // the host's 60s quota-polling subscription; becoming visible subscribes.
+    setVisibilityState('hidden')
+    providersList = [
+      { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' },
+      { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
+    ]
+    quotasMap = {}
+    Runtime.reset()
+    calls.length = 0
+    tree = await mount()
+    await tick()
+    check('[F21] hidden mount does not open host quota polling subscription',
+      quotaSubscribeCalls(true).length === 0,
+      JSON.stringify({ quota: quotaCalls() }))
+    calls.length = 0
+    setVisibilityState('visible')
+    emitDocumentEvent('visibilitychange')
+    await waitUntil(() => quotaSubscribeCalls(true).length > 0)
+    check('[F21] becoming visible from a hidden mount subscribes host quota polling',
+      quotaSubscribeCalls(true).length >= 1,
+      JSON.stringify({ quota: quotaCalls() }))
+    Runtime.reset()
+    await tick()
+    setVisibilityState('visible')
+
+    // Redemption / top-up completion force-refreshes Fatiao balance and ignores
+    // an older in-flight snapshot read that resolves afterwards.
+    providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
+    const oldBalanceQuotas = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(1, '$1.00')] } }
+    const newBalanceQuotas = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(9, '$9.00')] } }
+    quotasMap = newBalanceQuotas
+    let resolveOldRead = null
+    let quotaReadCount = 0
+    window.api.modelAuthOAuthQuotas = (subscribe) => {
+      calls.push({ method: 'quotas', subscribe })
+      quotaReadCount++
+      if (quotaReadCount === 1) {
+        return new Promise((resolve) => {
+          resolveOldRead = () => resolve({ ok: true, value: { quotas: oldBalanceQuotas } })
+        })
+      }
+      return Promise.resolve({ ok: true, value: { quotas: quotasMap } })
+    }
+    window.api.modelAuthOAuthRefreshQuota = async (id, all) => {
+      calls.push({ method: 'refresh', id, all })
+      if (id === FATIAOAI_OAUTH_PROVIDER_ID) quotasMap = newBalanceQuotas
+      return { ok: true, value: { quotas: quotasMap } }
+    }
+    Runtime.reset()
+    calls.length = 0
+    Runtime.begin()
+    walk(OAuthProvidersSection({ initialTopupIntent: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, nonce: 77 }, onConsumeTopupIntent: () => {} }))
+    await Runtime.flush()
+    await tick()
+    tree = render()
+    const topupModal = elements(tree).find((n) => n.type === FatiaoTopupModal)
+    await topupModal?.props?.onCompleted?.()
+    await tick()
+    resolveOldRead?.()
+    await tick()
+    tree = render()
+    check('[F21] redemption refresh forces Fatiao balance and a stale old snapshot read cannot overwrite it',
+      refreshCalls().some((c) => c.id === FATIAOAI_OAUTH_PROVIDER_ID && c.all === true) &&
+        thirdPartyRefreshCalls().length === 0 &&
+        listCalls().length >= 1 &&
+        texts(walk(fatiaoBalance() ?? { children: [] })).join('') === formatUsdAmount('9.00'),
+      JSON.stringify({ refresh: refreshCalls(), balance: fatiaoBalance() ? texts(walk(fatiaoBalance())).join('') : null, quotaCount: quotaReadCount }))
+
+    window.api.modelAuthListOAuthProviders = realList
+    window.api.modelAuthOAuthQuotas = realQuotas
+    window.api.modelAuthOAuthRefreshQuota = realRefresh
+  } finally {
+    window.api.modelAuthListOAuthProviders = realList
+    window.api.modelAuthOAuthQuotas = realQuotas
+    window.api.modelAuthOAuthRefreshQuota = realRefresh
+    window.api.modelAuthOAuthLogout = realLogout
+    window.api.modelAuthOAuthLogin = realLogin
+    Runtime.reset()
+    Date.now = realNow
+    setVisibilityState('visible')
+    providersList = []
+    quotasMap = {}
+    sharingSnapshot = null
+    setLocale('en')
+  }
 }
 
 console.log('\n=== SUMMARY ===')

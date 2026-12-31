@@ -454,12 +454,22 @@ expectRed('C20 expand ok:false treated as success', mutate(searchPanel, 'if (!r.
 
 function c20OAuthFailures(src = oauthSection) {
   const failures = []
-  if (countOf(src, 'resObj?.ok === false') < 2) {
-    failures.push('single-row refreshes no longer check res?.ok === false')
+  // New spec: only third-party rows keep a manual refresh. The header
+  // refresh-all and the FatiaoAI row refresh were removed in favour of the
+  // section's foreground auto refresh / resume Fatiao balance helper.
+  if (countOf(src, 'resObj?.ok === false') !== 1) {
+    failures.push('the remaining third-party row refresh must check res?.ok === false exactly once')
   }
-  const blocks = src.match(/const res = await window\.api\.modelAuthOAuthRefreshQuota\((?:row\.id!|FATIAOAI_OAUTH_PROVIDER_ID), true\)\s*\n\s*const resObj[\s\S]{0,1600}?await fetchProviders\(\)/g) ?? []
-  if (blocks.length < 2) {
-    failures.push(`expected both single-row refresh handlers to await fetchProviders, found ${blocks.length}`)
+  if (src.includes('data-ft-oauth-refresh-all')) {
+    failures.push('the header refresh-all button is back')
+  }
+  const refreshCallSites = countOf(src, 'window.api.modelAuthOAuthRefreshQuota(')
+  if (refreshCallSites !== 2) {
+    failures.push(`expected exactly 2 refresh call sites (third-party row + Fatiao balance helper), found ${refreshCallSites}`)
+  }
+  const blocks = src.match(/const res = await window\.api\.modelAuthOAuthRefreshQuota\((?:row\.id!|FATIAOAI_OAUTH_PROVIDER_ID), true\)\s*\n\s*const resObj[\s\S]{0,2600}?await fetchProviders\(\)/g) ?? []
+  if (blocks.length !== 1) {
+    failures.push(`expected only the third-party row refresh handler to await fetchProviders, found ${blocks.length}`)
   }
   for (const block of blocks) {
     const errAt = block.indexOf('if (resObj?.ok === false)')
@@ -469,7 +479,7 @@ function c20OAuthFailures(src = oauthSection) {
     if (!(errAt >= 0 && elseAt > errAt && coolAt > elseAt && fetchAt > coolAt)) {
       failures.push('single-row refresh sets cooldown outside the success branch or skips fetchProviders')
     }
-    if (!/if \(resObj\?\.ok === false\) \{\s*\n\s*setRefreshError\(/.test(block)) {
+    if (!/if \(resObj\?\.ok === false\) \{\s*\n\s*if \(mountedRef\.current\) setRefreshError\(/.test(block)) {
       failures.push('single-row refresh failure no longer surfaces refreshError')
     }
   }
