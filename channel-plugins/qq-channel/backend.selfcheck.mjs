@@ -107,7 +107,7 @@ try {
       parsed = parsePluginManifest(raw)
       assert.equal(parsed.id, 'qq-channel')
       assert.equal(parsed.api, 2)
-      assert.equal(parsed.version, '1.0.1')
+      assert.equal(parsed.version, '1.0.0')
       assert.ok(parsed.name.length <= 80)
       assert.ok(parsed.nameEn.length <= 80)
       assert.ok(parsed.description.length <= 400)

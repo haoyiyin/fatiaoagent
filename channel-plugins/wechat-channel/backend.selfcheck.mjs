@@ -90,7 +90,7 @@ await check('plugin.json parses under the host strict parsePluginManifest', asyn
   const parsed = parsePluginManifest(raw);
   assert.equal(parsed.id, 'wechat-channel');
   assert.equal(parsed.api, 2);
-  assert.equal(parsed.version, '1.0.1');
+  assert.equal(parsed.version, '1.0.0');
   assert.ok(parsed.name.length <= 80, 'name > 80 chars');
   assert.ok(parsed.nameEn.length <= 80, 'nameEn > 80 chars');
   assert.ok(parsed.description.length <= 400, 'description > 400 chars');
