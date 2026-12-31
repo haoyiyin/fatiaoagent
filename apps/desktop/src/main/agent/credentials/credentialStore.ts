@@ -39,7 +39,7 @@ import { legacyCredentialFor, legacyReferenceProviderIds, removeLegacyReference 
 
 /** Durable layer; every method is synchronous (see encryptedStore.ts). */
 export type CredentialPersistence = {
-  read: (providerId: string) => Credential | undefined
+  read: (providerId: string, opts?: { strictRead?: boolean }) => Credential | undefined
   list: () => Array<{ providerId: string; type: Credential['type'] }>
   write: (providerId: string, credential: Credential) => void
   remove: (providerId: string) => void
@@ -49,7 +49,7 @@ export type CredentialPersistence = {
  *  auth.json reference fallback layered underneath (see legacyAuthJson.ts). */
 export function encryptedPersistence(root: string): CredentialPersistence {
   return {
-    read: (providerId) => readCredentialSync(root, providerId) ?? legacyCredentialFor(root, providerId),
+    read: (providerId, opts) => readCredentialSync(root, providerId, opts) ?? legacyCredentialFor(root, providerId),
     list: () => {
       const entries = listStoredEntries(root)
       const seen = new Set(entries.map((e) => e.providerId))
@@ -71,7 +71,17 @@ export function encryptedPersistence(root: string): CredentialPersistence {
   }
 }
 
-export type FatiaoCredentialStore = CredentialStore & {
+/**
+ * Host-facing store type. `CredentialStore` from the SDK declares a
+ * single-argument `read(providerId)`, but this store accepts an optional
+ * `{ strictRead }` second argument (see `effectiveRead`); the host calls it
+ * with that option (e.g. `oauth/index.ts`). Omitting `read` before widening it
+ * keeps the two shapes compatible instead of producing a TS2554 on the call
+ * sites. A one-argument call still satisfies the widened signature, so the
+ * value remains assignable wherever a plain `CredentialStore` is expected.
+ */
+export type FatiaoCredentialStore = Omit<CredentialStore, 'read'> & {
+  read: (providerId: string, opts?: { strictRead?: boolean }) => Promise<Credential | undefined>
   /** In-memory key that shadows disk for this process only (never persisted). */
   setRuntimeApiKey: (providerId: string, apiKey: string) => void
   removeRuntimeApiKey: (providerId: string) => void
@@ -102,17 +112,17 @@ export function createCredentialStoreWith(persist: CredentialPersistence): Fatia
     return next
   }
 
-  function effectiveRead(providerId: string): Credential | undefined {
+  function effectiveRead(providerId: string, opts?: { strictRead?: boolean }): Credential | undefined {
     const override = overrides.get(providerId)
     if (override) return { type: 'api_key', key: override }
-    return persist.read(providerId)
+    return persist.read(providerId, opts)
   }
 
   return {
     persistence: persist,
 
-    async read(providerId: string): Promise<Credential | undefined> {
-      return effectiveRead(providerId)
+    async read(providerId: string, opts?: { strictRead?: boolean }): Promise<Credential | undefined> {
+      return effectiveRead(providerId, opts)
     },
 
     async list(): Promise<readonly CredentialInfo[]> {

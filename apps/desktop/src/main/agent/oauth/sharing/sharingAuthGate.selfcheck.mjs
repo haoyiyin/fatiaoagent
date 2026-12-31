@@ -291,4 +291,248 @@ await withFixture({ listProviders: async () => [signedIn('deepseek-oauth')] }, a
   eq(wsState.opened, 0, 'racing logout opens no WS')
 })
 
+
+// 9) Live OAuth gate closes bypasses after an unavailable auth check:
+//    status refresh, suspend resume, pause/unpause and remote enable must not
+//    send sync({enabled:true}) or open a WebSocket.
+await withFixture({ enabled: true, listProviders: async () => { throw new Error('credential store locked') } }, async ({ mgr, getSettings, syncBodies, wsState }) => {
+  await mgr.reconcileAndConnect()
+  eq(getSettings().enabled, true, 'unavailable startup keeps persisted enabled flag')
+  ok(mgr.lastError, 'unavailable startup records sanitized lastError')
+  await mgr.getStatus({ refresh: true })
+  await mgr.resumeFromSuspend()
+  await new Promise((r) => setTimeout(r, 10))
+  await mgr.setProviderPaused('deepseek-oauth', true)
+  let unpauseErr
+  try { await mgr.setProviderPaused('deepseek-oauth', false) } catch (e) { unpauseErr = e }
+  ok(unpauseErr, 'unpause rejects while auth is unavailable even if master was enabled')
+  const nextVersion = (getSettings().configVersion ?? 0) + 1
+  await mgr.applyRemoteDesiredConfig(nextVersion, {
+    enabled: true,
+    pausedProviders: {},
+    excludedModels: {},
+    providerLimits: {},
+  })
+  eq(syncBodies.filter((b) => b.enabled === true).length, 0, 'unavailable auth sends zero enabled syncs across all entry points')
+  eq(wsState.opened, 0, 'unavailable auth opens zero WebSockets across all entry points')
+})
+
+// 10) applyRemoteDesiredConfigNow TOCTOU: logout of the last third-party OAuth
+//     or concurrent setEnabled(false) while the auth probe is suspended must
+//     never persist enabled:true, sync enabled:true, or open a WebSocket.
+for (const raceMode of ['local-off', 'logout']) {
+  for (const probeResult of ['ok', 'unavailable']) {
+    await withFixture({ listProviders: async () => [signedIn('deepseek-oauth')] }, async ({ mgr, getSettings, syncBodies, wsState }) => {
+      let providers = [signedIn('deepseek-oauth')]
+      let releaseProbe
+      const probeGate = new Promise((r) => { releaseProbe = r })
+      let probeEnteredResolve
+      const probeEntered = new Promise((r) => { probeEnteredResolve = r })
+      let probeCalls = 0
+      mgr.deps.listProviders = async () => {
+        probeCalls += 1
+        if (probeCalls === 1) {
+          probeEnteredResolve()
+          await probeGate
+          if (probeResult === 'unavailable') throw new Error('credential store locked')
+          return [signedIn('deepseek-oauth')]
+        }
+        return [...providers]
+      }
+      const applyP = mgr.applyRemoteDesiredConfig(1, {
+        enabled: true,
+        pausedProviders: {},
+        excludedModels: {},
+        providerLimits: {},
+      })
+      await probeEntered
+      if (raceMode === 'local-off') {
+        await mgr.setEnabled(false)
+      } else {
+        providers = [signedOut('deepseek-oauth')]
+        mgr.clearProviderRuntimeState('deepseek-oauth')
+        await mgr.resyncProviders()
+      }
+      releaseProbe()
+      await applyP
+      eq(getSettings().enabled, false, `${raceMode}/${probeResult}: local enabled stays false`)
+      eq(syncBodies.filter((b) => b.enabled === true).length, 0, `${raceMode}/${probeResult}: no enabled sync`)
+      eq(wsState.opened, 0, `${raceMode}/${probeResult}: no WebSocket connect`)
+    })
+  }
+}
+
+// 11) Rebuild mappings during quota checks must not bump authEpoch when only
+//     one of seven eligible providers is signed in (would reject valid enable).
+await withFixture({
+  listProviders: async () => [
+    signedIn('deepseek-oauth'),
+    signedOut('chatgpt-api'),
+    signedOut('google-antigravity-acp'),
+    signedOut('omp-pass'),
+    signedOut('grok-oauth'),
+    signedOut('kimi-oauth'),
+    signedOut('minimax-oauth'),
+  ],
+}, async ({ mgr, getSettings }) => {
+  let releaseQuota
+  const quotaGate = new Promise((r) => { releaseQuota = r })
+  let quotaEnteredResolve
+  const quotaEntered = new Promise((r) => { quotaEnteredResolve = r })
+  let quotaCalls = 0
+  mgr.deps.refreshProviderQuota = async (providerId) => {
+    quotaCalls += 1
+    if (quotaCalls === 1) {
+      quotaEnteredResolve()
+      await quotaGate
+    }
+    return {
+      providerId,
+      status: 'ok',
+      source: 'active',
+      windows: [{ id: 'w', name: 'W', used: 0, limit: 100, status: 'ok' }],
+    }
+  }
+  const enableP = mgr.setEnabled(true)
+  await quotaEntered
+  await mgr.rebuildMappings()
+  releaseQuota()
+  let err
+  let st
+  try { st = await enableP } catch (e) { err = e }
+  ok(!err, `concurrent rebuildMappings must not reject enable as auth change: ${err?.message ?? err}`)
+  eq(st?.enabled, true, 'enable succeeds after concurrent rebuildMappings')
+  eq(getSettings().enabled, true, 'enabled persisted after concurrent rebuildMappings')
+})
+
+// 12) setEnabled(true) re-validates after fetchServerStatus/rebuildMappings:
+//     concurrent close or logout after enabled:true was persisted must skip
+//     both sync({enabled:true}) and WS connect.
+for (const raceMode of ['local-off', 'logout']) {
+  let providers = [signedIn('deepseek-oauth')]
+  await withFixture({ listProviders: async () => [...providers] }, async ({ mgr, getSettings, syncBodies, wsState }) => {
+    providers = [signedIn('deepseek-oauth')]
+    let releaseStatus
+    const statusGate = new Promise((r) => { releaseStatus = r })
+    let statusEnteredResolve
+    const statusEntered = new Promise((r) => { statusEnteredResolve = r })
+    let statusCalls = 0
+    const origFetch = mgr.deps.fetchFn
+    mgr.deps.fetchFn = async (url, init) => {
+      if (String(url).includes('/v2/provider/desktop/status') && statusCalls === 0) {
+        statusCalls += 1
+        statusEnteredResolve()
+        await statusGate
+      }
+      return origFetch(url, init)
+    }
+    const enableP = mgr.setEnabled(true)
+    await statusEntered
+    if (raceMode === 'local-off') {
+      await mgr.setEnabled(false)
+    } else {
+      providers = [signedOut('deepseek-oauth')]
+      mgr.clearProviderRuntimeState('deepseek-oauth')
+      await mgr.resyncProviders()
+    }
+    releaseStatus()
+    await enableP
+    eq(getSettings().enabled, false, `${raceMode}: setEnabled(true) race leaves local enabled false`)
+    eq(syncBodies.filter((b) => b.enabled === true).length, 0, `${raceMode}: no enabled sync after persisted-enable race`)
+    eq(wsState.opened, 0, `${raceMode}: no WebSocket after persisted-enable race`)
+  })
+}
+
+// 13) Lazy _sharingManager creation before initOAuthHost must not skip startup reconcile.
+{
+  const oauthIndex = await import('../index.ts')
+  const settingsMod = await import('../../../settings/store.ts')
+  const { createCredentialStore } = await import('../../credentials/credentialStore.ts')
+  const startupRoot = mkdtempSync(join(tmpdir(), 'fatiao-sharing-startup-gate-'))
+  try {
+    settingsMod.setSettingsDataRoot(startupRoot)
+    settingsMod.setSharingSettings({ enabled: false })
+    oauthIndex.configureOAuthHost(startupRoot, {
+      sendEvent: () => {},
+      credentialStore: createCredentialStore(startupRoot),
+    })
+    await oauthIndex.sharingGetStatus()
+    const mgr = oauthIndex.getSharingManager()
+    ok(mgr, 'lazy sharing manager exists before initOAuthHost')
+    let reconcileCalls = 0
+    mgr.reconcileAndConnect = async () => { reconcileCalls += 1 }
+    settingsMod.setSharingSettings({ enabled: true })
+    await oauthIndex.initOAuthHost()
+    eq(reconcileCalls, 1, 'initOAuthHost triggers startup reconcile even if manager was created early')
+  } finally {
+    await oauthIndex.disposeOAuthHost().catch(() => {})
+    rmSync(startupRoot, { recursive: true, force: true })
+  }
+}
+
+
+// 14) connect() must fail closed when listProviders yields an empty eligible
+//     set (an empty listing, or a FatiaoAI-only listing that filters down to
+//     zero third-party providers). With the settings flag still on it must
+//     force sharing off instead of bypassing the gate and opening a WebSocket.
+for (const [label, providers] of [
+  ['empty provider list', []],
+  ['only Fatiao AI OAuth', [signedIn('fatiaoai-oauth', { defaultApi: 'openai-completions' })]],
+]) {
+  await withFixture({ enabled: true, listProviders: async () => providers }, async ({ mgr, getSettings, syncBodies, wsState }) => {
+    const before = getSettings().configVersion ?? 0
+    await mgr.connect()
+    await new Promise((r) => setTimeout(r, 5))
+    eq(getSettings().enabled, false, `${label}: connect() disables sharing instead of bypassing the auth gate`)
+    ok((getSettings().configVersion ?? 0) > before, `${label}: connect() advances configVersion when it force-disables`)
+    eq(syncBodies.filter((b) => b.enabled === true).length, 0, `${label}: connect() sends no enabled sync`)
+    eq(wsState.opened, 0, `${label}: connect() opens no WebSocket`)
+  })
+}
+
+// 15) A remote patch that suspended on the auth probe must not write its now
+//     stale configVersion over a newer local one: setEnabled(false) during the
+//     probe advances local configVersion, and the remote apply has to return
+//     without touching settings — enabled stays false and configVersion is not
+//     rolled back to the remote generation.
+await withFixture({ enabled: false, listProviders: async () => [signedIn('deepseek-oauth')] }, async (fx) => {
+  const { mgr, getSettings, syncBodies, wsState } = fx
+  fx.setSettings({ configVersion: 1 })
+  let releaseProbe
+  const probeGate = new Promise((r) => { releaseProbe = r })
+  let probeEnteredResolve
+  const probeEntered = new Promise((r) => { probeEnteredResolve = r })
+  let probeCalls = 0
+  mgr.deps.listProviders = async () => {
+    probeCalls += 1
+    if (probeCalls === 1) {
+      probeEnteredResolve()
+      await probeGate
+    }
+    return [signedIn('deepseek-oauth')]
+  }
+  const applyP = mgr.applyRemoteDesiredConfig(2, {
+    enabled: true,
+    pausedProviders: {},
+    excludedModels: {},
+    providerLimits: {},
+  })
+  await probeEntered
+  await mgr.setEnabled(false)
+  await mgr.setEnabled(false)
+  ok(
+    (getSettings().configVersion ?? 0) >= 3,
+    'local close advances configVersion past the remote generation while the probe is suspended',
+  )
+  releaseProbe()
+  await applyP
+  eq(getSettings().enabled, false, 'stale remote enable cannot flip local sharing back on')
+  ok(
+    (getSettings().configVersion ?? 0) >= 3,
+    'stale remote patch does not roll configVersion back to its generation',
+  )
+  eq(syncBodies.filter((b) => b.enabled === true).length, 0, 'stale remote patch sends no enabled sync')
+  eq(wsState.opened, 0, 'stale remote patch opens no WebSocket')
+})
+
 console.log(`sharingAuthGate.selfcheck: ${checks} assertions passed`)

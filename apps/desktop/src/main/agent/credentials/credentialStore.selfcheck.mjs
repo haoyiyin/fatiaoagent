@@ -31,7 +31,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { setSecretBackendForTest } from './secretBox'
-import { invalidateEncryptedStoreCache, readCredentialSync } from './encryptedStore.ts'
+import { invalidateEncryptedStoreCache, readCredentialSync, setEncryptedStoreReadHookForTest } from './encryptedStore.ts'
 import { createCredentialStore, createCredentialStoreWith, encryptedPersistence } from './credentialStore.ts'
 
 let checks = 0
@@ -363,6 +363,55 @@ try {
     await injected.modify('x', async () => ({ type: 'api_key', key: 'k' }))
     check('bonus: the store logic is storage-agnostic (injected persistence works)', (await injected.read('x'))?.key === 'k' && memory.get('x').key === 'k')
     check('bonus: encryptedPersistence() is what createCredentialStore wires in', typeof encryptedPersistence(root).read === 'function')
+  }
+
+  // ── (k) strictRead support for unavailable credential checks ──────────────
+  {
+    const strictRoot = mkdtempSync(join(tmpdir(), 'fatiao-cred-store-strict-'))
+    try {
+      const strict = createCredentialStore(strictRoot)
+      await strict.modify('strict-provider', async () => ({ type: 'api_key', key: 'sk-strict' }))
+      invalidateEncryptedStoreCache()
+      setEncryptedStoreReadHookForTest(() => {
+        throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+      })
+      let tolerant
+      try {
+        tolerant = await strict.read('strict-provider')
+      } finally {
+        setEncryptedStoreReadHookForTest(null)
+      }
+      check('(k) default store.read tolerates unreadable credentials.enc', tolerant === undefined)
+      setEncryptedStoreReadHookForTest(() => {
+        throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+      })
+      let threw = false
+      let thrownCode
+      try {
+        await strict.read('strict-provider', { strictRead: true })
+      } catch (err) {
+        threw = true
+        thrownCode = err?.code
+      } finally {
+        setEncryptedStoreReadHookForTest(null)
+      }
+      check('(k) store.read(id, { strictRead: true }) throws the lock error', threw && thrownCode === 'EBUSY')
+      setEncryptedStoreReadHookForTest(() => {
+        throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+      })
+      let persistenceThrew = false
+      try {
+        encryptedPersistence(strictRoot).read('strict-provider', { strictRead: true })
+      } catch {
+        persistenceThrew = true
+      } finally {
+        setEncryptedStoreReadHookForTest(null)
+      }
+      check('(k) encryptedPersistence().read forwards strictRead', persistenceThrew === true)
+    } finally {
+      setEncryptedStoreReadHookForTest(null)
+      rmSync(strictRoot, { recursive: true, force: true })
+    }
   }
 
   // Determinism guard: the fixture file must not have drifted between runs.
