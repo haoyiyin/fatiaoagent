@@ -117,11 +117,18 @@ check('OAuthProvidersSection tracks+clears cooldown timeouts', () => {
   assert.match(oauth, /clearTimeout\(existingTimer\)/)
   assert.match(oauth, /for \(const handle of cooldownTimeoutsRef\.current\.values\(\)\) clearTimeout\(handle\)/)
 })
-check('OAuthProvidersSection RefreshAll guard + seq + error surface', () => {
-  assert.match(oauth, /refreshingAll/)
-  assert.match(oauth, /refreshAllSeqRef/)
+check('OAuthProvidersSection auto refresh replaced the header RefreshAll control', () => {
+  // The header refresh-all button was removed: models + cached balances refresh
+  // through the foreground path (host subscription synced on visibility, Fatiao
+  // wallet on resume), and the per-row third-party refresh keeps its own error
+  // surface (`setRefreshError`) and cooldown.
+  assert.ok(!oauth.includes('refreshingAll'), 'refreshingAll state should be gone')
+  assert.ok(!oauth.includes('refreshAllSeqRef'), 'refreshAllSeqRef should be gone')
+  assert.ok(!oauth.includes('data-ft-oauth-refresh-all'), 'header refresh-all button should be gone')
   assert.match(oauth, /setRefreshError/)
-  assert.match(oauth, /disabled=\{!hasConnectedAccounts \|\| refreshingAll\}/)
+  assert.match(oauth, /refreshModelsAndBalances/)
+  assert.match(oauth, /AUTO_REFRESH_INTERVAL_MS/)
+  assert.match(oauth, /visibilitychange/)
 })
 check('OAuthProvidersSection empty state disables mode toggle, hides legend', () => {
   assert.match(oauth, /disabled=\{!hasConnectedAccounts\}/)
