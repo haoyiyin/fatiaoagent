@@ -54,12 +54,19 @@ const fileCache = new Map<string, FileCacheEntry>()
 type PlainMap = Map<string, Credential>
 const plainCache = new Map<string, PlainMap>()
 
-function stampOf(path: string): string {
+function stampOf(path: string, strictRead?: boolean): string {
   try {
     const st = statSync(path)
     return `${st.mtimeMs}:${st.size}:${st.ino}`
-  } catch {
-    return 'missing'
+  } catch (err) {
+    // Only a genuine ENOENT means "no store yet". Any other stat failure
+    // (ENOTDIR, EACCES, EPERM, EBUSY, EIO …) means "asked and could not
+    // answer": the entry must never be cached and the write path must not
+    // treat it as an empty store it is allowed to replace.
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return 'missing'
+    fileCache.delete(path)
+    if (strictRead === true) throw err
+    return 'unreadable'
   }
 }
 
@@ -131,14 +138,21 @@ function renameWithLockRetry(tmp: string, path: string): void {
 
 /**
  * Whole file, tolerant: missing / bad JSON / bad shape → empty items.
- * Persistent non-ENOENT read/lock errors when `strictRead` is set throw instead
- * (write path must not treat a locked store as empty and wipe other keys).
+ * Persistent non-ENOENT read/lock/stat errors when `strictRead` is set throw
+ * instead (write path must not treat a locked or unreadable store as empty and
+ * wipe other keys).
  * Corrupt JSON still reads as empty even with `strictRead` so a half-written
  * file can be recovered by a subsequent write.
  */
 export function readCredentialsFile(root: string, opts?: { strictRead?: boolean }): CredentialsFile {
   const path = credentialsPath(root)
-  const stamp = stampOf(path)
+  const stamp = stampOf(path, opts?.strictRead)
+  if (stamp === 'unreadable') {
+    // Stat itself failed for a non-ENOENT reason: return empty for the tolerant
+    // boot path but never cache it (a later strict read/write must still fail
+    // closed instead of believing the store is empty).
+    return emptyFile()
+  }
   const hit = fileCache.get(path)
   if (hit && hit.stamp === stamp) return hit.file
   if (stamp === 'missing') {
