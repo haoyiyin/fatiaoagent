@@ -284,6 +284,7 @@ export type MessageKey =
   | 'oauth.sharing.error.accountBanned'
   | 'oauth.sharing.error.quotaUnavailable'
   | 'oauth.sharing.error.noEligibleQuota'
+  | 'oauth.sharing.needThirdPartyLogin'
   | 'oauth.sharing.modalTitle'
   | 'oauth.sharing.available'
   | 'oauth.sharing.pending'
@@ -1064,6 +1065,7 @@ export type MessageKey =
   | 'chat.freeQuota.dismiss'
   | 'chat.freeQuota.title'
   | 'chat.freeQuota.rollingPill'
+  | 'chat.freeQuota.nextReset'
   | 'chat.freeQuota.usedLeft'
   | 'chat.freeQuota.cardsAvailable'
   | 'chat.freeQuota.earliestExpiry'
@@ -1999,6 +2001,7 @@ const zh: Record<MessageKey, string> = {
   'oauth.sharing.error.accountBanned': '无法开启共享：账号已被封禁。',
   'oauth.sharing.error.quotaUnavailable': '无法开启共享：暂时无法读取账号额度。',
   'oauth.sharing.error.noEligibleQuota': '无法开启共享：当前没有可用于共享的额度。',
+  'oauth.sharing.needThirdPartyLogin': '请先登录支持共享的第三方 OAuth 账号',
   'oauth.sharing.modalTitle': '模型共享收益',
   'oauth.sharing.available': '可用收益',
   'oauth.sharing.pending': '已结算总额',
@@ -2780,8 +2783,9 @@ const zh: Record<MessageKey, string> = {
   'chat.freeQuota.copyInvite': '邀请好友得重置卡',
   'chat.freeQuota.inviteCopied': '已复制邀请链接',
   'chat.freeQuota.dismiss': '关闭',
-  'chat.freeQuota.title': '免费模型本周额度',
+  'chat.freeQuota.title': '免费模型周额度',
   'chat.freeQuota.rollingPill': '7天滚动',
+  'chat.freeQuota.nextReset': '下次重置 {time}',
   'chat.freeQuota.usedLeft': '已用 {used}% · 剩余 {left}%',
   'chat.freeQuota.cardsAvailable': '可用重置卡：{count} 张',
   'chat.freeQuota.earliestExpiry': '{date} 到期',
@@ -3726,6 +3730,7 @@ const en: Record<MessageKey, string> = {
   'oauth.sharing.error.accountBanned': 'Cannot enable sharing: this account is banned.',
   'oauth.sharing.error.quotaUnavailable': 'Cannot enable sharing: account quota is temporarily unavailable.',
   'oauth.sharing.error.noEligibleQuota': 'Cannot enable sharing: no eligible quota is available.',
+  'oauth.sharing.needThirdPartyLogin': 'Please sign in to a third-party OAuth account that supports sharing first.',
   'oauth.sharing.modalTitle': 'Model Sharing Earnings',
   'oauth.sharing.available': 'Available earnings',
   'oauth.sharing.pending': 'Total settled',
@@ -4507,6 +4512,7 @@ const en: Record<MessageKey, string> = {
   'chat.freeQuota.dismiss': 'Dismiss',
   'chat.freeQuota.title': 'Free model weekly quota',
   'chat.freeQuota.rollingPill': '7-day rolling',
+  'chat.freeQuota.nextReset': 'Next reset {time}',
   'chat.freeQuota.usedLeft': 'Used {used}% · {left}% left',
   'chat.freeQuota.cardsAvailable': 'Reset cards available: {count}',
   'chat.freeQuota.earliestExpiry': 'Expires {date}',
@@ -5317,12 +5323,12 @@ export function registerLocaleStrings(locale: string, entries: Record<string, st
 // language, and the zh column is what a zh UI has always shown — keeping it also
 // keeps `localeDisplayName('ja') === '日本語'` under the default zh locale, which
 // i18n.selfcheck pins. Every other column is a real translation of the name.
-// The Simplified Chinese row names the `zh` option 简体中文 (never a bare 中文,
-// which reads as the whole Chinese family next to 中文（繁體）).
+// The Simplify/Traditional rows name the zh options 简体中文 / 繁体中文 (bare 中文
+// which reads as the whole Chinese family next to 繁体中文).
 const LOCALE_DISPLAY_NAMES: Record<string, Record<string, string>> = {
   zh: {
     zh: '简体中文',
-    'zh-hant': '中文（繁體）',
+    'zh-hant': '繁体中文',
     en: 'English',
     ja: '日本語',
     ko: '한국어',
@@ -5332,8 +5338,8 @@ const LOCALE_DISPLAY_NAMES: Record<string, Record<string, string>> = {
     es: 'Español',
   },
   'zh-hant': {
-    zh: '中文（簡體）',
-    'zh-hant': '中文（繁體）',
+    zh: '簡體中文',
+    'zh-hant': '繁體中文',
     en: 'English',
     ja: '日文',
     ko: '韓文',
