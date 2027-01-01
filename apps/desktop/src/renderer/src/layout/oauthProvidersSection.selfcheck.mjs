@@ -94,7 +94,7 @@ function defaultSharingSnapshot(overrides = {}) {
       availableUnits: '1234560000',
       minPayoutUnits: '500000000',
       minPayoutUsd: '5.00000000',
-      bscPayoutsEnabled: true,
+      basePayoutsEnabled: true,
       shareBps: 7000,
     },
     payouts: [],
