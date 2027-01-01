@@ -89,12 +89,42 @@ export type OAuthProviderStatus = {
   modelsCount?: number
 }
 
+export type OAuthInputModality = 'text' | 'image' | 'audio' | 'video' | 'pdf'
+
+export const VALID_OAUTH_INPUT_MODALITIES: readonly OAuthInputModality[] = Object.freeze([
+  'text',
+  'image',
+  'audio',
+  'video',
+  'pdf',
+])
+
+/**
+ * Normalize raw modality metadata into the canonical OAuth input modality list.
+ * Accepts an array of strings (case-insensitive, trimmed); unknown values are
+ * dropped and `'text'` is always present in canonical order.
+ */
+export function normalizeOAuthInputModalities(raw: unknown): OAuthInputModality[] {
+  const present = new Set<OAuthInputModality>(['text'])
+  if (Array.isArray(raw)) {
+    for (const value of raw) {
+      if (typeof value !== 'string') continue
+      const normalized = value.trim().toLowerCase()
+      if ((VALID_OAUTH_INPUT_MODALITIES as readonly string[]).includes(normalized)) {
+        present.add(normalized as OAuthInputModality)
+      }
+    }
+  }
+  return VALID_OAUTH_INPUT_MODALITIES.filter((modality) => present.has(modality))
+}
+
 export type OAuthModelDef = {
   id: string
   name: string
   api?: string
   reasoning?: boolean
   input?: ('text' | 'image')[]
+  inputModalities?: OAuthInputModality[]
   contextWindow?: number
   maxTokens?: number
   cost?: {

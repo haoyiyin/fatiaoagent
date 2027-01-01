@@ -5,7 +5,7 @@
  * Zero direct Google HTTP calls allowed anywhere in this file.
  */
 
-import type { OAuthModelDef } from '../types.js'
+import type { OAuthInputModality, OAuthModelDef } from '../types.js'
 import { extractVerificationUrl, inferAcpModelLimits, isRenewalStalledDetail } from '../../acp/acpErrorBanner.js'
 
 export const MIN_AGY_VERSION = '1.6.5' as const
@@ -34,16 +34,26 @@ export const ANTIGRAVITY_THINKING_LEVEL_MAP = Object.freeze({
   max: 'max',
 } as const)
 
+/** Full Phase 1 input modality set: Gemini ACP models accept media, others stay text+image. */
+export function antigravityModelInputModalities(modelId: string): OAuthInputModality[] {
+  const trimmed = typeof modelId === 'string' ? modelId.trim() : ''
+  const slash = trimmed.lastIndexOf('/')
+  const id = slash >= 0 ? trimmed.slice(slash + 1) : trimmed
+  return /^gemini-/i.test(id)
+    ? ['text', 'image', 'audio', 'video', 'pdf']
+    : ['text', 'image']
+}
+
 export const ANTIGRAVITY_FALLBACK_MODELS: readonly OAuthModelDef[] = [
-  { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
-  { id: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
-  { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
-  { id: 'claude-sonnet-5-5-medium', name: 'Claude Sonnet 5.5 (Medium)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 200_000, maxTokens: 64_000 },
-  { id: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 200_000, maxTokens: 64_000 },
-  { id: 'gemini-3-pro-preview', name: 'Gemini 3 Pro (Preview)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
-  { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
-  { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
-  { id: 'gpt-oss-120b', name: 'GPT-OSS 120B', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 131_072, maxTokens: 32_768 },
+  { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], inputModalities: antigravityModelInputModalities('gemini-4-neon-high'), contextWindow: 1_000_000, maxTokens: 65_536 },
+  { id: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], inputModalities: antigravityModelInputModalities('gemini-4-carbon-high'), contextWindow: 1_000_000, maxTokens: 65_536 },
+  { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], inputModalities: antigravityModelInputModalities('gemini-4-hydrogen-medium'), contextWindow: 1_000_000, maxTokens: 65_536 },
+  { id: 'claude-sonnet-5-5-medium', name: 'Claude Sonnet 5.5 (Medium)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], inputModalities: antigravityModelInputModalities('claude-sonnet-5-5-medium'), contextWindow: 200_000, maxTokens: 64_000 },
+  { id: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], inputModalities: antigravityModelInputModalities('claude-opus-5-5-medium'), contextWindow: 200_000, maxTokens: 64_000 },
+  { id: 'gemini-3-pro-preview', name: 'Gemini 3 Pro (Preview)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], inputModalities: antigravityModelInputModalities('gemini-3-pro-preview'), contextWindow: 1_000_000, maxTokens: 65_536 },
+  { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], inputModalities: antigravityModelInputModalities('gemini-2.5-pro'), contextWindow: 1_000_000, maxTokens: 65_536 },
+  { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], inputModalities: antigravityModelInputModalities('gemini-2.5-flash'), contextWindow: 1_000_000, maxTokens: 65_536 },
+  { id: 'gpt-oss-120b', name: 'GPT-OSS 120B', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], inputModalities: antigravityModelInputModalities('gpt-oss-120b'), contextWindow: 131_072, maxTokens: 32_768 },
 ]
 
 export function compareSemver(a: string, b: string): number {
@@ -398,6 +408,7 @@ function modelFromJsonItem(item: unknown): OAuthModelDef | null {
     reasoning: true,
     thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP },
     input: ['text', 'image'],
+    inputModalities: antigravityModelInputModalities(id),
     contextWindow,
     maxTokens,
   }
@@ -419,6 +430,7 @@ function modelFromColumnarLine(line: string): OAuthModelDef | null {
     reasoning: true,
     thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP },
     input: ['text', 'image'],
+    inputModalities: antigravityModelInputModalities(id),
     contextWindow: limits.contextWindow,
     maxTokens: limits.maxTokens,
   }

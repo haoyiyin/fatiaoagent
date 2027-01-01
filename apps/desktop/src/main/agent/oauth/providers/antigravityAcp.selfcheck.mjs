@@ -12,7 +12,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { stripGlogLines, classifyAgyError, parseAntigravityUsageReport, parseAntigravityModelsOutput, ANTIGRAVITY_FALLBACK_MODELS, compareSemver, MIN_AGY_VERSION } from './antigravityUsage.js'
+import { stripGlogLines, classifyAgyError, parseAntigravityUsageReport, parseAntigravityModelsOutput, ANTIGRAVITY_FALLBACK_MODELS, compareSemver, MIN_AGY_VERSION, antigravityModelInputModalities } from './antigravityUsage.js'
 import { createAntigravityAcpAdapter } from './antigravityAcp.ts'
 import { isFallbackModelList } from './shared.ts'
 import { setOAuthCredentialStore } from '../storeRef.ts'
@@ -310,6 +310,34 @@ test('parseAntigravityModelsOutput: rejects error-only output', () => {
   assert.deepStrictEqual(parseAntigravityModelsOutput('Error: not logged in'), [])
   assert.deepStrictEqual(parseAntigravityModelsOutput('Fetching available models...\n'), [])
   assert.deepStrictEqual(parseAntigravityModelsOutput(''), [])
+})
+
+test('input modalities: Gemini models advertise full Phase 1 media, others stay text/image', () => {
+  const full = ['text', 'image', 'audio', 'video', 'pdf']
+  const textImage = ['text', 'image']
+  const parsed = parseAntigravityModelsOutput([
+    'gemini-4-neon-high  Gemini 4 Neon (High)',
+    'gemini-2.5-flash  Gemini 2.5 Flash',
+    'claude-sonnet-5-5-medium  Claude Sonnet 5.5 (Medium)',
+    'gpt-oss-120b  GPT-OSS 120B',
+  ].join('\n'))
+  const byId = Object.fromEntries(parsed.map((m) => [m.id, m]))
+  for (const id of ['gemini-4-neon-high', 'gemini-2.5-flash']) {
+    assert.deepStrictEqual(byId[id]?.input, textImage, `${id} keeps pi-ai input text/image`)
+    assert.deepStrictEqual(byId[id]?.inputModalities, full, `${id} declares full modalities`)
+  }
+  for (const id of ['claude-sonnet-5-5-medium', 'gpt-oss-120b']) {
+    assert.deepStrictEqual(byId[id]?.input, textImage, `${id} keeps pi-ai input text/image`)
+    assert.deepStrictEqual(byId[id]?.inputModalities, textImage, `${id} stays text/image only`)
+  }
+  for (const model of ANTIGRAVITY_FALLBACK_MODELS) {
+    assert.deepStrictEqual(model.input, textImage, `fallback ${model.id} keeps pi-ai input text/image`)
+    const expected = /^gemini-/i.test(model.id) ? full : textImage
+    assert.deepStrictEqual(model.inputModalities, expected, `fallback ${model.id} declares expected modalities`)
+  }
+  assert.deepStrictEqual(antigravityModelInputModalities('google/gemini-2.5-pro'), full)
+  assert.deepStrictEqual(antigravityModelInputModalities('ANTHROPIC/claude-opus-5-5-medium'), textImage)
+  assert.deepStrictEqual(antigravityModelInputModalities('gpt-oss-120b'), textImage)
 })
 
 // === Source guard: ZERO direct HTTP to Google Code Assist undocumented endpoints ===

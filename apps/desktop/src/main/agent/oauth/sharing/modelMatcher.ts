@@ -14,7 +14,8 @@
  * token stream, while `4` vs `46` and `sonnet` vs `opus` stay different.
  */
 import type { NativeApi, SharableModelMapping } from './types'
-import type { OAuthModelDef } from '../types'
+import type { OAuthInputModality, OAuthModelDef } from '../types'
+import { normalizeOAuthInputModalities } from '../types'
 
 export const ELIGIBLE_PROVIDER_IDS: readonly string[] = [
   'chatgpt-api',
@@ -60,6 +61,8 @@ export type SharableCatalogEntry = {
   price?: number | string
   savingsPct?: number
   vendor?: string
+  /** Input modalities advertised by the catalog entry for this model. */
+  modalities?: string[]
 }
 
 function isZeroPriced(entry: SharableCatalogEntry): boolean {
@@ -202,6 +205,26 @@ export function matchSharableModels(
       if (priority === existing.priority && upstreamId >= existing.mapping.upstreamModelId) continue
     }
     const vendor = hit.vendor === 'anthropic' || hit.vendor === 'openai' ? hit.vendor : undefined
+    const modelRecord = typeof m === 'object' && m !== null ? (m as { input?: unknown; inputModalities?: unknown }) : undefined
+    const explicitInputModalities =
+      modelRecord !== undefined && Array.isArray(modelRecord.inputModalities) && modelRecord.inputModalities.length > 0
+    const adapterModalities: OAuthInputModality[] = explicitInputModalities
+      ? normalizeOAuthInputModalities(modelRecord.inputModalities)
+      : modelRecord !== undefined && modelRecord.input !== undefined
+        ? normalizeOAuthInputModalities(modelRecord.input)
+        : (['text', 'image'] as OAuthInputModality[])
+    const catalogModalities = hit.modalities
+    const catalogModalitySet =
+      Array.isArray(catalogModalities) &&
+      catalogModalities.length > 0 &&
+      catalogModalities.every((value): value is string => typeof value === 'string')
+        ? new Set<OAuthInputModality>(normalizeOAuthInputModalities(catalogModalities))
+        : undefined
+    const inputModalities = catalogModalitySet !== undefined
+      ? normalizeOAuthInputModalities(
+          adapterModalities.filter((modality) => catalogModalitySet.has(modality)),
+        )
+      : adapterModalities
     chosen.set(hit.id, {
       priority,
       mapping: {
@@ -210,6 +233,7 @@ export function matchSharableModels(
         adapterId,
         nativeApi: normalizeNativeApi((m as { api?: string }).api, adapterDefaultApi ?? ''),
         ...(vendor ? { vendor } : {}),
+        inputModalities,
       },
     })
   }
