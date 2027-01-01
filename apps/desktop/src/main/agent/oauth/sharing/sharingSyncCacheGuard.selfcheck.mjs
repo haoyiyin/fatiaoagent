@@ -122,7 +122,7 @@ function makeFixture(cfg = {}) {
         calls.push('sync')
         return json({ nodePublicId: 'fpn_test', secret: 'fatiao_node_test', nodeId: 'node-test' })
       }
-      if (u.includes('/api/bsc/payouts')) return json({ payouts: [] })
+      if (u.includes('/api/base/payouts')) return json({ payouts: [] })
       if (u.includes('/v2/provider/gift-cards')) return json({ giftCards: [] })
       return json({})
     },

@@ -157,7 +157,7 @@ function makeFixture(opts = {}) {
       if (u.includes('/v2/provider/desktop/status')) {
         return json({
           sharableModels: ['gpt-5.6', 'deepseek-v4'], shareBps: 8000,
-          earnings: { availableUsd: '0', minPayoutUsd: '1', settledUsd: '0', committedUsd: '0', bscPayoutsEnabled: false },
+          earnings: { availableUsd: '0', minPayoutUsd: '1', settledUsd: '0', committedUsd: '0', basePayoutsEnabled: false, bscPayoutsEnabled: false },
           payouts: [], transfers: [], giftCards: [],
         })
       }

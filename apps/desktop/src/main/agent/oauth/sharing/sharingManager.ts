@@ -263,10 +263,43 @@ export function usdDecimalToUnits(raw: string): string | null {
   return units.toString()
 }
 
+/**
+ * Base payouts settle native USDC, which carries at most 6 decimal places.
+ * Called out separately so `requestPayout` can reject excess precision BEFORE
+ * any HTTP request is issued (the backend answers `E_INVALID_PAYOUT_PRECISION`).
+ */
+export function hasExcessUsdcPrecision(raw: string): boolean {
+  if (typeof raw !== 'string') return false
+  return /^\d+\.\d{7,}$/.test(raw.trim().replace(/^\$/, ''))
+}
+
+/**
+ * Parse a Base USDC decimal string into exact 1e-8 ledger units.
+ *
+ * Strictly rejects anything that is not `digits` or `digits.1-6 digits`, so a
+ * 7th decimal can never be silently truncated or rounded. `'5'` ->
+ * `'500000000'`, `'5.123456'` -> `'512345600'`.
+ */
+export function usdcDecimalToUnits(raw: string): string | null {
+  if (typeof raw !== 'string') return null
+  const s = raw.trim().replace(/^\$/, '')
+  if (!/^\d+(?:\.\d{1,6})?$/.test(s)) return null
+  try {
+    const [whole, fracRaw = ''] = s.split('.')
+    const frac = fracRaw.padEnd(6, '0')
+    return (BigInt(whole) * 100_000_000n + BigInt(frac) * 100n).toString()
+  } catch {
+    return null
+  }
+}
+
 function rec(v: unknown): Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
 }
 function arr(v: unknown): unknown[] { return Array.isArray(v) ? v : [] }
+function hasOwn(o: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(o, key)
+}
 function str(v: unknown): string | undefined {
   return typeof v === 'string' && v.trim() !== '' ? v : undefined
 }
@@ -335,11 +368,29 @@ function parseEmailMeta(payload: unknown): EmailMeta {
 function parsePayoutAddressMeta(payload: unknown): PayoutAddressMeta {
   const root = rec(payload)
   const data = rec(root.data)
-  const src = Object.keys(data).length ? { ...root, ...data } : root
-  const hasAddressKey =
-    Object.prototype.hasOwnProperty.call(src, 'payoutAddress') ||
-    Object.prototype.hasOwnProperty.call(src, 'payout_address')
-  const rawAddress = src.payoutAddress !== undefined ? src.payoutAddress : src.payout_address
+  const src: Record<string, unknown> = Object.keys(data).length ? { ...root, ...data } : root
+  const topLevelAddressKeys = [
+    'payoutAddress',
+    'payout_address',
+    'basePayoutAddress',
+    'base_payout_address',
+  ] as const
+  const nestedAddressKeys = ['basePayoutAddress', 'base_payout_address'] as const
+  const ownKey = topLevelAddressKeys.find((k) => Object.prototype.hasOwnProperty.call(src, k))
+  let hasAddressKey = ownKey !== undefined
+  let rawAddress: unknown
+  if (ownKey !== undefined) {
+    rawAddress = src[ownKey]
+  } else {
+    // ZERO BSC FALLBACK: only the Base-nested address is consulted when the
+    // top level carries no payout address key at all.
+    const earnings = rec(src.earnings)
+    const nestedKey = nestedAddressKeys.find((k) => Object.prototype.hasOwnProperty.call(earnings, k))
+    if (nestedKey !== undefined) {
+      hasAddressKey = true
+      rawAddress = earnings[nestedKey]
+    }
+  }
   const payoutAddress = hasAddressKey
     ? rawAddress === null
       ? null
@@ -512,15 +563,29 @@ function redactGiftCardCodes(input: string): string {
   return input.replace(/FTGC-[A-Za-z0-9-]+/gi, '[REDACTED]')
 }
 
-function parsePayout(v: unknown): FatiaoSharingPayoutItem | null {
+function positiveIntOrUndefined(v: unknown): number | undefined {
+  const n = optNum(v)
+  return n !== undefined && Number.isInteger(n) && n > 0 ? n : undefined
+}
+
+function parsePayout(v: unknown, defaultBaseChainId?: number): FatiaoSharingPayoutItem | null {
   const o = rec(v)
   const id = str(o.id) ?? str(o.payoutId)
   if (!id) return null
+  // Explicit server values win: historical `BSC` / `USDT` rows stay exactly as
+  // returned and are never rewritten to `base` / `USDC`.
+  const asset = str(o.asset) ?? 'USDC'
+  const chain = str(o.chain) ?? 'base'
+  const isBaseChain = chain.trim().toLowerCase() === 'base'
+  const explicitChainId = positiveIntOrUndefined(o.chainId ?? o.chain_id)
+  // NEVER attach the Base chain id to a non-Base chain (e.g. `bsc`).
+  const chainId = explicitChainId ?? (isBaseChain ? positiveIntOrUndefined(defaultBaseChainId) : undefined)
   return {
     id,
     status: str(o.status) ?? '',
-    asset: str(o.asset) ?? 'USDT',
-    chain: str(o.chain) ?? 'BSC',
+    asset,
+    chain,
+    ...(chainId !== undefined ? { chainId } : {}),
     destinationAddress: str(o.destinationAddress ?? o.destination_address ?? o.address) ?? '',
     grossUsd: usdStr(o.grossUsd ?? o.gross_usd ?? o.amountUsd),
     netUsd: usdStr(o.netUsd ?? o.net_usd),
@@ -548,6 +613,8 @@ function parseEarnings(v: unknown): FatiaoSharingEarningsSummary | null {
     (minGiftCardUsd ? usdDecimalToUnits(minGiftCardUsd) ?? undefined : undefined)
   const maxActiveGiftCards = optNum(o.maxActiveGiftCards ?? o.max_active_gift_cards)
   const activeGiftCardCount = optNum(o.activeGiftCardCount ?? o.active_gift_card_count)
+  const payoutChainId = positiveIntOrUndefined(o.payoutChainId ?? o.payout_chain_id ?? o.chainId ?? o.chain_id)
+  const autoApproveMaxRaw = str(o.autoApproveMaxUsdc ?? o.auto_approve_max_usdc)
   return {
     settledUsd: usdStr(o.settledUsd ?? o.settled_usd),
     committedUsd: usdStr(o.committedUsd ?? o.committed_usd),
@@ -555,7 +622,22 @@ function parseEarnings(v: unknown): FatiaoSharingEarningsSummary | null {
     availableUnits: str(o.availableUnits ?? o.available_units) ?? usdDecimalToUnits(availableUsd) ?? '0',
     minPayoutUnits: str(o.minPayoutUnits ?? o.min_payout_units) ?? usdDecimalToUnits(usdStr(o.minPayoutUsd ?? o.min_payout_usd)) ?? '0',
     minPayoutUsd: usdStr(o.minPayoutUsd ?? o.min_payout_usd),
-    bscPayoutsEnabled: o.bscPayoutsEnabled === true || o.bsc_payouts_enabled === true,
+    // Base availability comes ONLY from the Base fields. `bscPayoutsEnabled`
+    // must never be consulted here (a BSC-enabled account is not Base-enabled).
+    basePayoutsEnabled: o.basePayoutsEnabled === true || o.base_payouts_enabled === true,
+    ...(hasOwn(o, 'basePayoutAddress') || hasOwn(o, 'base_payout_address')
+      ? {
+          basePayoutAddress: (() => {
+            const rawAddress = hasOwn(o, 'basePayoutAddress') ? o.basePayoutAddress : o.base_payout_address
+            return rawAddress === null ? null : str(rawAddress) ?? null
+          })(),
+        }
+      : {}),
+    ...(typeof o.bscPayoutsEnabled === 'boolean' || typeof o.bsc_payouts_enabled === 'boolean'
+      ? { bscPayoutsEnabled: o.bscPayoutsEnabled === true || o.bsc_payouts_enabled === true }
+      : {}),
+    ...(payoutChainId !== undefined ? { payoutChainId } : {}),
+    ...(autoApproveMaxRaw !== undefined ? { autoApproveMaxUsdc: autoApproveMaxRaw } : {}),
     shareBps: Math.round(num(o.shareBps ?? o.share_bps)),
     ...(minGiftCardUnits !== undefined ? { minGiftCardUnits } : {}),
     ...(minGiftCardUsd !== undefined ? { minGiftCardUsd } : {}),
@@ -563,12 +645,16 @@ function parseEarnings(v: unknown): FatiaoSharingEarningsSummary | null {
     ...(activeGiftCardCount !== undefined ? { activeGiftCardCount } : {}),
   }
 }
-function parsePayoutList(payload: unknown): FatiaoSharingPayoutItem[] {
-  if (Array.isArray(payload)) return payload.map(parsePayout).filter((x): x is FatiaoSharingPayoutItem => !!x)
+function parsePayoutList(payload: unknown, defaultBaseChainId?: number): FatiaoSharingPayoutItem[] {
+  if (Array.isArray(payload)) return payload.map((x) => parsePayout(x, defaultBaseChainId)).filter((x): x is FatiaoSharingPayoutItem => !!x)
   const root = rec(payload)
   const data = rec(root.data)
   const list = arr(root.payouts ?? root.items ?? data.payouts ?? data.items)
-  return list.map(parsePayout).filter((x): x is FatiaoSharingPayoutItem => !!x)
+  // The summary chain id is only a fallback for rows that omit their own.
+  const resolvedChainId =
+    positiveIntOrUndefined(defaultBaseChainId) ??
+    positiveIntOrUndefined(root.chainId ?? root.chain_id ?? data.chainId ?? data.chain_id)
+  return list.map((x) => parsePayout(x, resolvedChainId)).filter((x): x is FatiaoSharingPayoutItem => !!x)
 }
 function parseStatusPayload(payload: unknown): CachedStatus {
   const root = rec(payload)
@@ -1275,18 +1361,41 @@ export class SharingManager {
       const node = this.extractNodeCred(payload)
       if (node.secret) await this.storeNodeSecret(node.secret, node.nodeId, node.nodePublicId ?? this.canonicalNodePublicId()).catch(() => {})
       try {
-        const payoutRes = await this.apiFetch('/api/bsc/payouts?limit=50', { method: 'GET' })
+        const payoutRes = await this.apiFetch('/api/base/payouts?limit=50', { method: 'GET' })
         if (payoutRes.ok) {
           const payoutPayload = await payoutRes.json().catch(() => null)
           if (payoutPayload) {
             const payoutMeta = parsePayoutAddressMeta(payoutPayload)
             const emailMeta = parseEmailMeta(payoutPayload)
+            const summaryRoot = rec(payoutPayload)
+            const summaryData = rec(summaryRoot.data)
+            const summarySrc: Record<string, unknown> = Object.keys(summaryData).length
+              ? { ...summaryRoot, ...summaryData }
+              : summaryRoot
+            const summaryChainId = positiveIntOrUndefined(
+              summarySrc.chainId ?? summarySrc.chain_id,
+            )
+            const summaryAutoApproveMax = str(
+              summarySrc.autoApproveMaxUsdc ?? summarySrc.auto_approve_max_usdc,
+            )
+            const hasSummaryBaseEnabled =
+              typeof summarySrc.basePayoutsEnabled === 'boolean' ||
+              typeof summarySrc.base_payouts_enabled === 'boolean'
+            const summaryBaseEnabled =
+              summarySrc.basePayoutsEnabled === true || summarySrc.base_payouts_enabled === true
+            const summaryMinUnits = str(
+              summarySrc.minPayoutUnits ??
+                summarySrc.min_payout_units ??
+                summarySrc.minimumGrossUnits ??
+                summarySrc.minimum_gross_units,
+            )
+            const summaryMinUsd = str(summarySrc.minPayoutUsd ?? summarySrc.min_payout_usd)
             const base = this.cached ?? next
             const boundEmail =
               emailMeta.boundEmail !== undefined ? emailMeta.boundEmail : base.boundEmail ?? null
-            this.cached = {
+            const merged: CachedStatus = {
               ...base,
-              payouts: parsePayoutList(payoutPayload),
+              payouts: parsePayoutList(payoutPayload, summaryChainId),
               payoutAddress:
                 payoutMeta.payoutAddress !== undefined
                   ? payoutMeta.payoutAddress
@@ -1301,6 +1410,32 @@ export class SharingManager {
                   ? emailMeta.emailBound
                   : base.emailBound === true || Boolean(boundEmail),
             }
+            if (base.earnings) {
+              const current = base.earnings
+              const nextChainId = summaryChainId ?? base.earnings.payoutChainId
+              const nextAutoApprove = summaryAutoApproveMax ?? base.earnings.autoApproveMaxUsdc
+              const fillsMin =
+                (!base.earnings.minPayoutUnits || base.earnings.minPayoutUnits === '0') &&
+                !!summaryMinUnits
+              merged.earnings = {
+                ...current,
+                basePayoutsEnabled: hasSummaryBaseEnabled
+                  ? summaryBaseEnabled
+                  : current.basePayoutsEnabled,
+                ...(payoutMeta.payoutAddress !== undefined
+                  ? { basePayoutAddress: payoutMeta.payoutAddress }
+                  : {}),
+                ...(nextChainId !== undefined ? { payoutChainId: nextChainId } : {}),
+                ...(nextAutoApprove !== undefined ? { autoApproveMaxUsdc: nextAutoApprove } : {}),
+                ...(fillsMin
+                  ? {
+                      minPayoutUnits: summaryMinUnits,
+                      ...(summaryMinUsd !== undefined ? { minPayoutUsd: summaryMinUsd } : {}),
+                    }
+                  : {}),
+              }
+            }
+            this.cached = merged
           }
         } else {
           await payoutRes.body?.cancel().catch(() => {})
@@ -5024,7 +5159,7 @@ export class SharingManager {
     const body: Record<string, unknown> = {}
     if (email) body.email = email
     if (destinationAddress) body.destination_address = destinationAddress
-    const res = await this.apiFetch('/api/bsc/payout-address/code', {
+    const res = await this.apiFetch('/api/base/payout-address/code', {
       method: 'POST',
       body: JSON.stringify(body),
     })
@@ -5045,7 +5180,7 @@ export class SharingManager {
     const code = (params.code ?? '').trim()
     if (!code) throw new Error('code is required')
     const email = (params.email ?? '').trim()
-    const res = await this.apiFetch('/api/bsc/payout-address', {
+    const res = await this.apiFetch('/api/base/payout-address', {
       method: 'PUT',
       body: JSON.stringify({ destination_address: destinationAddress, code, ...(email ? { email } : {}) }),
     })
@@ -5079,7 +5214,12 @@ export class SharingManager {
   }
 
   async requestPayout(params: { amountUsd: string; destinationAddress?: string; idempotencyKey?: string }): Promise<{ payout: FatiaoSharingPayoutItem; replayed: boolean; status: FatiaoSharingStatusSnapshot }> {
-    const units = usdDecimalToUnits(params.amountUsd)
+    // Base USDC carries 6 decimal places; reject excess precision BEFORE any
+    // HTTP request so the backend guardrail is never hit by the desktop.
+    if (hasExcessUsdcPrecision(params.amountUsd)) {
+      throw new Error('E_INVALID_PAYOUT_PRECISION: Base USDC payout amount must have at most 6 decimal places')
+    }
+    const units = usdcDecimalToUnits(params.amountUsd)
     if (!units || units === '0') throw new Error('Invalid payout amount')
     const destinationAddress = (params.destinationAddress ?? this.cached?.payoutAddress ?? '').trim()
     const idempotencyKey = params.idempotencyKey?.trim() || randomUUID()
@@ -5088,7 +5228,7 @@ export class SharingManager {
       idempotency_key: idempotencyKey,
       ...(destinationAddress ? { destination_address: destinationAddress } : {}),
     }
-    const res = await this.apiFetch('/api/bsc/payouts', {
+    const res = await this.apiFetch('/api/base/payouts', {
       method: 'POST',
       body: JSON.stringify(body),
     })
@@ -5096,7 +5236,21 @@ export class SharingManager {
     if (!res.ok) throw new Error(extractApiError(payload, `payout failed: ${res.status}`))
     const root = rec(payload); const data = rec(root.data)
     const payoutRaw = root.payout ?? data.payout ?? payload
-    const payout = parsePayout(payoutRaw) ?? { id: str(rec(payoutRaw).id) ?? idempotencyKey, status: 'pending', asset: 'USDT', chain: 'BSC', destinationAddress, grossUsd: params.amountUsd, netUsd: params.amountUsd, txHash: null, failureReason: null, createdAt: '', completedAt: null }
+    const chainId = this.cached?.earnings?.payoutChainId
+    const payout = parsePayout(payoutRaw, chainId) ?? {
+      id: str(rec(payoutRaw).id) ?? idempotencyKey,
+      status: 'queued',
+      asset: 'USDC',
+      chain: 'base',
+      ...(typeof chainId === 'number' ? { chainId } : {}),
+      destinationAddress,
+      grossUsd: params.amountUsd,
+      netUsd: params.amountUsd,
+      txHash: null,
+      failureReason: null,
+      createdAt: '',
+      completedAt: null,
+    }
     const replayed = root.replayed === true || data.replayed === true
     const status = await this.getStatus({ refresh: true })
     this.emit(status)
