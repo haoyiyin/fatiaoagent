@@ -5,8 +5,18 @@
  * No electron imports: this module is transitively bundled into agentWorker.js.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync
+} from 'node:fs';
+import { join, resolve } from 'node:path';
 
 export type AcpPromptBlock =
   | { type: 'text'; text: string }
@@ -22,6 +32,8 @@ export const MAX_ACP_IMAGE_BYTES = 20 * 1024 * 1024;
 export const MAX_ACP_TEXT_DOCUMENT_BYTES = 2 * 1024 * 1024;
 export const MAX_ACP_STAGED_MEDIA_BYTES = 25 * 1024 * 1024;
 export const MAX_ACP_TURN_STAGED_MEDIA_BYTES = 30 * 1024 * 1024;
+export const DEFAULT_ACP_ATTACHMENTS_DIR_MAX_BYTES = 64 * 1024 * 1024;
+export const DEFAULT_ACP_ATTACHMENTS_DIR_MAX_FILES = 32;
 
 export type ExtractedStagedMedia = {
   kind: 'pdf' | 'audio' | 'video';
@@ -408,6 +420,8 @@ function stagedAudioExtension(mediaType: string): string {
       return 'aac';
     case 'audio/webm':
       return 'webm';
+    case 'audio/opus':
+      return 'opus';
     default:
       break;
   }
@@ -426,7 +440,18 @@ function stagedVideoExtension(mediaType: string): string {
     case 'video/x-matroska':
       return 'mkv';
     case 'video/x-msvideo':
+    case 'video/avi':
       return 'avi';
+    case 'video/mpeg':
+      return 'mpeg';
+    case 'video/3gpp':
+      return '3gp';
+    case 'video/wmv':
+      return 'wmv';
+    case 'video/flv':
+      return 'flv';
+    case 'video/ogg':
+      return 'ogg';
     default:
       break;
   }
@@ -466,6 +491,8 @@ function resolveInputAudioFormat(format: unknown): { mediaType: string; ext: str
   if (normalized === 'flac') return { mediaType: 'audio/flac', ext: 'flac' };
   if (normalized === 'aac') return { mediaType: 'audio/aac', ext: 'aac' };
   if (normalized === 'webm') return { mediaType: 'audio/webm', ext: 'webm' };
+  if (normalized === 'opus') return { mediaType: 'audio/opus', ext: 'opus' };
+  if (normalized === 'pcm16') return { mediaType: 'audio/pcm', ext: 'pcm' };
   if (/^[a-z0-9]{1,12}$/.test(normalized)) {
     return { mediaType: `audio/${normalized}`, ext: normalized };
   }
@@ -482,11 +509,16 @@ function inferStagedMediaTypeFromFilename(filename: unknown): string {
   if (lower.endsWith('.flac')) return 'audio/flac';
   if (lower.endsWith('.m4a')) return 'audio/mp4';
   if (lower.endsWith('.aac')) return 'audio/aac';
+  if (lower.endsWith('.opus')) return 'audio/opus';
   if (lower.endsWith('.mp4')) return 'video/mp4';
   if (lower.endsWith('.webm')) return 'video/webm';
   if (lower.endsWith('.mov')) return 'video/quicktime';
   if (lower.endsWith('.mkv')) return 'video/x-matroska';
   if (lower.endsWith('.avi')) return 'video/x-msvideo';
+  if (lower.endsWith('.mpeg') || lower.endsWith('.mpg')) return 'video/mpeg';
+  if (lower.endsWith('.3gp')) return 'video/3gpp';
+  if (lower.endsWith('.wmv')) return 'video/wmv';
+  if (lower.endsWith('.flv')) return 'video/flv';
   return '';
 }
 
@@ -519,6 +551,30 @@ function makeStagedMediaFromSplit(
   };
 }
 
+
+function videoUrlPartInfo(part: any): { url: string | undefined; declared: unknown } {
+  const raw = part?.video_url !== undefined ? part.video_url : part;
+  if (typeof raw === 'string') {
+    return { url: raw, declared: part?.mime_type ?? part?.media_type };
+  }
+  if (raw && typeof raw === 'object') {
+    const url =
+      typeof raw.url === 'string'
+        ? raw.url
+        : typeof part?.url === 'string'
+          ? part.url
+          : undefined;
+    return {
+      url,
+      declared: raw.mime_type ?? raw.media_type ?? part?.mime_type ?? part?.media_type
+    };
+  }
+  return {
+    url: typeof part?.url === 'string' ? part.url : undefined,
+    declared: part?.mime_type ?? part?.media_type
+  };
+}
+
 function parseStagedMediaPart(part: any): ExtractedStagedMedia | null {
   if (!part || typeof part !== 'object') return null;
   const type = part.type;
@@ -534,6 +590,25 @@ function parseStagedMediaPart(part: any): ExtractedStagedMedia | null {
     const mediaType = declared || normalizeMediaType(split.mediaType);
     if (mediaType !== 'application/pdf') return null;
     return makeStagedMediaFromSplit('pdf', mediaType, 'pdf', stagedMediaTitle(part), split);
+  }
+
+  if (type === 'video_url') {
+    const info = videoUrlPartInfo(part);
+    if (typeof info.url !== 'string') return null;
+    const split = splitBase64Input(info.url);
+    if (!split.ok) return null;
+    const declared = normalizeMediaType(info.declared);
+    const mediaType = declared || normalizeMediaType(split.mediaType);
+    if (!mediaType.startsWith('video/')) return null;
+    const resolved = resolveStagedMediaFromMime(mediaType);
+    if (!resolved || resolved.kind !== 'video') return null;
+    return makeStagedMediaFromSplit(
+      'video',
+      mediaType,
+      resolved.ext,
+      stagedMediaTitle(part),
+      split
+    );
   }
 
   if (type === 'audio' || type === 'video') {
@@ -573,7 +648,7 @@ function parseStagedMediaPart(part: any): ExtractedStagedMedia | null {
     );
   }
 
-  if (type === 'file') {
+  if (type === 'file' || type === 'input_file') {
     const file = part.file && typeof part.file === 'object' ? part.file : part;
     const filename =
       (typeof file.filename === 'string' && file.filename) ||
@@ -669,7 +744,14 @@ export function stageAcpMessageMedia(
       };
     }
     const filePath = join(opts.attachmentsDir, `${item.sha256}.${item.ext}`);
-    if (!existsSync(filePath)) {
+    if (existsSync(filePath)) {
+      try {
+        const now = new Date();
+        utimesSync(filePath, now, now);
+      } catch {
+        // Best-effort cache-hit touch so reused attachments stay hot for pruning.
+      }
+    } else {
       mkdirSync(opts.attachmentsDir, { recursive: true, mode: 0o700 });
       const partPath = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.part`;
       try {
@@ -702,6 +784,130 @@ export function stageAcpMessageMedia(
     bytesStaged,
     omittedCount
   };
+}
+
+
+const STAGED_ATTACHMENT_FILE_PATTERN = /^[0-9a-f]{64}\.[a-z0-9]{1,12}$/;
+const STALE_ATTACHMENT_PART_MAX_AGE_MS = 60_000;
+
+export type PruneStagedAttachmentsDirOptions = {
+  keepPaths?: Iterable<string>;
+  maxBytes?: number;
+  maxFiles?: number;
+};
+
+export type PruneStagedAttachmentsDirResult = {
+  removedFiles: number;
+  removedBytes: number;
+  remainingBytes: number;
+  remainingFiles: number;
+};
+
+export function pruneStagedAttachmentsDir(
+  attachmentsDir: string,
+  opts?: PruneStagedAttachmentsDirOptions
+): PruneStagedAttachmentsDirResult {
+  const empty = { removedFiles: 0, removedBytes: 0, remainingBytes: 0, remainingFiles: 0 };
+  if (typeof attachmentsDir !== 'string' || attachmentsDir.trim().length === 0) return empty;
+  const maxBytes = nonNegativeInteger(opts?.maxBytes, DEFAULT_ACP_ATTACHMENTS_DIR_MAX_BYTES);
+  const maxFiles = nonNegativeInteger(opts?.maxFiles, DEFAULT_ACP_ATTACHMENTS_DIR_MAX_FILES);
+  const keepPaths = new Set<string>();
+  if (opts?.keepPaths) {
+    for (const value of opts.keepPaths) {
+      if (typeof value === 'string' && value.length > 0) keepPaths.add(resolve(value));
+    }
+  }
+  try {
+    if (!statSync(attachmentsDir).isDirectory()) return empty;
+  } catch {
+    return empty;
+  }
+
+  let entries;
+  try {
+    entries = readdirSync(attachmentsDir, { withFileTypes: true });
+  } catch {
+    return empty;
+  }
+
+  type Candidate = {
+    path: string;
+    name: string;
+    size: number;
+    mtimeMs: number;
+    keep: boolean;
+  };
+  const stagedFiles: Candidate[] = [];
+  const staleParts: Candidate[] = [];
+  const nowMs = Date.now();
+  for (const entry of entries) {
+    const name = entry.name;
+    const isStagedName = STAGED_ATTACHMENT_FILE_PATTERN.test(name);
+    const isPartName = name.endsWith('.part');
+    if (!isStagedName && !isPartName) continue;
+    const filePath = join(attachmentsDir, name);
+    let fileStat;
+    try {
+      fileStat = lstatSync(filePath);
+    } catch {
+      continue;
+    }
+    if (!fileStat.isFile()) continue;
+    const keep = keepPaths.has(resolve(filePath));
+    const candidate: Candidate = {
+      path: filePath,
+      name,
+      size: Math.max(0, fileStat.size),
+      mtimeMs: fileStat.mtimeMs,
+      keep
+    };
+    if (isStagedName) {
+      stagedFiles.push(candidate);
+    } else if (!keep && nowMs - fileStat.mtimeMs > STALE_ATTACHMENT_PART_MAX_AGE_MS) {
+      staleParts.push(candidate);
+    }
+  }
+
+  let removedFiles = 0;
+  let removedBytes = 0;
+  const removeCandidate = (candidate: Candidate): boolean => {
+    try {
+      unlinkSync(candidate.path);
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') return false;
+    }
+    removedFiles++;
+    removedBytes += candidate.size;
+    return true;
+  };
+
+  for (const candidate of staleParts) {
+    removeCandidate(candidate);
+  }
+
+  let remainingBytes = 0;
+  let remainingFiles = 0;
+  for (const candidate of stagedFiles) {
+    remainingBytes += candidate.size;
+    remainingFiles++;
+  }
+
+  const evictable = stagedFiles
+    .filter((candidate) => !candidate.keep)
+    .sort((a, b) => {
+      if (a.mtimeMs !== b.mtimeMs) return a.mtimeMs - b.mtimeMs;
+      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    });
+
+  for (const candidate of evictable) {
+    if (remainingBytes <= maxBytes && remainingFiles <= maxFiles) break;
+    if (removeCandidate(candidate)) {
+      remainingBytes = Math.max(0, remainingBytes - candidate.size);
+      remainingFiles = Math.max(0, remainingFiles - 1);
+    }
+  }
+
+  return { removedFiles, removedBytes, remainingBytes, remainingFiles };
 }
 
 function messageToText(msg: any): string {
@@ -814,7 +1020,7 @@ function renderInlineTextDocument(
 
 function processDocumentPart(part: any): DocumentResult {
   const type = part?.type;
-  if (type === 'file') {
+  if (type === 'file' || type === 'input_file') {
     const file = part.file && typeof part.file === 'object' ? part.file : part;
     const filename =
       (typeof file.filename === 'string' && file.filename) ||
@@ -970,6 +1176,20 @@ function tokenizeContent(content: any[], supportsImages: boolean): InternalToken
       continue;
     }
 
+    if (part.type === 'video_url') {
+      flushBuffer();
+      const info = videoUrlPartInfo(part);
+      const url = typeof info.url === 'string' ? info.url.trim() : '';
+      tokens.push({
+        kind: 'text',
+        text: /^https?:\/\//i.test(url)
+          ? '[Video omitted: external video URLs are not supported]'
+          : '[Video omitted: inline video attachments are only supported on Gemini models]',
+        standalone: true
+      });
+      continue;
+    }
+
     if (part.type === 'input_audio' || part.type === 'audio' || part.type === 'video') {
       flushBuffer();
       tokens.push({
@@ -983,7 +1203,7 @@ function tokenizeContent(content: any[], supportsImages: boolean): InternalToken
       continue;
     }
 
-    if (part.type === 'file' || part.type === 'document') {
+    if (part.type === 'file' || part.type === 'input_file' || part.type === 'document') {
       flushBuffer();
       const doc = processDocumentPart(part);
       tokens.push({ kind: 'text', text: doc.text, standalone: true });

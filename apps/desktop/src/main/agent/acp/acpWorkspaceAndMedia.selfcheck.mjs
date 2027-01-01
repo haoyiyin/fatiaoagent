@@ -45,6 +45,8 @@ import {
 } from './acpWorkspace.ts';
 import {
   ACP_EARLIER_IMAGE_OMITTED_NOTE,
+  DEFAULT_ACP_ATTACHMENTS_DIR_MAX_BYTES,
+  DEFAULT_ACP_ATTACHMENTS_DIR_MAX_FILES,
   DEFAULT_ACP_EARLIER_IMAGE_BYTES,
   DEFAULT_ACP_EARLIER_IMAGE_COUNT,
   DEFAULT_ACP_PROMPT_MEDIA_LIMIT_BYTES,
@@ -64,6 +66,7 @@ import {
   leaveOutUndecodableImages,
   messageHasStageableMedia,
   messagesHaveStageableMedia,
+  pruneStagedAttachmentsDir,
   sniffImageMime,
   stageAcpMessageMedia
 } from './acpPromptContent.ts';
@@ -1296,7 +1299,9 @@ try {
   const beforeRepeatStat = await stat(expectedStagedFiles[0]);
   const stagedAgain = stageAcpMessageMedia(mediaMessage, { attachmentsDir: stagedDir });
   const afterRepeatStat = await stat(expectedStagedFiles[0]);
-  eq(afterRepeatStat.mtimeMs, beforeRepeatStat.mtimeMs, 'existing staged file not rewritten');
+  eq(afterRepeatStat.size, beforeRepeatStat.size, 'existing staged file not rewritten');
+  eq(afterRepeatStat.ino, beforeRepeatStat.ino, 'existing staged file inode unchanged');
+  check(afterRepeatStat.mtimeMs > beforeRepeatStat.mtimeMs, 'existing staged file touched hot on reuse');
   eq(stagedAgain.stagedFiles, expectedStagedFiles);
   check((await readFile(expectedStagedFiles[0])).equals(pdfBytes), 'existing staged file intact');
 
@@ -1344,6 +1349,241 @@ try {
   );
 
   // -------------------------------------------------------------------------
+  // OpenAI video_url / Responses input_file staging and MIME parity
+  // -------------------------------------------------------------------------
+  const mp4Bytes = Buffer.from('....ftypisom');
+  const movBytes = Buffer.from('....ftypqt  mov');
+  const aviBytes = Buffer.from('RIFF....AVI LIST');
+  const responsesPdfBytes = Buffer.from('%PDF-1.7 responses file');
+  const responsesOpusBytes = Buffer.from('OggS opus clip');
+  const inputOpusBytes = Buffer.from('OggS opus input');
+
+  const videoAndInputFileMessage = {
+    role: 'user',
+    content: [
+      { type: 'video_url', video_url: { url: `data:video/mp4;base64,${toBase64(mp4Bytes)}` } },
+      { type: 'video_url', video_url: `data:video/quicktime;base64,${toBase64(movBytes)}` },
+      { type: 'video_url', url: `data:video/avi;base64,${toBase64(aviBytes)}` },
+      {
+        type: 'input_file',
+        filename: 'responses.pdf',
+        file_data: `data:application/pdf;base64,${toBase64(responsesPdfBytes)}`
+      },
+      {
+        type: 'input_file',
+        filename: 'clip.opus',
+        file_data: toBase64(responsesOpusBytes)
+      },
+      {
+        type: 'input_audio',
+        input_audio: { data: toBase64(inputOpusBytes), format: 'opus' }
+      }
+    ]
+  };
+  const extractedVideoAndFile = extractMessageStagedMedia(videoAndInputFileMessage);
+  eq(
+    extractedVideoAndFile.map((item) => [item.kind, item.mediaType, item.ext, item.title]),
+    [
+      ['video', 'video/mp4', 'mp4', ''],
+      ['video', 'video/quicktime', 'mov', ''],
+      ['video', 'video/avi', 'avi', ''],
+      ['pdf', 'application/pdf', 'pdf', 'responses.pdf'],
+      ['audio', 'audio/opus', 'opus', 'clip.opus'],
+      ['audio', 'audio/opus', 'opus', '']
+    ]
+  );
+  eq(
+    extractedVideoAndFile.map((item) => item.sha256),
+    [mp4Bytes, movBytes, aviBytes, responsesPdfBytes, responsesOpusBytes, inputOpusBytes].map(shaOf)
+  );
+  check(
+    messageHasStageableMedia(videoAndInputFileMessage),
+    'video_url/input_file message has stageable media'
+  );
+
+  const stagedVideoAndFileDir = join(root, 'staged-video-input-file');
+  const stagedVideoAndFile = stageAcpMessageMedia(videoAndInputFileMessage, {
+    attachmentsDir: stagedVideoAndFileDir
+  });
+  eq(stagedVideoAndFile.stagedFiles.length, 6);
+  eq(stagedVideoAndFile.omittedCount, 0);
+  eq(
+    stagedVideoAndFile.stagedFiles,
+    [
+      [shaOf(mp4Bytes), 'mp4'],
+      [shaOf(movBytes), 'mov'],
+      [shaOf(aviBytes), 'avi'],
+      [shaOf(responsesPdfBytes), 'pdf'],
+      [shaOf(responsesOpusBytes), 'opus'],
+      [shaOf(inputOpusBytes), 'opus']
+    ].map(([sha, ext]) => join(stagedVideoAndFileDir, `${sha}.${ext}`))
+  );
+  for (const stagedFile of stagedVideoAndFile.stagedFiles) {
+    await access(stagedFile);
+    assertions++;
+  }
+
+  const remoteVideoUrlMessage = {
+    role: 'user',
+    content: [{ type: 'video_url', video_url: { url: 'https://example.com/movie.mp4' } }]
+  };
+  eq(
+    extractMessageStagedMedia(remoteVideoUrlMessage),
+    [],
+    'external video_url is not staged'
+  );
+  const remoteVideoStaged = stageAcpMessageMedia(remoteVideoUrlMessage, {
+    attachmentsDir: join(root, 'remote-video-stage')
+  });
+  eq(remoteVideoStaged.stagedFiles, []);
+  eq(remoteVideoStaged.omittedCount, 0);
+  check(
+    remoteVideoStaged.message === remoteVideoUrlMessage,
+    'external video_url left untouched for placeholder fallback'
+  );
+
+  // -------------------------------------------------------------------------
+  // Bounded attachments directory pruning
+  // -------------------------------------------------------------------------
+  eq(DEFAULT_ACP_ATTACHMENTS_DIR_MAX_BYTES, 64 * 1024 * 1024);
+  eq(DEFAULT_ACP_ATTACHMENTS_DIR_MAX_FILES, 32);
+  eq(pruneStagedAttachmentsDir(join(root, 'missing-attachments-dir')), {
+    removedFiles: 0,
+    removedBytes: 0,
+    remainingBytes: 0,
+    remainingFiles: 0
+  });
+
+  const pruneDir = join(root, 'prune-attachments');
+  await mkdir(pruneDir, { recursive: true });
+  const shaName = (label, ext = 'bin') =>
+    `${createHash('sha256').update(label).digest('hex')}.${ext}`;
+  const pruneA = join(pruneDir, shaName('prune-a'));
+  const pruneB = join(pruneDir, shaName('prune-b'));
+  const pruneC = join(pruneDir, shaName('prune-c'));
+  await writeFile(pruneA, Buffer.alloc(100, 0x61));
+  await writeFile(pruneB, Buffer.alloc(100, 0x62));
+  await writeFile(pruneC, Buffer.alloc(100, 0x63));
+  await utimes(pruneA, new Date(1_000_000_000_000), new Date(1_000_000_000_000));
+  await utimes(pruneB, new Date(2_000_000_000_000), new Date(2_000_000_000_000));
+  await utimes(pruneC, new Date(3_000_000_000_000), new Date(3_000_000_000_000));
+
+  const pruneByFiles = pruneStagedAttachmentsDir(pruneDir, {
+    keepPaths: [pruneC],
+    maxFiles: 2,
+    maxBytes: 1000
+  });
+  eq(pruneByFiles, {
+    removedFiles: 1,
+    removedBytes: 100,
+    remainingBytes: 200,
+    remainingFiles: 2
+  });
+  await access(pruneC);
+  await access(pruneB);
+  await assert.rejects(() => access(pruneA), (err) => err.code === 'ENOENT');
+  assertions += 3;
+
+  const pruneByBytes = pruneStagedAttachmentsDir(pruneDir, {
+    keepPaths: [pruneC],
+    maxFiles: 10,
+    maxBytes: 100
+  });
+  eq(pruneByBytes, {
+    removedFiles: 1,
+    removedBytes: 100,
+    remainingBytes: 100,
+    remainingFiles: 1
+  });
+  await access(pruneC);
+  await assert.rejects(() => access(pruneB), (err) => err.code === 'ENOENT');
+  assertions += 2;
+
+  const pruneIgnoreDir = join(root, 'prune-ignore');
+  await mkdir(pruneIgnoreDir, { recursive: true });
+  const outsideTarget = join(root, 'prune-outside-target.bin');
+  await writeFile(outsideTarget, Buffer.alloc(50, 0x6f));
+  const pruneSha = join(pruneIgnoreDir, shaName('prune-ignore'));
+  await writeFile(pruneSha, Buffer.alloc(20, 0x69));
+  const nonShaFile = join(pruneIgnoreDir, 'notes.txt');
+  await writeFile(nonShaFile, Buffer.alloc(1000, 0x6e));
+  const linkName = shaName('prune-ignore-link');
+  const linkPath = join(pruneIgnoreDir, linkName);
+  await symlink(outsideTarget, linkPath);
+  const subdirPath = join(pruneIgnoreDir, shaName('prune-ignore-dir'));
+  await mkdir(subdirPath, { recursive: true });
+  await utimes(nonShaFile, new Date(1_000_000_000_000), new Date(1_000_000_000_000));
+  await utimes(pruneSha, new Date(1_000_000_000_000), new Date(1_000_000_000_000));
+  const ignoredPrune = pruneStagedAttachmentsDir(pruneIgnoreDir, { maxFiles: 0, maxBytes: 0 });
+  eq(ignoredPrune, {
+    removedFiles: 1,
+    removedBytes: 20,
+    remainingBytes: 0,
+    remainingFiles: 0
+  });
+  await access(nonShaFile);
+  await lstat(linkPath);
+  await stat(subdirPath);
+  await assert.rejects(() => access(pruneSha), (err) => err.code === 'ENOENT');
+  assertions += 4;
+  check((await readFile(outsideTarget)).equals(Buffer.alloc(50, 0x6f)), 'symlink target intact');
+
+  const prunePartDir = join(root, 'prune-parts');
+  await mkdir(prunePartDir, { recursive: true });
+  const stalePart = join(prunePartDir, `${shaName('stale-part')}.123.abcd.part`);
+  const freshPart = join(prunePartDir, `${shaName('fresh-part')}.123.ef01.part`);
+  await writeFile(stalePart, Buffer.alloc(10, 0x70));
+  await writeFile(freshPart, Buffer.alloc(10, 0x71));
+  const staleTime = new Date(Date.now() - 5 * 60 * 1000);
+  await utimes(stalePart, staleTime, staleTime);
+  const prunedParts = pruneStagedAttachmentsDir(prunePartDir, {
+    maxFiles: 32,
+    maxBytes: 64 * 1024 * 1024
+  });
+  eq(prunedParts.removedFiles, 1);
+  eq(prunedParts.removedBytes, 10);
+  await assert.rejects(() => access(stalePart), (err) => err.code === 'ENOENT');
+  await access(freshPart);
+  assertions += 2;
+
+  const hotDir = join(root, 'hot-attachments');
+  const hotBytesA = Buffer.from('%PDF-1.4 hot a');
+  const hotBytesB = Buffer.from('%PDF-1.4 hot b');
+  const hotMessageA = {
+    role: 'user',
+    content: [
+      {
+        type: 'input_file',
+        filename: 'a.pdf',
+        file_data: `data:application/pdf;base64,${toBase64(hotBytesA)}`
+      }
+    ]
+  };
+  const hotMessageB = {
+    role: 'user',
+    content: [
+      {
+        type: 'input_file',
+        filename: 'b.pdf',
+        file_data: `data:application/pdf;base64,${toBase64(hotBytesB)}`
+      }
+    ]
+  };
+  const hotPathA = join(hotDir, `${shaOf(hotBytesA)}.pdf`);
+  const hotPathB = join(hotDir, `${shaOf(hotBytesB)}.pdf`);
+  stageAcpMessageMedia(hotMessageA, { attachmentsDir: hotDir });
+  stageAcpMessageMedia(hotMessageB, { attachmentsDir: hotDir });
+  await utimes(hotPathA, new Date(1_000_000_000_000), new Date(1_000_000_000_000));
+  await utimes(hotPathB, new Date(1_500_000_000_000), new Date(1_500_000_000_000));
+  stageAcpMessageMedia(hotMessageA, { attachmentsDir: hotDir });
+  const prunedHot = pruneStagedAttachmentsDir(hotDir, { maxFiles: 1 });
+  eq(prunedHot.removedFiles, 1);
+  eq(prunedHot.remainingFiles, 1);
+  await access(hotPathA);
+  await assert.rejects(() => access(hotPathB), (err) => err.code === 'ENOENT');
+  assertions += 3;
+
+  // -------------------------------------------------------------------------
   // URL documents and non-Gemini audio/video graceful fallback
   // -------------------------------------------------------------------------
   const urlDocBlocks = buildAcpPromptBlocks([
@@ -1382,6 +1622,19 @@ try {
         {
           type: 'audio',
           source: { type: 'url', url: 'https://example.com/a.wav' }
+        },
+        {
+          type: 'video_url',
+          video_url: { url: `data:video/mp4;base64,${toBase64(videoBytes)}` }
+        },
+        {
+          type: 'video_url',
+          video_url: { url: 'https://example.com/remote.mp4' }
+        },
+        {
+          type: 'input_file',
+          filename: 'report.pdf',
+          file_data: `data:application/pdf;base64,${toBase64(filePdfBytes)}`
         }
       ]
     }
@@ -1399,6 +1652,14 @@ try {
     unstagedMediaText.includes(
       '[Video omitted: inline video attachments are only supported on Gemini models]'
     ),
+    unstagedMediaText
+  );
+  check(
+    unstagedMediaText.includes('[Video omitted: external video URLs are not supported]'),
+    unstagedMediaText
+  );
+  check(
+    unstagedMediaText.includes('[File omitted: report.pdf (application/pdf) is not a text document]'),
     unstagedMediaText
   );
 
