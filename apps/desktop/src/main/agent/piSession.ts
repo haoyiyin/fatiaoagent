@@ -100,6 +100,7 @@ import { setBridgeDataRoot } from './bridgePolicy'
 import { clearRun } from './toolCircuitBreaker'
 import { runRegistry } from './runRegistry'
 import { buildAttachmentContext } from './attachmentContext'
+import { createMultimodalAttachmentExtension } from './multimodalAttachments'
 import { abortKeepingQueue, clearSteeringKeepingFollowUp, type QueueSnapshot } from './queueOps'
 import {
   MODEL_IDLE_TIMEOUT_DIAG_PHASE,
@@ -722,6 +723,16 @@ export async function runPiGoal(
       sessionId,
       runId,
       onDiag: (row) => appendDiag(dataRoot, { ...row, ts: Date.now() }),
+    }),
+  )
+
+  // Native multimodal attachment encoding (audio / video / PDF) for models
+  // declaring `compat.inputModalities` support. Runs on the outgoing provider
+  // payload only, so persisted session JSONL never carries base64 blobs.
+  factories.push(
+    createMultimodalAttachmentExtension({
+      sessionCwd: () => sessionCwd,
+      model: (ctx) => liveModelFromContext(ctx) ?? model,
     }),
   )
 
