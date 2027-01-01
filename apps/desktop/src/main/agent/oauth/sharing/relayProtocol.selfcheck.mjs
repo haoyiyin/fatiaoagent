@@ -7,7 +7,7 @@
  * run: node --import tsx apps/desktop/src/main/agent/oauth/sharing/relayProtocol.selfcheck.mjs
  */
 import assert from 'node:assert/strict'
-import { executeRelayDispatch, RelayDispatchError, MAX_RELAY_RESPONSE_BYTES, translateToResponses, translateOpenAIToAnthropic, translateAnthropicToOpenAI, sanitizeRelayError, applyOpenAICompatToBody } from './relayProtocol.ts'
+import { executeRelayDispatch, RelayDispatchError, MAX_RELAY_REQUEST_BYTES, MAX_RELAY_RESPONSE_BYTES, extractRequestInputModalities, translateToResponses, translateOpenAIToAnthropic, translateAnthropicToOpenAI, sanitizeRelayError, applyOpenAICompatToBody } from './relayProtocol.ts'
 import { cacheThinkingSignature, lookupThinkingSignature, clearThinkingSignatureCache } from './relayProtocol.ts'
 
 let n = 0
@@ -1241,4 +1241,116 @@ const kimiRelayBody = {
   ok(!('reasoning_effort' in anthCompatRun.seenBody), 'anthropic->openai-completions compat drops reasoning_effort')
   deep(anthCompatRun.seenBody.thinking, { type: 'enabled' }, 'anthropic->openai-completions compat maps effort to thinking enabled')
 }
+
+// multimodal parts survive every translation (P2P sharing relay); 20 MiB request cap
+{
+  eq(MAX_RELAY_RESPONSE_BYTES, 4 * 1024 * 1024)
+  eq(MAX_RELAY_REQUEST_BYTES, 20 * 1024 * 1024)
+
+  const audioDataUri = 'data:audio/wav;base64,UklGRg=='
+  const pdfDataUri = 'data:application/pdf;base64,JVBERi0='
+  const videoDataUri = 'data:video/mp4;base64,AAAAIGZ0eXA='
+
+  // extractRequestInputModalities: OpenAI Chat Completions
+  const openaiChat = extractRequestInputModalities({
+    messages: [{ role: 'user', content: [
+      { type: 'input_audio', input_audio: { data: 'AAAA', format: 'wav' } },
+      { type: 'video_url', video_url: { url: videoDataUri } },
+      { type: 'file', file: { filename: 'report.pdf', file_data: pdfDataUri } },
+      { type: 'file', file: { filename: 'voice.mp3', file_data: 'data:audio/mpeg;base64,AAAA' } },
+      { type: 'file', file: { filename: 'clip.mp4', file_data: videoDataUri } },
+      { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
+    ] }],
+  })
+  deep([...openaiChat].sort(), ['audio', 'image', 'pdf', 'video'], 'openai chat modalities detected')
+
+  // extractRequestInputModalities: Anthropic Messages
+  const anthropicMsgs = extractRequestInputModalities({
+    messages: [{ role: 'user', content: [
+      { type: 'document', title: 'report.pdf', source: { type: 'base64', media_type: 'application/pdf', data: 'AAAA' } },
+      { type: 'video', source: { type: 'base64', media_type: 'video/mp4', data: 'AAAA' } },
+      { type: 'audio', source: { type: 'base64', media_type: 'audio/wav', data: 'AAAA' } },
+    ] }],
+  })
+  deep([...anthropicMsgs].sort(), ['audio', 'pdf', 'video'], 'anthropic modalities detected')
+
+  // extractRequestInputModalities: OpenAI Responses
+  const responsesInput = extractRequestInputModalities({
+    input: [{ role: 'user', content: [
+      { type: 'input_audio', input_audio: { data: 'AAAA', format: 'wav' } },
+      { type: 'input_file', filename: 'report.pdf', file_data: pdfDataUri },
+    ] }],
+  })
+  deep([...responsesInput].sort(), ['audio', 'pdf'], 'responses modalities detected')
+
+  // remote file URLs are never treated as inline audio/video/pdf (Phase 1 base64 only)
+  const remote = extractRequestInputModalities({
+    messages: [{ role: 'user', content: [{ type: 'file', file: { filename: 'x.mp4', file_data: 'https://example.com/x.mp4' } }] }],
+  })
+  eq(remote.size, 0, 'remote file URL carries no inline modality')
+
+  // translateAnthropicToOpenAI preserves document/video/audio
+  const toOpenAI = translateAnthropicToOpenAI({
+    messages: [{ role: 'user', content: [
+      { type: 'document', title: 'report.pdf', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' } },
+      { type: 'video', source: { type: 'base64', media_type: 'video/mp4', data: 'AAAA' } },
+      { type: 'audio', source: { type: 'base64', media_type: 'audio/wav', data: 'BBBB' } },
+    ] }],
+  }, 'up')
+  const toOpenAIParts = toOpenAI.messages[0].content
+  deep(toOpenAIParts[0], { type: 'file', file: { filename: 'report.pdf', file_data: 'data:application/pdf;base64,JVBERi0=' } }, 'anthropic document -> openai file')
+  deep(toOpenAIParts[1], { type: 'video_url', video_url: { url: 'data:video/mp4;base64,AAAA' } }, 'anthropic video -> openai video_url')
+  deep(toOpenAIParts[2], { type: 'input_audio', input_audio: { data: 'BBBB', format: 'wav' } }, 'anthropic audio -> openai input_audio')
+
+  // translateOpenAIToAnthropic preserves video_url/file, rejects external video, never emits audio
+  const toAnthropic = translateOpenAIToAnthropic({
+    messages: [{ role: 'user', content: [
+      { type: 'video_url', video_url: { url: videoDataUri } },
+      { type: 'file', file: { filename: 'report.pdf', file_data: pdfDataUri } },
+      { type: 'input_audio', input_audio: { data: 'BBBB', format: 'wav' } },
+    ] }],
+  }, 'up')
+  const toAnthropicBlocks = toAnthropic.messages[0].content
+  deep(toAnthropicBlocks[0], { type: 'video', source: { type: 'base64', media_type: 'video/mp4', data: 'AAAAIGZ0eXA=' } }, 'openai video_url -> anthropic video')
+  deep(toAnthropicBlocks[1], { type: 'document', title: 'report.pdf', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' } }, 'openai pdf file -> anthropic document')
+  ok(!toAnthropicBlocks.some((b) => b.type === 'audio'), 'Phase 1 anthropic never receives audio blocks')
+
+  const externalVideo = translateOpenAIToAnthropic({
+    messages: [{ role: 'user', content: [{ type: 'video_url', video_url: { url: 'https://example.com/v.mp4' } }] }],
+  }, 'up')
+  ok(!externalVideo.messages[0].content.some((b) => b.type === 'video'), 'external video URL is not forwarded')
+
+  // translateToResponses: OpenAI vendor
+  const responsesOpenAI = translateToResponses({
+    messages: [{ role: 'user', content: [
+      { type: 'input_audio', input_audio: { data: 'CCCC', format: 'wav' } },
+      { type: 'file', file: { filename: 'report.pdf', file_data: pdfDataUri } },
+      { type: 'video_url', video_url: { url: videoDataUri } },
+    ] }],
+  }, 'up', 'openai')
+  const responsesOpenAIContent = responsesOpenAI.input[0].content
+  deep(responsesOpenAIContent[0], { type: 'input_audio', input_audio: { data: 'CCCC', format: 'wav' } }, 'openai input_audio preserved in responses')
+  deep(responsesOpenAIContent[1], { type: 'input_file', filename: 'report.pdf', file_data: 'data:application/pdf;base64,JVBERi0=' }, 'openai file -> responses input_file')
+  deep(responsesOpenAIContent[2], { type: 'video_url', video_url: { url: videoDataUri } }, 'openai data video_url preserved in responses')
+
+  const responsesExternalVideo = translateToResponses({
+    messages: [{ role: 'user', content: [{ type: 'video_url', video_url: { url: 'https://example.com/v.mp4' } }] }],
+  }, 'up', 'openai')
+  ok(!responsesExternalVideo.input.some((item) => (item.content ?? []).some((p) => p.type === 'video_url')), 'external video URL is not forwarded to responses')
+
+  // translateToResponses: Anthropic vendor
+  const responsesAnthropic = translateToResponses({
+    system: 's',
+    messages: [{ role: 'user', content: [
+      { type: 'document', title: 'report.pdf', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' } },
+      { type: 'audio', source: { type: 'base64', media_type: 'audio/mpeg', data: 'DDDD' } },
+      { type: 'video', source: { type: 'base64', media_type: 'video/mp4', data: 'AAAA' } },
+    ] }],
+  }, 'up', 'anthropic')
+  const responsesAnthropicContent = responsesAnthropic.input[0].content
+  deep(responsesAnthropicContent[0], { type: 'input_file', filename: 'report.pdf', file_data: 'data:application/pdf;base64,JVBERi0=' }, 'anthropic document -> responses input_file')
+  deep(responsesAnthropicContent[1], { type: 'input_audio', input_audio: { data: 'DDDD', format: 'mp3' } }, 'anthropic audio -> responses input_audio')
+  deep(responsesAnthropicContent[2], { type: 'video_url', video_url: { url: 'data:video/mp4;base64,AAAA' } }, 'anthropic video -> responses video_url')
+}
+
 console.log(`relayProtocol.selfcheck: ${n} assertions passed`)

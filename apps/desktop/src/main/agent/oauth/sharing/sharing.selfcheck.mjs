@@ -5771,7 +5771,7 @@ function autoMsgsOpen(msgs) {
         const json = (obj, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)) }
         const url = new URL(req.url ?? '/', 'http://127.0.0.1')
         if (url.pathname === '/v2/provider/desktop/status') {
-          return json({ sharableModels: ['deepseek-v4', 'gpt-5.6'], shareBps: 8000, earnings: { availableUsd: '0', minPayoutUsd: '1', settledUsd: '0', committedUsd: '0', bscPayoutsEnabled: false }, payouts: [], transfers: [], giftCards: [] })
+          return json({ sharableModels: cfg.sharableModels ?? ['deepseek-v4', 'gpt-5.6'], shareBps: 8000, earnings: { availableUsd: '0', minPayoutUsd: '1', settledUsd: '0', committedUsd: '0', bscPayoutsEnabled: false }, payouts: [], transfers: [], giftCards: [] })
         }
         if (url.pathname === '/v2/provider/desktop/sync') {
           const parsed = JSON.parse(body || '{}')
@@ -5799,6 +5799,7 @@ function autoMsgsOpen(msgs) {
               type: 'platform.welcome',
               heartbeat_interval_ms: 60000,
               ...(welcomeSupported ? { quota_sync_supported: true } : {}),
+              ...(cfg.welcomeExtra ?? {}),
             }))
           }
         }
@@ -5831,7 +5832,7 @@ function autoMsgsOpen(msgs) {
       listProviders: async () => providers,
       listAdapterModels: async (id) => models[id] ?? [],
       getCredential: async () => ({ access: 'tok' }),
-      callAdapter: async () => new Response('{}', { status: 404 }),
+      callAdapter: cfg.callAdapter ?? (async () => new Response('{}', { status: 404 })),
       getSettings: () => settings,
       setSettings: (partial) => {
         const next = {
@@ -5894,7 +5895,7 @@ function autoMsgsOpen(msgs) {
     try {
       await fx.start()
       const hello = fx.wsMessages.find((m) => m.type === 'provider.hello')
-      deep(hello.capabilities, ['quota_sync', 'chatgpt_controls'], 'provider.hello advertises quota_sync and chatgpt_controls capabilities')
+      deep(hello.capabilities, ['quota_sync', 'chatgpt_controls', 'payload_20m'], 'provider.hello advertises quota_sync and chatgpt_controls capabilities')
       await waitFor(() => fx.wsMessages.some((m) => m.type === 'provider.inventory'))
       await waitFor(() => fx.refreshCalls.includes('deepseek-oauth'))
       const initial = fx.wsMessages.find((m) => m.type === 'provider.inventory')
@@ -6041,5 +6042,122 @@ function autoMsgsOpen(msgs) {
       await fx.cleanup()
     }
   }
+
+  // 4) multimodal capabilities, platform.welcome negotiation, modality-aware routing, 20 MiB guard
+  {
+    const MM_FULL = ['text', 'image', 'audio', 'video', 'pdf']
+    const adapterCalls = []
+    const jsonResponse = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { 'content-type': 'application/json' } })
+    const fx = await makeQuotaSyncFixture({
+      quotaSyncSupported: false,
+      welcomeExtra: { multimodal_input_supported: true, max_payload_bytes: 20 * 1024 * 1024 },
+      sharableModels: [
+        { id: 'gemini-4-neon', vendor: 'openai', modalities: MM_FULL },
+        { id: 'video-model', vendor: 'openai', modalities: ['text', 'image', 'video', 'pdf'] },
+        { id: 'gpt-5.6', vendor: 'openai', modalities: ['text', 'image'] },
+      ],
+      providers: [
+        { providerId: 'google-antigravity-acp', displayName: 'Antigravity', signedIn: true, defaultApi: 'openai-completions' },
+        { providerId: 'grok-oauth', displayName: 'Grok', signedIn: true, defaultApi: 'openai-responses' },
+        { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, defaultApi: 'anthropic-messages' },
+      ],
+      models: {
+        // Gemini via antigravity advertises every modality; the second catalog entry
+        // is only text/image there so the routing test needs the grok adapter.
+        'google-antigravity-acp': [
+          { id: 'gemini-4-neon', api: 'openai-completions', inputModalities: MM_FULL },
+          { id: 'video-model', api: 'openai-completions', input: ['text', 'image'] },
+        ],
+        'grok-oauth': [{ id: 'video-model', api: 'openai-responses', inputModalities: MM_FULL }],
+        'deepseek-oauth': [{ id: 'gpt-5.6', api: 'anthropic-messages', input: ['text', 'image'] }],
+      },
+      callAdapter: async (providerId, { path }) => {
+        adapterCalls.push(providerId)
+        if (path === '/responses') {
+          const completed = {
+            type: 'response.completed',
+            response: {
+              id: 'resp_1', object: 'response', status: 'completed',
+              output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+              usage: { input_tokens: 2, output_tokens: 1 },
+            },
+          }
+          return new Response('event: response.completed\ndata: ' + JSON.stringify(completed) + '\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } })
+        }
+        if (path === '/v1/messages') {
+          return jsonResponse({ id: 'msg_1', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 2, output_tokens: 1 } })
+        }
+        return jsonResponse({ id: 'chatcmpl-1', object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 2, completion_tokens: 1 } })
+      },
+    })
+    try {
+      await fx.start()
+      const hello = fx.wsMessages.find((m) => m.type === 'provider.hello')
+      deep(
+        hello.capabilities,
+        ['quota_sync', 'chatgpt_controls', 'payload_20m', 'multimodal_input', 'modality:text', 'modality:image', 'modality:audio', 'modality:video', 'modality:pdf'],
+        'multimodal node advertises payload_20m plus modality capabilities',
+      )
+      await waitFor(() => fx.mgr.serverMultimodalInputSupported === true)
+      eq(fx.mgr.serverMultimodalInputSupported, true, 'platform.welcome multimodal_input_supported ingested')
+      eq(fx.mgr.serverMaxPayloadBytes, 20 * 1024 * 1024, 'platform.welcome max_payload_bytes ingested')
+
+      const sendRequest = (requestId, body) => fx.pushServer({
+        type: 'platform.request', request_id: requestId, vendor: 'openai', model_id: body.model, body,
+      })
+      const waitForFrame = (pred) => waitFor(() => fx.wsMessages.some(pred))
+      const findFrame = (pred) => fx.wsMessages.find(pred)
+      const videoUrl = 'data:video/mp4;base64,AAAAIGZ0eXA='
+
+      // video request: antigravity lacks video, so the multimodal grok adapter wins
+      sendRequest('mm-video', {
+        model: 'video-model',
+        messages: [{ role: 'user', content: [{ type: 'video_url', video_url: { url: videoUrl } }] }],
+        stream: false,
+      })
+      await waitForFrame((m) => m.type === 'provider.response' && m.request_id === 'mm-video')
+      eq(findFrame((m) => m.type === 'provider.response' && m.request_id === 'mm-video').adapter_id, 'grok-oauth', 'video request routed to multimodal adapter')
+
+      // pdf request: still only grok maps the pdf modality
+      sendRequest('mm-pdf', {
+        model: 'video-model',
+        messages: [{ role: 'user', content: [{ type: 'document', title: 'a.pdf', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' } }] }],
+        stream: false,
+      })
+      await waitForFrame((m) => m.type === 'provider.response' && m.request_id === 'mm-pdf')
+      eq(findFrame((m) => m.type === 'provider.response' && m.request_id === 'mm-pdf').adapter_id, 'grok-oauth', 'pdf request routed to multimodal adapter')
+
+      // audio request for a model whose only adapter cannot accept audio -> unsupported_modality
+      sendRequest('mm-audio', {
+        model: 'gpt-5.6',
+        messages: [{ role: 'user', content: [{ type: 'input_audio', input_audio: { data: 'AAAA', format: 'wav' } }] }],
+        stream: false,
+      })
+      await waitForFrame((m) => m.type === 'provider.error' && m.request_id === 'mm-audio')
+      const audioError = findFrame((m) => m.type === 'provider.error' && m.request_id === 'mm-audio')
+      eq(remoteErrorClass(audioError), 'unsupported_modality', 'audio without an eligible adapter fails closed')
+      ok(!adapterCalls.includes('deepseek-oauth'), 'unsupported modality never dispatches upstream')
+
+      // >20 MiB request body is rejected before any adapter dispatch
+      const callsBeforeOversize = adapterCalls.length
+      sendRequest('mm-oversize', {
+        model: 'gemini-4-neon',
+        messages: [{ role: 'user', content: 'x'.repeat(21 * 1024 * 1024) }],
+        stream: false,
+      })
+      await waitForFrame((m) => m.type === 'provider.error' && m.request_id === 'mm-oversize')
+      const oversizeError = findFrame((m) => m.type === 'provider.error' && m.request_id === 'mm-oversize')
+      eq(oversizeError.code, 'payload_too_large', 'oversize request rejected with payload_too_large')
+      eq(remoteErrorClass(oversizeError), 'payload_too_large', 'oversize request error_class')
+      eq(adapterCalls.length, callsBeforeOversize, 'oversize request never dispatches upstream')
+    } finally {
+      await fx.cleanup()
+    }
+  }
+}
+
+function remoteErrorClass(frame) {
+  const detail = frame?.detail
+  return detail && typeof detail === 'object' ? detail.error_class : undefined
 }
 console.log(`sharing.selfcheck: ${n} assertions passed`)

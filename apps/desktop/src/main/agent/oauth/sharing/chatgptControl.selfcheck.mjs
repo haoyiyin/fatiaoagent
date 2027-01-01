@@ -322,7 +322,7 @@ async function control(fx, ws, payload) {
 
     const ws = await connectReady(fx, { chatgptControlsSupported: true })
     const hello = ws.sent.find((m) => m.type === 'provider.hello')
-    deep(hello.capabilities, ['quota_sync', 'chatgpt_controls'], 'provider.hello advertises chatgpt_controls')
+    deep(hello.capabilities, ['quota_sync', 'chatgpt_controls', 'payload_20m'], 'provider.hello advertises chatgpt_controls')
 
     await fx.mgr.sync({ enabled: true })
     const negotiatedBody = fx.syncBodies.at(-1)

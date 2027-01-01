@@ -15,7 +15,7 @@
 import { randomUUID } from 'node:crypto'
 import { getSharingSettings, sanitizeSharingExcludedModels, setSharingSettings, type SharingSettings } from '../../../settings/store'
 import { sanitizeOAuthError } from '../providers/shared'
-import { OAuthCredentialExpiredError, type OAuthModelDef, type QuotaSnapshot, type QuotaWindow } from '../types'
+import { OAuthCredentialExpiredError, type OAuthInputModality, type OAuthModelDef, type QuotaSnapshot, type QuotaWindow } from '../types'
 import {
   createProviderConcurrencyCoordinator,
   type ProviderConcurrencyCoordinator,
@@ -32,7 +32,7 @@ import {
 } from '../runtimePolicy'
 import { ELIGIBLE_PROVIDER_IDS, canonicalModelKey, isEligibleProviderId, matchAllSharableModels, modelsCanonicallyEqual, splitEffortSuffix } from './modelMatcher'
 import { buildReportedQuota, reportedQuotaSignature } from './quotaReport'
-import { executeRelayDispatch, RelayDispatchError, type RelayUpstreamCompat } from './relayProtocol'
+import { executeRelayDispatch, extractRequestInputModalities, MAX_RELAY_REQUEST_BYTES, RelayDispatchError, type RelayRequestInputModality, type RelayUpstreamCompat } from './relayProtocol'
 import {
   classifyUpstreamRejectionBody,
   evaluateSharingQuotaAvailability,
@@ -79,6 +79,12 @@ import {
   type SharableModelMapping,
   type SharingProviderDisplayState,
 } from './types'
+
+/** Canonical ordering for `modality:<m>` capability strings. */
+const CANONICAL_INPUT_MODALITY_ORDER: readonly OAuthInputModality[] = Object.freeze(['text', 'image', 'audio', 'video', 'pdf'])
+
+/** Rich modalities that require an explicitly multimodal-capable adapter. */
+const REQUIRED_RICH_INPUT_MODALITIES: readonly RelayRequestInputModality[] = ['audio', 'video', 'pdf']
 
 function isCredentialSignedOutError(err: unknown): boolean {
   if (err instanceof OAuthCredentialExpiredError) return true
@@ -676,6 +682,8 @@ export class SharingManager {
   private runtimePolicy: DesktopRuntimePolicy | null = null
   private serverQuotaSyncSupported = false
   private serverChatgptControlsSupported = false
+  private serverMultimodalInputSupported = false
+  private serverMaxPayloadBytes: number | undefined = undefined
   private wsGeneration = 0
   private lastChatgptBinding: string | undefined
   private quotaSyncTimer: ReturnType<typeof setInterval> | null = null
@@ -1350,6 +1358,32 @@ export class SharingManager {
     return this.mappings
   }
 
+  /**
+   * Capabilities advertised in `provider.hello`. Multimodal input is advertised
+   * only when at least one shareable model can actually accept audio/video/pdf.
+   */
+  private buildHelloCapabilities(): string[] {
+    const capabilities = ['quota_sync', 'chatgpt_controls', 'payload_20m']
+    const settings = this.getSettings()
+    const policy = this.getRuntimePolicy()
+    const paused = settings.pausedProviders ?? {}
+    const union = new Set<OAuthInputModality>()
+    for (const mapping of this.mappings) {
+      if (this.isProviderPolicyDisabled(mapping.adapterId, policy)) continue
+      if (this.isModelPolicyDisabled(mapping.catalogModelId, policy)) continue
+      if (this.isModelExcluded(settings, mapping.adapterId, mapping.catalogModelId)) continue
+      if (paused[mapping.adapterId] === true) continue
+      for (const modality of mapping.inputModalities ?? []) union.add(modality)
+    }
+    const richMedia = union.has('audio') || union.has('video') || union.has('pdf')
+    if (!richMedia) return capabilities
+    capabilities.push('multimodal_input')
+    for (const modality of CANONICAL_INPUT_MODALITY_ORDER) {
+      if (union.has(modality)) capabilities.push(`modality:${modality}`)
+    }
+    return capabilities
+  }
+
   private vendorsPayload(): { vendor: string; modelFamilies: string[]; streaming: true; tools: true; region: string; authorized: true }[] {
     const settings = this.getSettings()
     const policy = this.getRuntimePolicy()
@@ -1756,7 +1790,7 @@ export class SharingManager {
             protocol_version: '1',
             node_public_id: nodePublicId,
             vendors: this.vendorsPayload(),
-            capabilities: ['quota_sync', 'chatgpt_controls'],
+            capabilities: this.buildHelloCapabilities(),
             ...(clientVersion ? { client_version: clientVersion } : {}),
             ...(clientPlatform ? { client_platform: clientPlatform } : {}),
           })
@@ -1972,6 +2006,9 @@ export class SharingManager {
       this.heartbeatTimer.unref?.()
       const quotaSyncSupported = (msg.quota_sync_supported ?? data.quota_sync_supported) === true
       this.serverQuotaSyncSupported = quotaSyncSupported
+      this.serverMultimodalInputSupported = (msg.multimodal_input_supported ?? data.multimodal_input_supported) === true
+      const welcomeMaxBytes = num(msg.max_payload_bytes ?? data.max_payload_bytes)
+      this.serverMaxPayloadBytes = welcomeMaxBytes > 0 ? welcomeMaxBytes : undefined
       const chatgptControlsSupported = (msg.chatgpt_controls_supported ?? data.chatgpt_controls_supported) === true
       this.serverChatgptControlsSupported = chatgptControlsSupported
       if (this.serverQuotaSyncSupported) {
@@ -2253,6 +2290,7 @@ export class SharingManager {
     modelId: string,
     settings: SharingSettings,
     now: number,
+    requiredModalities?: ReadonlySet<RelayRequestInputModality>,
   ): Promise<{
     mapping?: SharableModelMapping
     busy: boolean
@@ -2260,11 +2298,12 @@ export class SharingManager {
     reason?: string
     adapterId?: string
     release?: () => void
+    unsupportedModality?: boolean
   }> {
     const paused = settings.pausedProviders ?? {}
     const policy = this.getRuntimePolicy()
     const chatgptDowngraded = this.isChatgptDowngradeBlocking(settings, policy)
-    const candidates = this.mappings.filter((m) =>
+    let candidates = this.mappings.filter((m) =>
       modelsCanonicallyEqual(m.catalogModelId, modelId) &&
       !this.isProviderPolicyDisabled(m.adapterId, policy) &&
       !this.isModelPolicyDisabled(m.catalogModelId, policy) &&
@@ -2273,6 +2312,18 @@ export class SharingManager {
       !(m.adapterId === 'chatgpt-api' && chatgptDowngraded),
     )
     if (!candidates.length) return { busy: false }
+    const richModalities = REQUIRED_RICH_INPUT_MODALITIES.filter((modality) => requiredModalities?.has(modality) === true)
+    if (richModalities.length > 0) {
+      const needsAudio = requiredModalities?.has('audio') === true
+      candidates = candidates.filter((m) => {
+        const supported = Array.isArray(m.inputModalities) ? m.inputModalities : []
+        if (!richModalities.every((modality) => supported.includes(modality))) return false
+        // Phase 1 `/v1/messages` does not accept audio blocks.
+        if (needsAudio && m.nativeApi === 'anthropic-messages') return false
+        return true
+      })
+      if (!candidates.length) return { busy: false, unsupportedModality: true }
+    }
     const transportTier = (m: SharableModelMapping): number =>
       policy.sharing.adapterPriority[m.adapterId] ?? 0
     const rank = (m: SharableModelMapping): number => {
@@ -3028,7 +3079,16 @@ export class SharingManager {
       return
     }
     const now = this.now()
-    const picked = await this.acquireMappingForRequest(vendor, modelId, settings, now)
+    const requestBytes = Buffer.byteLength(JSON.stringify(requestBody), 'utf8')
+    if (requestBytes > MAX_RELAY_REQUEST_BYTES) {
+      fail('payload_too_large', 'request payload exceeds 20 MiB limit', {
+        error_class: 'payload_too_large',
+        retryable: false,
+      })
+      return
+    }
+    const requiredModalities = extractRequestInputModalities(requestBody)
+    const picked = await this.acquireMappingForRequest(vendor, modelId, settings, now, requiredModalities)
     if (picked.busy) {
       fail('busy', picked.message, {
         ...(picked.adapterId ? { adapter_id: picked.adapterId } : {}),
@@ -3038,6 +3098,13 @@ export class SharingManager {
       return
     }
     if (!picked.mapping) {
+      if (picked.unsupportedModality) {
+        fail('provider_unavailable', 'no matching provider mapping supports required input modalities', {
+          error_class: 'unsupported_modality',
+          retryable: true,
+        })
+        return
+      }
       fail('provider_unavailable', 'no matching provider mapping', { error_class: 'no_mapping', retryable: true })
       return
     }
