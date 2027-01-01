@@ -1618,6 +1618,163 @@ try {
     }
   }
 
+  // Step 9c: multimodal input modality metadata survives the worker bridge,
+  // modality-only catalog sync invalidates the runtime, and runtime registration
+  // carries it through `compat.inputModalities` without widening pi-ai `input`.
+  {
+    const indexMod = await import('./index.ts')
+    const registryMod = await import('./registry.ts')
+    const providerId = 'mock-modality-provider'
+    const fullModalities = ['text', 'image', 'audio', 'video', 'pdf']
+    const cloneModels = (models) => models.map((m) => ({
+      ...m,
+      ...(m.input ? { input: [...m.input] } : {}),
+      ...(m.inputModalities ? { inputModalities: [...m.inputModalities] } : {}),
+    }))
+    let currentModels = [
+      {
+        id: 'modality-model',
+        name: 'Modality Model',
+        api: 'openai-completions',
+        input: ['text', 'image'],
+        inputModalities: fullModalities,
+        contextWindow: 128000,
+        maxTokens: 8192,
+      },
+    ]
+    const modalityAdapter = {
+      id: providerId,
+      displayName: 'Mock Modality Provider',
+      authKinds: ['pkce'],
+      quotaSupport: 'unavailable',
+      defaultApi: 'openai-completions',
+      async login() {},
+      async status() { return { signedIn: true, status: 'connected' } },
+      async listModels() { return cloneModels(currentModels) },
+      async forwardRequest() { return new Response('{}') },
+    }
+    configureOAuthHost(dataRoot, { sendEvent: () => {}, credentialStore: store })
+    ensureBuiltinOAuthAdaptersRegistered()
+    await initOAuthHost()
+    registryMod.registerOAuthAdapter(modalityAdapter)
+    await store.modify(providerId, async () => ({
+      type: 'oauth',
+      access: 'MM_ACCESS_TOKEN',
+      expires: Date.now() + 3600_000,
+      accountLabel: 'mm@example.com',
+    }))
+    indexMod.invalidateOAuthModelsCache(providerId)
+    try {
+      const bridge = await buildWorkerOAuthBridge()
+      assert.ok(bridge, 'bridge must include the signed-in modality provider')
+      const provider = bridge.providers.find((p) => p.id === providerId)
+      assert.ok(provider, 'modality provider must appear in the bridge')
+      assert.deepEqual(
+        provider.models[0]?.inputModalities,
+        fullModalities,
+        'buildWorkerOAuthBridge must preserve inputModalities',
+      )
+      assert.deepEqual(provider.models[0]?.input, ['text', 'image'], 'pi-ai input stays text/image only')
+
+      const initialModels = cloneModels(currentModels)
+      let invalidatorCalls = 0
+      setOAuthRuntimeInvalidator(() => { invalidatorCalls++ })
+      try {
+        assert.deepEqual(
+          indexMod.syncDiscoveredOAuthModels(providerId, cloneModels(initialModels)),
+          { changed: false },
+          'identical modalities report unchanged',
+        )
+        const modalityOnly = initialModels.map((m) => ({
+          ...m,
+          inputModalities: ['text', 'image'],
+        }))
+        assert.deepEqual(
+          indexMod.syncDiscoveredOAuthModels(providerId, modalityOnly),
+          { changed: true },
+          'modality-only catalog change must report changed',
+        )
+        assert.equal(invalidatorCalls, 1, 'modality-only change must invalidate the runtime once')
+        currentModels = modalityOnly
+      } finally {
+        setOAuthRuntimeInvalidator(undefined)
+      }
+
+      const registerBridge = {
+        gatewayBaseUrl: 'http://127.0.0.1:1',
+        gatewayBearer: 'MM_BRIDGE_BEARER',
+        providers: [
+          {
+            id: 'mock-modality-register',
+            displayName: 'Mock Modality Register',
+            api: 'openai-completions',
+            models: [
+              {
+                id: 'with-modalities',
+                name: 'With Modalities',
+                api: 'openai-completions',
+                input: ['text', 'image'],
+                inputModalities: fullModalities,
+                compat: { supportsDeveloperRole: false },
+                contextWindow: 128000,
+                maxTokens: 8192,
+              },
+              {
+                id: 'without-modalities',
+                name: 'Without Modalities',
+                api: 'openai-completions',
+                input: ['text'],
+                contextWindow: 128000,
+                maxTokens: 8192,
+              },
+              {
+                id: 'compat-only',
+                name: 'Compat Only',
+                api: 'openai-completions',
+                input: ['text'],
+                compat: { supportsDeveloperRole: false },
+                contextWindow: 128000,
+                maxTokens: 8192,
+              },
+            ],
+          },
+        ],
+      }
+      const registeredRuntime = {
+        registeredProviders: [],
+        registerProvider(id, cfg) { this.registeredProviders.push({ id, cfg }) },
+        async setRuntimeApiKey() {},
+      }
+      await registerOAuthProvidersInRuntime(registeredRuntime, registerBridge)
+      const registeredProvider = registeredRuntime.registeredProviders[0]
+      assert.ok(registeredProvider, 'provider must register')
+      const byId = Object.fromEntries(registeredProvider.cfg.models.map((m) => [m.id, m]))
+      const withModalities = byId['with-modalities']
+      assert.deepEqual(withModalities.input, ['text', 'image'], 'pi-ai input stays strictly text/image')
+      assert.ok(
+        withModalities.input.every((v) => v === 'text' || v === 'image'),
+        'pi-ai input never carries audio/video/pdf',
+      )
+      assert.deepEqual(
+        withModalities.compat,
+        { supportsDeveloperRole: false, inputModalities: fullModalities },
+        'inputModalities propagates into compat alongside existing compat',
+      )
+      assert.deepEqual(withModalities.compat.inputModalities, fullModalities)
+      const withoutModalities = byId['without-modalities']
+      assert.deepEqual(withoutModalities.input, ['text'])
+      assert.equal('compat' in withoutModalities, false, 'models without inputModalities/compat see no compat field')
+      assert.equal('inputModalities' in withoutModalities, false, 'models without modalities stay unchanged')
+      const compatOnly = byId['compat-only']
+      assert.deepEqual(compatOnly.compat, { supportsDeveloperRole: false }, 'existing compat unchanged without modalities')
+      pass('multimodal metadata: bridge preserves, sync detects modality-only change, runtime propagates via compat')
+    } finally {
+      await store.delete(providerId)
+      registryMod.unregisterOAuthAdapter(providerId)
+      indexMod.invalidateOAuthModelsCache(providerId)
+    }
+  }
+
   // Test A8: discoverProviderModels gives refresh and listModels independent
   // phase signals and still honors opts.signal cancellation.
   //

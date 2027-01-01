@@ -72,6 +72,7 @@ import {
   isGeminiMediaModel,
   leaveOutUndecodableImages,
   messagesHaveStageableMedia,
+  pruneStagedAttachmentsDir,
   stageAcpMessageMedia,
   type AcpPromptBlock
 } from './acpPromptContent.js';
@@ -4272,6 +4273,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           const attachmentsDir = join(entry.cwd, ACP_ATTACHMENTS_SUBDIR);
           let remainingTurnBytes = MAX_ACP_TURN_STAGED_MEDIA_BYTES;
           const staged = [...messages];
+          const currentTurnStagedFiles = new Set<string>();
           for (let i = messages.length - 1; i >= 0; i -= 1) {
             const msg = messages[i];
             if (!msg || typeof msg !== 'object') continue;
@@ -4279,6 +4281,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               attachmentsDir,
               remainingTurnBytes
             });
+            for (const stagedFile of stagedResult.stagedFiles) {
+              currentTurnStagedFiles.add(stagedFile);
+            }
             if (stagedResult.stagedFiles.length > 0 || stagedResult.omittedCount > 0) {
               staged[i] = stagedResult.message;
               remainingTurnBytes = Math.max(
@@ -4286,6 +4291,13 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
                 remainingTurnBytes - stagedResult.bytesStaged
               );
             }
+          }
+          try {
+            pruneStagedAttachmentsDir(attachmentsDir, {
+              keepPaths: currentTurnStagedFiles
+            });
+          } catch {
+            // Best-effort disk hygiene; never fail the turn on pruning errors.
           }
           stagedMessages = staged;
         }

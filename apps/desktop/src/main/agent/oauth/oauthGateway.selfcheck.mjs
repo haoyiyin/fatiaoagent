@@ -7,7 +7,7 @@ import { strict as assert } from 'node:assert'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { startOAuthGateway } from './gateway.js'
+import { startOAuthGateway, MAX_OAUTH_GATEWAY_BODY_BYTES } from './gateway.js'
 import { registerOAuthAdapter, clearOAuthAdapters, unregisterOAuthAdapter } from './registry.js'
 const PASS = { pass: 0, fail: 0 }
 function pass() { PASS.pass++ }
@@ -229,6 +229,28 @@ async function main() {
     const longMessage = 'A'.repeat(500)
     const truncated = sanitizeOAuthError(longMessage)
     assert.ok(truncated.length <= 303, 'sanitized message truncates to ~300 chars (with ...)')
+    pass()
+    // Test 6b: multimodal payloads over 4 MiB pass through, oversized bodies return 413
+    const fiveMiBText = 'x'.repeat(5 * 1024 * 1024)
+    const fiveMiBBody = JSON.stringify({ messages: [{ role: 'user', content: fiveMiBText }] })
+    const bigPayloadRes = await fetch(`${gateway.baseUrl}/mock-test/v1/chat/completions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+      body: fiveMiBBody,
+    })
+    assert.strictEqual(bigPayloadRes.status, 200, '5 MiB multimodal payload passes through')
+    assert.ok(adapter.lastReq.body.length > 4 * 1024 * 1024, 'forwarded body preserves >4 MiB payload')
+    pass()
+    const oversizedBody = Buffer.alloc(MAX_OAUTH_GATEWAY_BODY_BYTES + 1, 0x61)
+    const oversizedRes = await fetch(`${gateway.baseUrl}/mock-test/v1/chat/completions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+      body: oversizedBody,
+    })
+    assert.strictEqual(oversizedRes.status, 413, 'body over MAX_OAUTH_GATEWAY_BODY_BYTES returns 413')
+    const oversizedJson = await oversizedRes.json()
+    assert.strictEqual(oversizedJson.error.message, 'Request body too large', '413 error message is clear')
+    assert.strictEqual(oversizedJson.error.type, 'invalid_request_error', '413 error type is invalid_request_error')
     pass()
     await gateway.close()
     unregisterOAuthAdapter('mock-test')

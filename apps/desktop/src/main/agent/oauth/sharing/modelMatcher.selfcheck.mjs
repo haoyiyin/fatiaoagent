@@ -87,4 +87,77 @@ const noAliases = matchAllSharableModels(
 )
 eq(noAliases.length, 0, 'no runtime-policy alias fallback: unmatched upstream id stays unmatched')
 
+// Input modality metadata: adapter + catalog metadata survive matching without
+// falsely promoting text/image-only models to audio/video/pdf.
+{
+  const full = ['text', 'image', 'audio', 'video', 'pdf']
+  const geminiCatalog = [
+    { id: 'gemini-4-neon', priceUsd: 1, modalities: full },
+    { id: 'gemini-4-carbon', priceUsd: 1, modalities: ['text', 'image'] },
+    { id: 'gemini-4-hydrogen', priceUsd: 1, modalities: ['text', 'audio'] },
+    { id: 'gemini-3-pro', priceUsd: 1 },
+  ]
+  const geminiModels = [
+    { id: 'gemini-4-neon-medium', api: 'openai-completions', input: ['text', 'image'], inputModalities: full },
+    { id: 'gemini-4-carbon-medium', api: 'openai-completions', input: ['text', 'image'], inputModalities: full },
+    { id: 'gemini-4-hydrogen-medium', api: 'openai-completions', input: ['text', 'image'], inputModalities: full },
+    { id: 'gemini-3-pro-medium', api: 'openai-completions', input: ['text', 'image'], inputModalities: full },
+  ]
+  const geminiMappings = matchSharableModels('google-antigravity-acp', geminiModels, geminiCatalog)
+  const geminiById = Object.fromEntries(geminiMappings.map((m) => [m.catalogModelId, m]))
+  deep(
+    geminiById['gemini-4-neon']?.inputModalities,
+    full,
+    'Gemini Antigravity mapping keeps full catalog modalities',
+  )
+  deep(
+    geminiById['gemini-4-carbon']?.inputModalities,
+    ['text', 'image'],
+    'catalog modalities narrow the adapter full set',
+  )
+  deep(
+    geminiById['gemini-4-hydrogen']?.inputModalities,
+    ['text', 'audio'],
+    'catalog modalities are intersected canonically',
+  )
+  deep(
+    geminiById['gemini-3-pro']?.inputModalities,
+    full,
+    'absent catalog modalities keep explicitly declared adapter modalities',
+  )
+
+  const claudeMappings = matchSharableModels(
+    'google-antigravity-acp',
+    [{ id: 'claude-opus-5-5-medium', api: 'openai-completions', input: ['text', 'image'], inputModalities: ['text', 'image'] }],
+    [{ id: 'claude-opus-5-5', priceUsd: 1, modalities: full }],
+  )
+  deep(
+    claudeMappings[0]?.inputModalities,
+    ['text', 'image'],
+    'non-Gemini adapter never claims audio/video/pdf',
+  )
+
+  const legacyMappings = matchSharableModels(
+    'deepseek-oauth',
+    [{ id: 'deepseek-v4', api: 'openai-completions', input: ['text'] }],
+    [{ id: 'deepseek-v4', priceUsd: 1, modalities: full }],
+  )
+  deep(
+    legacyMappings[0]?.inputModalities,
+    ['text'],
+    'adapter with only pi-ai input falls back to that text-only list',
+  )
+
+  const bareMappings = matchSharableModels(
+    'deepseek-oauth',
+    [{ id: 'deepseek-v4', api: 'openai-completions' }],
+    [{ id: 'deepseek-v4', priceUsd: 1, modalities: full }],
+  )
+  deep(
+    bareMappings[0]?.inputModalities,
+    ['text', 'image'],
+    'adapter without modality metadata defaults to text/image only',
+  )
+}
+
 console.log(`modelMatcher.selfcheck: ${n} assertions passed`)

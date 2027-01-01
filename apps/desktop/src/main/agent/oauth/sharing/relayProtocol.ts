@@ -90,7 +90,119 @@ export function sanitizeRelayError(err: unknown): string {
   return finalizeRelayError(combined)
 }
 
+export const MAX_RELAY_REQUEST_BYTES = 20 * 1024 * 1024
 export const MAX_RELAY_RESPONSE_BYTES = 4 * 1024 * 1024
+
+/** Rich (non-text/image) input modalities a relay request can carry. */
+export type RelayRequestInputModality = 'image' | 'audio' | 'video' | 'pdf'
+
+const AUDIO_FORMATS = new Set(['wav', 'mp3', 'ogg', 'flac', 'aac', 'm4a', 'webm', 'opus', 'pcm16'])
+const AUDIO_FILE_SUFFIXES = ['.wav', '.mp3', '.ogg', '.oga', '.flac', '.aac', '.m4a', '.opus']
+const VIDEO_FILE_SUFFIXES = ['.mp4', '.mov', '.mkv', '.avi', '.mpeg', '.mpg', '.3gp', '.wmv', '.flv']
+
+/** Parse an inline `data:<mime>;base64,<b64>` URI; returns null for anything else. */
+function parseBase64DataUri(value: string): { mediaType: string; data: string } | null {
+  const raw = value.trim()
+  if (!raw.toLowerCase().startsWith('data:')) return null
+  const comma = raw.indexOf(',')
+  if (comma < 0) return null
+  const header = raw.slice('data:'.length, comma)
+  const segments = header.split(';').map((s) => s.trim())
+  if (!segments.some((s) => s.toLowerCase() === 'base64')) return null
+  const data = raw.slice(comma + 1).trim()
+  if (!data) return null
+  const mediaType = (segments[0] ?? '').toLowerCase()
+  return { mediaType, data }
+}
+
+function dataUriMediaType(value: string): string {
+  return parseBase64DataUri(value)?.mediaType ?? ''
+}
+
+/** Map an audio MIME type onto the relay audio-format allowlist. */
+function audioFormatFromMime(mediaType: string): string {
+  const base = mediaType.trim().toLowerCase().split(';')[0]?.trim() ?? ''
+  const subtype = base.startsWith('audio/') ? base.slice('audio/'.length) : base
+  const normalized = subtype.replace(/^x-/, '')
+  if (AUDIO_FORMATS.has(normalized)) return normalized
+  if (normalized === 'mpeg' || normalized === 'mp3') return 'mp3'
+  if (normalized === 'wave') return 'wav'
+  if (normalized === 'oga') return 'ogg'
+  if (normalized === 'mp4' || normalized === 'mpeg4') return 'm4a'
+  if (normalized === 'l16') return 'pcm16'
+  return 'wav'
+}
+
+function endsWithAny(value: string, suffixes: readonly string[]): boolean {
+  const lower = value.toLowerCase()
+  return suffixes.some((suffix) => lower.endsWith(suffix))
+}
+
+type FilePartDescriptor = { fileData: string; filename: string; mediaType: string }
+
+/** Read the file payload out of an OpenAI `file` / `input_file` content part. */
+function describeFilePart(part: Record<string, unknown>): FilePartDescriptor {
+  const nested = rec(part.file)
+  const file = part.type === 'file' && nested.file_data !== undefined
+    ? nested
+    : Object.keys(nested).length > 0
+      ? nested
+      : part
+  const fileData = str(file.file_data ?? file.data ?? part.file_data)
+  const filename = str(file.filename ?? file.name ?? part.filename)
+  const declared = str(file.media_type ?? file.mime_type ?? part.media_type ?? part.mime_type).toLowerCase()
+  const fromDataUri = dataUriMediaType(fileData)
+  return { fileData, filename, mediaType: fromDataUri || declared }
+}
+
+/**
+ * Detect the rich input modalities carried by a relay request body. Inspects
+ * OpenAI Chat Completions / Anthropic Messages `messages` and OpenAI Responses
+ * `input`. Only data URIs count as binary input; remote audio/video/pdf URLs are
+ * never accepted (Phase 1 is inline base64 only).
+ */
+export function extractRequestInputModalities(body: Record<string, unknown>): Set<RelayRequestInputModality> {
+  const found = new Set<RelayRequestInputModality>()
+  const classifyFile = (part: Record<string, unknown>) => {
+    const { fileData, filename, mediaType } = describeFilePart(part)
+    if (!fileData || /^https?:\/\//i.test(fileData)) return
+    const lowerName = filename.toLowerCase()
+    if (mediaType === 'application/pdf' || lowerName.endsWith('.pdf')) found.add('pdf')
+    if (mediaType.startsWith('audio/') || endsWithAny(filename, AUDIO_FILE_SUFFIXES)) found.add('audio')
+    if (mediaType.startsWith('video/') || endsWithAny(filename, VIDEO_FILE_SUFFIXES)) found.add('video')
+  }
+  const classifyDocument = (part: Record<string, unknown>) => {
+    const source = rec(part.source)
+    const mediaType = str(source.media_type ?? part.media_type).toLowerCase()
+    const title = str(part.title ?? part.filename ?? part.name)
+    const fromDataUri = dataUriMediaType(str(source.data))
+    if (mediaType === 'application/pdf' || fromDataUri === 'application/pdf' || title.toLowerCase().endsWith('.pdf')) {
+      found.add('pdf')
+    }
+  }
+  const visitPart = (raw: unknown) => {
+    const part = rec(raw)
+    const type = str(part.type)
+    if (type === 'image_url' || type === 'image' || type === 'input_image') found.add('image')
+    else if (type === 'input_audio' || type === 'audio') found.add('audio')
+    else if (type === 'video_url' || type === 'video') found.add('video')
+    else if (type === 'document') classifyDocument(part)
+    else if (type === 'file' || type === 'input_file') classifyFile(part)
+  }
+  const visitContainer = (raw: unknown) => {
+    const container = rec(raw)
+    const content = container.content
+    if (Array.isArray(content)) {
+      for (const part of content) visitPart(part)
+      return
+    }
+    // Responses history items can also be bare content parts.
+    visitPart(container)
+  }
+  for (const raw of arr(body.messages)) visitContainer(raw)
+  for (const raw of arr(body.input)) visitContainer(raw)
+  return found
+}
 
 const THINKING_SIGNATURE_CACHE_MAX = 512
 const thinkingSignatureCache = new Map<string, string>()
@@ -381,6 +493,38 @@ export function translateOpenAIToAnthropic(body: Record<string, unknown>, upstre
               blocks.push({ type: 'image', source: { type: 'base64', media_type: url.slice(5, semi > 0 ? semi : comma), data: url.slice(comma + 1) } })
             } else if (url) blocks.push({ type: 'image', source: { type: 'url', url } })
           } else if (part.type === 'image' && part.source) blocks.push({ type: 'image', source: part.source })
+          else if (part.type === 'video_url') {
+            const rawUrl = typeof part.video_url === 'string' ? part.video_url : str(rec(part.video_url).url)
+            const parsed = parseBase64DataUri(rawUrl)
+            if (parsed && parsed.mediaType.startsWith('video/')) {
+              blocks.push({ type: 'video', source: { type: 'base64', media_type: parsed.mediaType, data: parsed.data } })
+            }
+          } else if (part.type === 'video' && part.source) {
+            const src = rec(part.source)
+            if (src.type === 'base64') blocks.push({ type: 'video', source: src })
+          } else if (part.type === 'document' && part.source) {
+            const src = rec(part.source)
+            if (src.type === 'base64') {
+              const title = str(part.title)
+              blocks.push({ type: 'document', ...(title ? { title } : {}), source: src })
+            }
+          } else if (part.type === 'file' || part.type === 'input_file') {
+            const { fileData, filename, mediaType } = describeFilePart(part)
+            const parsed = parseBase64DataUri(fileData)
+            const effectiveMediaType = parsed ? parsed.mediaType : filename.toLowerCase().endsWith('.pdf') ? 'application/pdf' : mediaType
+            const data = parsed ? parsed.data : fileData
+            if (data && !/^https?:\/\//i.test(data)) {
+              if (effectiveMediaType === 'application/pdf') {
+                blocks.push({
+                  type: 'document',
+                  ...(filename ? { title: filename } : {}),
+                  source: { type: 'base64', media_type: 'application/pdf', data },
+                })
+              } else if (effectiveMediaType.startsWith('video/')) {
+                blocks.push({ type: 'video', source: { type: 'base64', media_type: effectiveMediaType, data } })
+              }
+            }
+          }
           else if (typeof p === 'string') blocks.push({ type: 'text', text: p })
         }
       }
@@ -455,6 +599,30 @@ export function translateAnthropicToOpenAI(body: Record<string, unknown>, upstre
       } else if (part.type === 'thinking') {
         if (role === 'assistant') reasoningText += str(part.thinking)
         else textParts.push({ type: 'text', text: str(part.thinking) })
+      } else if (part.type === 'document') {
+        const src = rec(part.source)
+        const mediaType = str(src.media_type).toLowerCase()
+        const title = str(part.title)
+        if (src.type === 'base64' && (mediaType === 'application/pdf' || title.toLowerCase().endsWith('.pdf'))) {
+          textParts.push({
+            type: 'file',
+            file: { filename: title || 'document.pdf', file_data: `data:application/pdf;base64,${str(src.data)}` },
+          })
+        }
+      } else if (part.type === 'video') {
+        const src = rec(part.source)
+        if (src.type === 'base64') {
+          const mediaType = str(src.media_type).toLowerCase() || 'video/mp4'
+          textParts.push({ type: 'video_url', video_url: { url: `data:${mediaType};base64,${str(src.data)}` } })
+        }
+      } else if (part.type === 'audio') {
+        const src = rec(part.source)
+        if (src.type === 'base64') {
+          textParts.push({
+            type: 'input_audio',
+            input_audio: { data: str(src.data), format: audioFormatFromMime(str(src.media_type)) },
+          })
+        }
       }
     }
     messages.push(...toolResults)
@@ -520,6 +688,24 @@ export function translateToResponses(
         if (part.type === 'reasoning') { if (pushPreservedReasoning(input, part)) continue }
         if (part.type === 'text' || typeof part.text === 'string') content.push({ type: role === 'assistant' ? 'output_text' : 'input_text', text: str(part.text) })
         else if (part.type === 'image_url') content.push({ type: 'input_image', image_url: str(rec(part.image_url).url) })
+        else if (part.type === 'input_audio') content.push({ type: 'input_audio', input_audio: rec(part.input_audio) })
+        else if (part.type === 'file' || part.type === 'input_file') {
+          const { fileData, filename, mediaType } = describeFilePart(part)
+          const parsed = parseBase64DataUri(fileData)
+          const normalized = parsed
+            ? fileData
+            : filename.toLowerCase().endsWith('.pdf')
+              ? `data:application/pdf;base64,${fileData}`
+              : mediaType === 'application/pdf' && fileData
+                ? `data:application/pdf;base64,${fileData}`
+                : ''
+          if (normalized) content.push({ type: 'input_file', ...(filename ? { filename } : {}), file_data: normalized })
+        } else if (part.type === 'video_url') {
+          const rawUrl = typeof part.video_url === 'string' ? part.video_url : str(rec(part.video_url).url)
+          if (parseBase64DataUri(rawUrl)?.mediaType.startsWith('video/')) {
+            content.push({ type: 'video_url', video_url: part.video_url })
+          }
+        }
       }
       for (const tcRaw of arr(m.tool_calls)) {
         const tc = rec(tcRaw); const fn = rec(tc.function)
@@ -544,6 +730,34 @@ export function translateToResponses(
         else if (part.type === 'image') {
           const src = rec(part.source)
           content.push({ type: 'input_image', image_url: src.type === 'base64' ? `data:${str(src.media_type)};base64,${str(src.data)}` : str(src.url) })
+        }
+        else if (part.type === 'document') {
+          const src = rec(part.source)
+          if (src.type === 'base64') {
+            const title = str(part.title)
+            const mediaType = str(src.media_type).toLowerCase() || 'application/pdf'
+            content.push({
+              type: 'input_file',
+              ...(title ? { filename: title } : {}),
+              file_data: `data:${mediaType};base64,${str(src.data)}`,
+            })
+          }
+        }
+        else if (part.type === 'audio') {
+          const src = rec(part.source)
+          if (src.type === 'base64') {
+            content.push({
+              type: 'input_audio',
+              input_audio: { data: str(src.data), format: audioFormatFromMime(str(src.media_type)) },
+            })
+          }
+        }
+        else if (part.type === 'video') {
+          const src = rec(part.source)
+          if (src.type === 'base64') {
+            const mediaType = str(src.media_type).toLowerCase() || 'video/mp4'
+            content.push({ type: 'video_url', video_url: { url: `data:${mediaType};base64,${str(src.data)}` } })
+          }
         }
       }
       if (content.length) input.push({ role, content })

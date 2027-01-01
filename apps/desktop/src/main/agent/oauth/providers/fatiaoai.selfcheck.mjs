@@ -854,6 +854,7 @@ try {
       reasoning: false,
       compat: { ...FATIAOAI_OPENAI_COMPAT },
       input: ['text', 'image'],
+      inputModalities: ['text', 'image'],
       contextWindow: 128000,
       maxTokens: 16384,
     })
@@ -864,7 +865,79 @@ try {
     assert.equal(models[1].contextWindow, 128000)
     assert.equal(models[1].maxTokens, 8192)
     assert.deepEqual(models[1].input, ['text'])
+    assert.deepEqual(models[1].inputModalities, ['text'])
+    assert.equal('inputModalities' in models[2], false, 'rows without modalities omit inputModalities')
     assert.equal(isFallbackModelList(models), false, 'live catalog results must not be marked as fallback')
+  })
+
+  await test('listModels + public catalog: full Phase 1 inputModalities preserved', async () => {
+    clearFatiaoAiPublicCatalogCache()
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/api/catalog/models') {
+        sendJson(res, 200, {
+          data: [
+            {
+              id: 'gemini-4-neon',
+              name: 'Gemini 4 Neon',
+              contextWindow: 1_000_000,
+              maxOutputTokens: 65_536,
+              modalities: ['text', 'image', 'audio', 'video', 'pdf'],
+              active: true,
+            },
+            {
+              id: 'text-only-model',
+              name: 'Text Only',
+              contextWindow: 128_000,
+              maxOutputTokens: 8_192,
+              modalities: ['text'],
+              active: true,
+            },
+            {
+              id: 'no-modalities-model',
+              name: 'No Modalities',
+              contextWindow: 128_000,
+              maxOutputTokens: 8_192,
+              active: true,
+            },
+          ],
+        })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: makeStore() })
+    const models = await adapter.listModels(
+      { dataRoot: tempRoot, signal: new AbortController().signal },
+      oauthCred({ extra: { origin: mock.origin } }),
+    )
+    const byId = Object.fromEntries(models.map((m) => [m.id, m]))
+    assert.deepEqual(byId['gemini-4-neon'].input, ['text', 'image'], 'pi-ai input stays text/image only')
+    assert.deepEqual(
+      byId['gemini-4-neon'].inputModalities,
+      ['text', 'image', 'audio', 'video', 'pdf'],
+      'full catalog modalities are preserved separately',
+    )
+    assert.deepEqual(byId['text-only-model'].input, ['text'])
+    assert.deepEqual(byId['text-only-model'].inputModalities, ['text'])
+    assert.equal('inputModalities' in byId['no-modalities-model'], false, 'omitted modalities stay omitted')
+
+    const catalog = await fetchFatiaoAiPublicCatalog({ origin: mock.origin })
+    assert.equal(catalog.fromFallback, false)
+    const catalogById = Object.fromEntries(catalog.models.map((m) => [m.id, m]))
+    assert.deepEqual(catalogById['gemini-4-neon'].input, ['text', 'image'])
+    assert.deepEqual(
+      catalogById['gemini-4-neon'].inputModalities,
+      ['text', 'image', 'audio', 'video', 'pdf'],
+      'public catalog item forwards inputModalities',
+    )
+    assert.deepEqual(catalogById['text-only-model'].inputModalities, ['text'])
+    assert.equal('inputModalities' in catalogById['no-modalities-model'], false)
+
+    const converted = Object.fromEntries(toFatiaoAiOAuthModels(catalog.models).map((m) => [m.id, m]))
+    assert.deepEqual(converted['gemini-4-neon'].input, ['text', 'image'])
+    assert.deepEqual(converted['gemini-4-neon'].inputModalities, ['text', 'image', 'audio', 'video', 'pdf'])
+    assert.equal('inputModalities' in converted['no-modalities-model'], false)
   })
 
   await test('listModels: reasoning from explicit fields and heuristic inference', async () => {

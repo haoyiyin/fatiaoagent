@@ -82,6 +82,7 @@ import { wrapFileToolDefinitions } from '../sandboxToolGuards'
 import { promoteQueue, removeAt, editInQueue, QUEUE_MAX, abortKeepingQueue, clearSteeringKeepingFollowUp } from '../queueOps'
 // Slice 1b: mirror main-side attachment text (pure node — safe to bundle in the worker).
 import { buildAttachmentContext, stripDisplayAttachmentSuffix } from '../attachmentContext'
+import { createMultimodalAttachmentExtension } from '../multimodalAttachments'
 import { reportSkillDiagnostics } from '../skillDiagnostics'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
 import { openPiSessionManager, findLastUserEntryParentId, rederiveAgentContext } from '../piSessionStore'
@@ -1107,6 +1108,16 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       sessionId,
       runId,
       onDiag: (row) => workerAppendDiag({ ...row, ts: Date.now() }),
+    }),
+  )
+
+  // Native multimodal attachment encoding (audio / video / PDF) — mirror of
+  // piSession. `activeSessionCwd` tracks the resident worker's live cwd; the
+  // live model is read from pi's extension context or the active session.
+  factories.push(
+    createMultimodalAttachmentExtension({
+      sessionCwd: () => activeSessionCwd || sessionCwd,
+      model: (ctx) => liveModelFromContext(ctx) ?? activeSession?.model ?? model,
     }),
   )
 

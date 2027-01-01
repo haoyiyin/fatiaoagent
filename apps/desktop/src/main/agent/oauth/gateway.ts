@@ -29,18 +29,55 @@ const HOP_BY_HOP = new Set([
   'upgrade',
 ])
 
+/**
+ * 21 MiB — safely accommodates full 20 MiB Fatiao AI multimodal payloads plus
+ * minor header/wrapper variance while protecting the loopback server against
+ * unbounded body memory allocation.
+ */
+export const MAX_OAUTH_GATEWAY_BODY_BYTES = 21 * 1024 * 1024
+
+const BODY_TOO_LARGE_CODE = 'E_OAUTH_GATEWAY_BODY_TOO_LARGE'
+
 function json(res: import('node:http').ServerResponse, status: number, value: unknown): void {
   const body = JSON.stringify(value)
   res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) })
   res.end(body)
 }
 
-async function collectBody(req: IncomingMessage): Promise<Buffer> {
+async function collectBody(
+  req: IncomingMessage,
+  maxBytes: number = MAX_OAUTH_GATEWAY_BODY_BYTES,
+): Promise<Buffer> {
   return await new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
-    req.on('data', (chunk: Buffer) => chunks.push(chunk))
-    req.once('end', () => resolve(Buffer.concat(chunks)))
-    req.once('error', reject)
+    let total = 0
+    let settled = false
+    const onData = (chunk: Buffer): void => {
+      if (settled) return
+      total += chunk.length
+      if (total > maxBytes) {
+        settled = true
+        chunks.length = 0
+        req.removeListener('data', onData)
+        // Drain the remainder without buffering it so the 413 response can
+        // still be written on the same connection.
+        req.resume()
+        reject(Object.assign(new Error('Request body too large'), { code: BODY_TOO_LARGE_CODE }))
+        return
+      }
+      chunks.push(chunk)
+    }
+    req.on('data', onData)
+    req.once('end', () => {
+      if (settled) return
+      settled = true
+      resolve(Buffer.concat(chunks))
+    })
+    req.once('error', (err) => {
+      if (settled) return
+      settled = true
+      reject(err)
+    })
   })
 }
 
@@ -243,8 +280,12 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         try {
           body = await collectBody(req)
-        } catch {
-          json(res, 400, { error: { message: 'cannot read request body', type: 'invalid_request_error' } })
+        } catch (err) {
+          if ((err as { code?: unknown } | null)?.code === BODY_TOO_LARGE_CODE) {
+            json(res, 413, { error: { message: 'Request body too large', type: 'invalid_request_error' } })
+          } else {
+            json(res, 400, { error: { message: 'cannot read request body', type: 'invalid_request_error' } })
+          }
           return
         }
       }

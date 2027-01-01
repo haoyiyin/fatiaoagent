@@ -13,6 +13,7 @@ import { createOAuthQuotaService } from './quotaService'
 import { clearOAuthAdapters, ensureBuiltinOAuthAdaptersRegistered, getOAuthAdapter, listOAuthAdapters } from './registry'
 import type { FatiaoCredentialStore as FCS } from '../credentials/credentialStore'
 import type { OAuthForwardRequest, OAuthModelDef, OAuthStoredCredential } from './types'
+import { normalizeOAuthInputModalities } from './types'
 import type { QuotaSnapshot } from './types'
 import type {
   OAuthLoginContext,
@@ -526,6 +527,9 @@ function modelsSignature(models: readonly OAuthModelDef[]): string {
       m.api ?? null,
       m.reasoning ?? null,
       m.input ? [...m.input] : null,
+      Array.isArray(m.inputModalities) && m.inputModalities.length > 0
+        ? normalizeOAuthInputModalities(m.inputModalities)
+        : null,
       m.contextWindow ?? null,
       m.maxTokens ?? null,
       m.compat ?? null,
@@ -546,7 +550,13 @@ export function syncDiscoveredOAuthModels(providerId: string, models: readonly O
   const cached = _discoveredModelsCache.get(id)
   const prevSig = _lastAppliedModelsSig.get(id) ?? (cached ? modelsSignature(cached.models) : undefined)
   _discoveredModelsCache.set(id, {
-    models: models.map((m) => ({ ...m, ...(m.input ? { input: [...m.input] } : {}) })),
+    models: models.map((m) => ({
+      ...m,
+      ...(m.input ? { input: [...m.input] } : {}),
+      ...(Array.isArray(m.inputModalities) && m.inputModalities.length > 0
+        ? { inputModalities: normalizeOAuthInputModalities(m.inputModalities) }
+        : {}),
+    })),
     fetchedAt: Date.now(),
   })
   _lastAppliedModelsSig.set(id, nextSig)
@@ -1264,14 +1274,21 @@ export async function registerOAuthProvidersInRuntime(runtime: { registerProvide
       baseUrl: `${bridge.gatewayBaseUrl.replace(/\/+$/, '')}/${encodeURIComponent(p.id)}`,
       apiKey: bridge.gatewayBearer,
       api: p.api,
-      models: p.models.map((m) => ({
-        ...m,
-        reasoning: m.reasoning ?? false,
-        input: m.input ?? ['text', 'image'],
-        cost: m.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: m.contextWindow ?? 128000,
-        maxTokens: m.maxTokens ?? 16384,
-      })),
+      models: p.models.map((m) => {
+        const compat =
+          Array.isArray(m.inputModalities) && m.inputModalities.length > 0
+            ? { ...(m.compat ?? {}), inputModalities: [...m.inputModalities] }
+            : m.compat
+        return {
+          ...m,
+          reasoning: m.reasoning ?? false,
+          input: m.input ?? ['text', 'image'],
+          ...(compat !== undefined ? { compat } : {}),
+          cost: m.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: m.contextWindow ?? 128000,
+          maxTokens: m.maxTokens ?? 16384,
+        }
+      }),
     }
     // Session identity rides as a fixed header so the gateway can route to
     // (and isolate) the right per-session adapter resource (e.g. one `agy

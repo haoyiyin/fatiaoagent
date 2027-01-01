@@ -1,4 +1,5 @@
 import { getActiveDesktopRuntimePolicy } from '../runtimePolicy'
+import type { OAuthInputModality } from '../types'
 
 /**
  * FatiaoAI desktop model-sharing DTOs (Lane B1).
@@ -371,6 +372,8 @@ export type SharableModelMapping = {
   nativeApi: NativeApi
   /** Relay vendor the catalog entry was advertised for, when known. */
   vendor?: RelayVendor
+  /** Canonical input modalities supported by both adapter and catalog. */
+  inputModalities?: OAuthInputModality[]
 }
 
 export const SHARING_NODE_CREDENTIAL_KEY = 'fatiaoai-sharing-node'

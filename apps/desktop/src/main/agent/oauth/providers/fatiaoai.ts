@@ -37,12 +37,13 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Credential } from '@earendil-works/pi-ai'
-import { OAuthCredentialExpiredError } from '../types.js'
+import { OAuthCredentialExpiredError, normalizeOAuthInputModalities } from '../types.js'
 import type {
   FatiaoCredentialStore,
   OAuthAdapterContext,
   OAuthForwardContext,
   OAuthForwardRequest,
+  OAuthInputModality,
   OAuthLoginContext,
   OAuthModelDef,
   OAuthStoredCredential,
@@ -131,6 +132,7 @@ export type FatiaoAiPublicCatalogItem = {
   maxTokens?: number
   reasoning?: boolean
   input?: ('text' | 'image')[]
+  inputModalities?: OAuthInputModality[]
   /** Integer discount percentage 1..100 (e.g. 60 for -60%, 100 for free -100%). Omitted if no discount. */
   savingsPct?: number
   /** True when the model is free ($0 active token pricing or savingsPct >= 100). */
@@ -160,6 +162,7 @@ export const FATIAOAI_FALLBACK_CATALOG_ITEMS: readonly FatiaoAiPublicCatalogItem
     ...(model.maxTokens !== undefined ? { maxTokens: model.maxTokens } : {}),
     ...(model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
     ...(model.input !== undefined ? { input: [...model.input] } : {}),
+    ...(model.inputModalities !== undefined ? { inputModalities: [...model.inputModalities] } : {}),
   }))
 
 export interface CreateFatiaoAiAdapterOptions {
@@ -788,6 +791,7 @@ function parseCatalogModelRows(rows: unknown[]): ParsedFatiaoAiCatalogRow[] {
       ? FLASH_NAME
       : rawName || id
     const modalities = Array.isArray(item.modalities) ? item.modalities : []
+    const hasModalities = Array.isArray(item.modalities) && item.modalities.length > 0
     const discount = extractFatiaoAiCatalogDiscount(item.pricing)
     const reasoning =
       typeof item.reasoning === 'boolean'
@@ -804,6 +808,7 @@ function parseCatalogModelRows(rows: unknown[]): ParsedFatiaoAiCatalogRow[] {
       input: modalities.some((m) => typeof m === 'string' && m.toLowerCase() === 'image')
         ? ['text', 'image']
         : ['text'],
+      ...(hasModalities ? { inputModalities: normalizeOAuthInputModalities(modalities) } : {}),
       contextWindow:
         typeof item.contextWindow === 'number' && item.contextWindow > 0
           ? item.contextWindow
@@ -828,6 +833,7 @@ function catalogItemFromParsedRow(row: ParsedFatiaoAiCatalogRow): FatiaoAiPublic
     ...(row.maxTokens !== undefined ? { maxTokens: row.maxTokens } : {}),
     ...(row.reasoning !== undefined ? { reasoning: row.reasoning } : {}),
     ...(row.input !== undefined ? { input: [...row.input] } : {}),
+    ...(row.inputModalities !== undefined ? { inputModalities: normalizeOAuthInputModalities(row.inputModalities) } : {}),
     ...(row.savingsPct !== undefined ? { savingsPct: row.savingsPct } : {}),
     ...(row.isFree !== undefined ? { isFree: row.isFree } : {}),
   }
@@ -837,6 +843,7 @@ function fallbackPublicCatalogModels(): FatiaoAiPublicCatalogItem[] {
   return FATIAOAI_FALLBACK_CATALOG_ITEMS.map((item) => ({
     ...item,
     ...(item.input !== undefined ? { input: [...item.input] } : {}),
+    ...(item.inputModalities !== undefined ? { inputModalities: [...item.inputModalities] } : {}),
   }))
 }
 
@@ -854,6 +861,9 @@ export function toFatiaoAiOAuthModels(items: readonly FatiaoAiPublicCatalogItem[
       ...(reasoning ? { thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP } } : {}),
       compat: { ...FATIAOAI_OPENAI_COMPAT },
       input: item.input ? [...item.input] : ['text'],
+      ...(item.inputModalities !== undefined
+        ? { inputModalities: normalizeOAuthInputModalities(item.inputModalities) }
+        : {}),
       contextWindow: item.contextWindow ?? 128000,
       maxTokens: item.maxTokens ?? 8192,
     }
@@ -1583,6 +1593,9 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
           ...(row.reasoning ? { thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP } } : {}),
           compat: { ...FATIAOAI_OPENAI_COMPAT },
           input: row.input,
+          ...(row.inputModalities !== undefined
+            ? { inputModalities: normalizeOAuthInputModalities(row.inputModalities) }
+            : {}),
           contextWindow: row.contextWindow,
           maxTokens: row.maxTokens,
         }))
