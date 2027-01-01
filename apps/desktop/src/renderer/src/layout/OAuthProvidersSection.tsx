@@ -1750,7 +1750,22 @@ export function OAuthProvidersSection(
             {sharingMasterEnabled ? t(locale, 'oauth.sharing.statusOn') : t(locale, 'oauth.sharing.statusPaused')}
           </span>
           <span className="ft-sharing-earnings" data-ft-sharing-earnings-amount="1">
-            {t(locale, 'oauth.sharing.earningsSummary', { amount: formatUsdFromUnits(sharingAvailableUnits) })}
+            {(() => {
+              const formattedUsd = formatUsdFromUnits(sharingAvailableUnits)
+              const sentinel = '\u0000'
+              const rendered = t(locale, 'oauth.sharing.earningsSummary', { amount: sentinel })
+              const idx = rendered.indexOf(sentinel)
+              if (idx < 0) return rendered
+              return (
+                <>
+                  {rendered.slice(0, idx)}
+                  <span className="ft-sharing-usd-amount" dir="ltr" data-ft-sharing-earnings-usd="1">
+                    {formattedUsd}
+                  </span>
+                  {rendered.slice(idx + sentinel.length)}
+                </>
+              )
+            })()}
           </span>
           <button
             type="button"

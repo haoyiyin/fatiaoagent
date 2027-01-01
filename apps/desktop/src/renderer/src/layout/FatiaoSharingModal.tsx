@@ -1855,18 +1855,18 @@ export function FatiaoSharingModal({
         <div className="ft-sharing-summary">
           <div className="ft-sharing-summary-available">
             <span className="ft-sharing-summary-label">{t(locale, 'oauth.sharing.available')}</span>
-            <span className="ft-sharing-summary-amount">{formatUsdFromUnits(availableUnits)}</span>
+            <span className="ft-sharing-summary-amount" dir="ltr">{formatUsdFromUnits(availableUnits)}</span>
           </div>
           {settledUnits > 0n && committedUnits > 0n && (
             <div className="ft-sharing-summary-item">
               <span>{t(locale, 'oauth.sharing.pending')}</span>
-              <span>{formatUsdFromUnits(settledUnits)}</span>
+              <span className="ft-sharing-usd-amount" dir="ltr">{formatUsdFromUnits(settledUnits)}</span>
             </div>
           )}
           {committedUnits > 0n && (
             <div className="ft-sharing-summary-item">
               <span>{t(locale, 'oauth.sharing.committed')}</span>
-              <span>{formatUsdFromUnits(committedUnits)}</span>
+              <span className="ft-sharing-usd-amount" dir="ltr">{formatUsdFromUnits(committedUnits)}</span>
             </div>
           )}
           <div className="ft-sharing-summary-item">
@@ -2112,16 +2112,18 @@ export function FatiaoSharingModal({
                 return (
                   <div key={key} className="ft-sharing-history-row" data-ft-sharing-payout-row={key}>
                     <div className="ft-sharing-history-row-main">
-                      <span className="ft-sharing-history-amount">{historyAmountText(payout.netUsd.trim() || payout.grossUsd)}</span>
-                      {chainBadge && (
-                        <span className="ft-sharing-history-chain" data-ft-sharing-payout-chain={rowChain || 'unknown'}>{chainBadge}</span>
-                      )}
-                      <span
-                        className={`ft-sharing-history-status ft-sharing-history-status--${statusBucket}`}
-                        data-ft-sharing-payout-status={statusBucket}
-                      >
-                        {formatPayoutStatus(payout.status, locale)}
-                      </span>
+                      <div className="ft-sharing-history-meta">
+                        <span className="ft-sharing-history-amount" dir="ltr">{historyAmountText(payout.netUsd.trim() || payout.grossUsd)}</span>
+                        {chainBadge && (
+                          <span className="ft-sharing-history-chain" dir="ltr" data-ft-sharing-payout-chain={rowChain || 'unknown'}>{chainBadge}</span>
+                        )}
+                        <span
+                          className={`ft-sharing-history-status ft-sharing-history-status--${statusBucket}`}
+                          data-ft-sharing-payout-status={statusBucket}
+                        >
+                          {formatPayoutStatus(payout.status, locale)}
+                        </span>
+                      </div>
                       <span className="ft-sharing-history-time" title={payout.createdAt}>{formatHistoryTimestamp(payout.createdAt, locale)}</span>
                     </div>
                     {payout.destinationAddress && (
@@ -2232,7 +2234,7 @@ export function FatiaoSharingModal({
                 <div className="ft-sharing-history-empty">{t(locale, 'oauth.sharing.transferHistoryEmpty')}</div>
               ) : transfers.map((transfer, idx) => (
                 <div key={transfer.id || idx} className="ft-sharing-history-row">
-                  <span>{historyAmountText(transfer.amountUsd, transfer.amountUnits)}</span>
+                  <span className="ft-sharing-usd-amount" dir="ltr">{historyAmountText(transfer.amountUsd, transfer.amountUnits)}</span>
                   <span title={transfer.createdAt}>{formatHistoryTimestamp(transfer.createdAt, locale)}</span>
                 </div>
               ))}
@@ -2251,7 +2253,7 @@ export function FatiaoSharingModal({
                   <div className="ft-sharing-giftcard-created-title">
                     {t(locale, 'oauth.sharing.giftCardCreatedTitle')}
                   </div>
-                  <span className="ft-sharing-giftcard-amount" data-ft-sharing-giftcard-created-amount="1">
+                  <span className="ft-sharing-giftcard-amount" dir="ltr" data-ft-sharing-giftcard-created-amount="1">
                     {historyAmountText(createdCard.amountUsd, createdCard.amountUnits)}
                   </span>
                 </div>
@@ -2474,7 +2476,7 @@ export function FatiaoSharingModal({
                       <code className="ft-sharing-giftcard-code" data-ft-sharing-giftcard-code={card.id}>
                         {showFullCode ? card.code : card.codePrefix}
                       </code>
-                      <span className="ft-sharing-giftcard-amount">
+                      <span className="ft-sharing-giftcard-amount" dir="ltr">
                         {historyAmountText(card.amountUsd, card.amountUnits)}
                       </span>
                       <span className={`ft-sharing-giftcard-status ft-sharing-giftcard-status--${card.status}`} data-ft-sharing-giftcard-status={card.status}>

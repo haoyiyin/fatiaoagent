@@ -2837,6 +2837,48 @@ try {
     rowChainBadge('p-bsc-hist', 'bsc') === 'BSC · USDT' &&
       !rowChainBadge('p-bsc-hist', 'bsc').includes('Base'),
     JSON.stringify({ text: rowChainBadge('p-bsc-hist', 'bsc'), row: rowText('p-bsc-hist') }))
+  {
+    const hasClass = (n, cls) => String(n?.props?.className ?? '').split(/\s+/).includes(cls)
+    const payoutRow = byProp(tree, 'data-ft-sharing-payout-row', 'p-sep')[0]
+    const rowMain = elements(walk(payoutRow)).find((n) => hasClass(n, 'ft-sharing-history-row-main'))
+    const rowMainChildren = (rowMain?.children ?? []).filter((n) => n && typeof n === 'object')
+    const meta = rowMainChildren.find((n) => hasClass(n, 'ft-sharing-history-meta'))
+    const time = rowMainChildren.find((n) => hasClass(n, 'ft-sharing-history-time'))
+    const metaEls = meta ? elements(walk(meta)) : []
+    check('payout history row wraps amount/chain/status in .ft-sharing-history-meta with time as sibling in .ft-sharing-history-row-main',
+      !!rowMain && !!meta && !!time &&
+        metaEls.some((n) => hasClass(n, 'ft-sharing-history-amount')) &&
+        metaEls.some((n) => hasClass(n, 'ft-sharing-history-chain')) &&
+        metaEls.some((n) => hasClass(n, 'ft-sharing-history-status')) &&
+        !metaEls.includes(time),
+      JSON.stringify({ main: !!rowMain, meta: !!meta, time: !!time }))
+    const summaryAmount = elements(tree).find((n) => hasClass(n, 'ft-sharing-summary-amount'))
+    const historyAmounts = elements(tree).filter((n) => hasClass(n, 'ft-sharing-history-amount'))
+    const historyChains = elements(tree).filter((n) => hasClass(n, 'ft-sharing-history-chain'))
+    check('.ft-sharing-summary-amount, .ft-sharing-history-amount and .ft-sharing-history-chain carry dir="ltr"',
+      summaryAmount?.props?.dir === 'ltr' &&
+        historyAmounts.length > 0 && historyAmounts.every((n) => n.props?.dir === 'ltr') &&
+        historyChains.length > 0 && historyChains.every((n) => n.props?.dir === 'ltr'),
+      JSON.stringify({
+        summary: summaryAmount?.props?.dir,
+        amounts: historyAmounts.map((n) => n.props?.dir),
+        chains: historyChains.map((n) => n.props?.dir),
+      }))
+    const sharingCssBlock = (cls) => appCssSrc.match(new RegExp(`\\.${cls}\\s*\\{([^}]+)\\}`))?.[1] ?? ''
+    for (const cls of ['ft-sharing-usd-amount', 'ft-sharing-summary-amount', 'ft-sharing-history-amount', 'ft-sharing-giftcard-amount', 'ft-sharing-history-chain']) {
+      const block = sharingCssBlock(cls)
+      check(`App.css .${cls} declares direction: ltr and unicode-bidi: isolate`,
+        /direction\s*:\s*ltr\s*;/.test(block) && /unicode-bidi\s*:\s*isolate\s*;/.test(block),
+        block)
+    }
+    const rowMainBlock = sharingCssBlock('ft-sharing-history-row-main')
+    const timeBlock = sharingCssBlock('ft-sharing-history-time')
+    check('App.css keeps payout history header single-row with pinned timestamp',
+      /flex-wrap\s*:\s*nowrap\s*;/.test(rowMainBlock) &&
+        /white-space\s*:\s*nowrap\s*;/.test(timeBlock) &&
+        /flex\s*:\s*0\s+0\s+auto\s*;/.test(timeBlock),
+      JSON.stringify({ rowMain: rowMainBlock, time: timeBlock }))
+  }
   check('unknown chain and malformed txHash render no explorer link',
     byProp(tree, 'data-ft-sharing-payout-explorer', 'p-poly').length === 0 &&
       byProp(tree, 'data-ft-sharing-payout-explorer', 'p-bad-tx2').length === 0)
