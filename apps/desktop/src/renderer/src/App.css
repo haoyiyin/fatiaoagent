@@ -9350,6 +9350,10 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-sharing-earnings {
   color: var(--ft-text-secondary);
 }
+.ft-sharing-usd-amount {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
 .ft-sharing-badge {
   display: inline-flex;
   align-items: center;
@@ -9814,6 +9818,8 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-size: 22px;
   font-weight: 700;
   color: var(--ft-text-title);
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 .ft-sharing-summary-item {
   display: flex;
@@ -9984,23 +9990,47 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-sharing-history-row-main {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: nowrap;
   gap: 8px;
   min-width: 0;
+}
+.ft-sharing-history-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 .ft-sharing-history-amount {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--ft-text-title);
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 .ft-sharing-history-status {
-  padding: 1px 8px;
+  padding: 1px 6px;
   border: var(--ft-border);
   border-radius: var(--ft-radius-pill);
   background: var(--ft-bg-elevated);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.ft-sharing-history-chain {
+  padding: 1px 6px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-elevated);
+  color: var(--ft-text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: nowrap;
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 .ft-sharing-history-status--withdrawing {
   color: var(--ft-warn);
@@ -10018,9 +10048,12 @@ html[data-platform="darwin"] .ft-bot-rail {
   border-color: var(--ft-danger);
 }
 .ft-sharing-history-time {
+  flex: 0 0 auto;
+  white-space: nowrap;
   margin-inline-start: auto;
   color: var(--ft-text-muted);
-  font-size: 12px;
+  font-size: 11.5px;
+  line-height: 20px;
 }
 .ft-sharing-history-row-sub {
   display: flex;
@@ -10114,6 +10147,8 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--ft-text-title);
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 .ft-sharing-giftcard-status {
   display: inline-flex;

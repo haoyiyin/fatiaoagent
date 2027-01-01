@@ -98,7 +98,7 @@ function makeFixture(cfg = {}) {
         syncBodies.push(body)
         return json({ nodePublicId: 'fpn_desktop_auth-gate-device', secret: 'fatiao_node_AUTH_GATE', nodeId: 'node-auth' })
       }
-      if (u.includes('/api/bsc/payouts')) return json({ payouts: [] })
+      if (u.includes('/api/base/payouts')) return json({ payouts: [] })
       if (u.includes('/v2/provider/gift-cards')) return json({ giftCards: [] })
       return json({})
     },

@@ -563,7 +563,11 @@ interface FatiaoSharingEarningsSummary {
   availableUnits: string
   minPayoutUnits: string
   minPayoutUsd: string
-  bscPayoutsEnabled: boolean
+  basePayoutsEnabled: boolean
+  basePayoutAddress?: string | null
+  payoutChainId?: number
+  autoApproveMaxUsdc?: string
+  bscPayoutsEnabled?: boolean
   shareBps: number
   minGiftCardUnits?: string
   minGiftCardUsd?: string
@@ -576,6 +580,7 @@ interface FatiaoSharingPayoutItem {
   status: string
   asset: string
   chain: string
+  chainId?: number | null
   destinationAddress: string
   grossUsd: string
   netUsd: string

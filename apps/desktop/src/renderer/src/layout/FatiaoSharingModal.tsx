@@ -1,5 +1,5 @@
 /**
- * FatiaoAI model-sharing earnings modal (withdraw to BSC / transfer to balance).
+ * FatiaoAI model-sharing earnings modal (withdraw native USDC on Base / transfer to balance).
  *
  * Controlled antd `<Modal>` modelled on `FatiaoTopupModal`: antd owns Escape
  * and backdrop dismissal, so this file registers NO `document` keydown
@@ -394,11 +394,40 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
         availableUnits: readText(earningsRaw.availableUnits) ?? '',
         minPayoutUnits: readText(earningsRaw.minPayoutUnits) ?? '',
         minPayoutUsd: usdText(earningsRaw.minPayoutUsd),
-        bscPayoutsEnabled: earningsRaw.bscPayoutsEnabled === true,
+        basePayoutsEnabled:
+          earningsRaw.basePayoutsEnabled === true || earningsRaw.base_payouts_enabled === true,
         shareBps: readNumber(earningsRaw.shareBps),
       }
     : null
   if (earnings && earningsRaw) {
+    const hasBasePayoutAddress =
+      Object.prototype.hasOwnProperty.call(earningsRaw, 'basePayoutAddress') ||
+      Object.prototype.hasOwnProperty.call(earningsRaw, 'base_payout_address')
+    if (hasBasePayoutAddress) {
+      earnings.basePayoutAddress =
+        readText(earningsRaw.basePayoutAddress ?? earningsRaw.base_payout_address) ?? null
+    }
+    const bscPayoutsEnabledRaw =
+      earningsRaw.bscPayoutsEnabled ?? earningsRaw.bsc_payouts_enabled
+    if (typeof bscPayoutsEnabledRaw === 'boolean') {
+      earnings.bscPayoutsEnabled = bscPayoutsEnabledRaw
+    }
+    const payoutChainIdRaw = readOptionalNumber(
+      earningsRaw.payoutChainId ??
+        earningsRaw.payout_chain_id ??
+        inner.chainId ??
+        inner.chain_id,
+    )
+    if (payoutChainIdRaw !== undefined && Number.isInteger(payoutChainIdRaw) && payoutChainIdRaw > 0) {
+      earnings.payoutChainId = payoutChainIdRaw
+    }
+    const autoApproveMaxUsdc = readText(
+      earningsRaw.autoApproveMaxUsdc ??
+        earningsRaw.auto_approve_max_usdc ??
+        inner.autoApproveMaxUsdc ??
+        inner.auto_approve_max_usdc,
+    )
+    if (autoApproveMaxUsdc !== null) earnings.autoApproveMaxUsdc = autoApproveMaxUsdc
     const minGiftCardUnits = readText(earningsRaw.minGiftCardUnits ?? earningsRaw.min_gift_card_units)
     if (minGiftCardUnits) earnings.minGiftCardUnits = minGiftCardUnits
     const minGiftCardUsdRaw = earningsRaw.minGiftCardUsd ?? earningsRaw.min_gift_card_usd
@@ -425,7 +454,14 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
     state: normalizeDisplayState(inner.state, enabled),
     providers,
     earnings,
-    payoutAddress: readText(inner.payoutAddress ?? inner.payout_address) ?? null,
+    payoutAddress:
+      readText(
+        inner.payoutAddress ??
+          inner.payout_address ??
+          inner.basePayoutAddress ??
+          inner.base_payout_address ??
+          earnings?.basePayoutAddress,
+      ) ?? null,
     payoutAddressUpdatedAt:
       readText(inner.payoutAddressUpdatedAt ?? inner.payout_address_updated_at) ?? null,
     boundEmail,
@@ -438,6 +474,7 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
         status: readText(rec.status) ?? '',
         asset: readText(rec.asset) ?? '',
         chain: readText(rec.chain) ?? '',
+        chainId: readOptionalNumber(rec.chainId ?? rec.chain_id) ?? null,
         destinationAddress: readText(rec.destinationAddress) ?? '',
         grossUsd: usdText(rec.grossUsd),
         netUsd: readText(rec.netUsd) ?? '',
@@ -655,12 +692,38 @@ export function sharingProviderState(
   return normalizeProviderDisplayState(item.state, !item.paused)
 }
 
-export function isValidBscAddress(address: string): boolean {
+export function isValidEvmAddress(address: string): boolean {
   return /^0x[0-9a-fA-F]{40}$/.test(address.trim())
 }
 
 const USD_UNITS = 100_000_000n
 const DEFAULT_MIN_GIFT_CARD_UNITS = 500_000_000n
+const DEFAULT_MIN_PAYOUT_UNITS = 500_000_000n
+const DEFAULT_AUTO_APPROVE_MAX_UNITS = 50_000_000_000n
+
+export type UsdcPayoutParseResult =
+  | { units: bigint; error: null }
+  | { units: null; error: 'precision' | 'invalid' }
+
+/** Parse a USDC payout amount with at most 6 decimal places (never truncates silently). */
+export function parseUsdcPayoutToUnits(value: string): UsdcPayoutParseResult {
+  const text = value.trim().replace(/^\$/, '')
+  if (/^\d+\.\d{7,}$/.test(text)) {
+    return { units: null, error: 'precision' }
+  }
+  if (!/^\d+(?:\.\d{1,6})?$/.test(text)) {
+    return { units: null, error: 'invalid' }
+  }
+  const [whole, fraction = ''] = text.split('.')
+  const units = BigInt(whole) * USD_UNITS + BigInt(fraction.padEnd(6, '0')) * 100n
+  if (units <= 0n) return { units: null, error: 'invalid' }
+  return { units, error: null }
+}
+
+/** Floor 1e-8 units to the 6-decimal precision accepted by Base USDC payouts. */
+export function floorUnitsToUsdc6(units: bigint): bigint {
+  return units <= 0n ? 0n : units - (units % 100n)
+}
 
 /** Parse a USD string (up to 8 decimals) into exact 1e-8 integer units. */
 export function parseUsdToUnits(value: string): bigint | null {
@@ -694,6 +757,10 @@ export function unitsToInputUsd(units: bigint): string {
 
 export function formatUsdFromUnits(units: bigint): string {
   return `$${unitsToInputUsd(units)}`
+}
+
+export function formatUsdcFromUnits(units: bigint): string {
+  return `${unitsToInputUsd(units)} USDC`
 }
 
 function formatUsdText(value: string): string {
@@ -787,6 +854,56 @@ export function truncateHexId(value: string, head = 6, tail = 4): string {
 
 export function isValidPayoutTxHash(value: string | null | undefined): value is string {
   return typeof value === 'string' && PAYOUT_EXPLORER_TX_RE.test(value.trim())
+}
+
+export function buildPayoutExplorerUrl(
+  txHash: string | null | undefined,
+  chain: string | null | undefined,
+  chainId?: number | null,
+): string | null {
+  const hash = String(txHash ?? '').trim()
+  if (!isValidPayoutTxHash(hash)) return null
+  const normalizedChain = String(chain ?? '').trim().toLowerCase()
+  if (
+    normalizedChain === 'bsc' ||
+    normalizedChain === 'bep20' ||
+    normalizedChain === 'bep-20'
+  ) {
+    return `https://bscscan.com/tx/${encodeURIComponent(hash)}`
+  }
+  if (normalizedChain === 'base' || normalizedChain === 'base-sepolia') {
+    const isSepolia = normalizedChain === 'base-sepolia' || Number(chainId) === 84532
+    const host = isSepolia ? 'https://sepolia.basescan.org' : 'https://basescan.org'
+    return `${host}/tx/${encodeURIComponent(hash)}`
+  }
+  return null
+}
+
+export function formatPayoutChainBadge(
+  chain: string | null | undefined,
+  asset: string | null | undefined,
+  chainId?: number | null,
+): string {
+  const cleanChain = String(chain ?? '').trim()
+  const cleanAsset = String(asset ?? '').trim()
+  const normalizedChain = cleanChain.toLowerCase()
+  if (
+    normalizedChain === 'bsc' ||
+    normalizedChain === 'bep20' ||
+    normalizedChain === 'bep-20'
+  ) {
+    return `BSC · ${cleanAsset || 'USDT'}`
+  }
+  if (
+    normalizedChain === 'base-sepolia' ||
+    (normalizedChain === 'base' && Number(chainId) === 84532)
+  ) {
+    return `Base Sepolia · ${cleanAsset || 'USDC'}`
+  }
+  if (normalizedChain === 'base') {
+    return `Base · ${cleanAsset || 'USDC'}`
+  }
+  return [cleanChain, cleanAsset].filter(Boolean).join(' · ')
 }
 
 function makeIdempotencyKey(prefix: string): string {
@@ -1007,22 +1124,28 @@ export function FatiaoSharingModal({
     0n
   const settledUnits = parseUsdToUnits(earnings?.settledUsd ?? '') ?? 0n
   const committedUnits = parseUsdToUnits(earnings?.committedUsd ?? '') ?? 0n
-  const minPayoutUnits =
+  const configuredMinPayoutUnits =
     parseUnitsString(earnings?.minPayoutUnits) ??
     parseUsdToUnits(earnings?.minPayoutUsd ?? '') ??
     0n
-  const bscEnabled = earnings?.bscPayoutsEnabled === true
+  const minPayoutUnits =
+    configuredMinPayoutUnits > 0n ? configuredMinPayoutUnits : DEFAULT_MIN_PAYOUT_UNITS
+  const baseEnabled = earnings?.basePayoutsEnabled === true
+  const autoApproveMaxText = readText(earnings?.autoApproveMaxUsdc) ?? '500'
+  const autoApproveMaxUnits =
+    parseUsdcPayoutToUnits(autoApproveMaxText).units ?? DEFAULT_AUTO_APPROVE_MAX_UNITS
   const sharePct = `${((earnings?.shareBps ?? 0) / 100).toString().replace(/\.0+$/, '')}%`
 
-  const withdrawUnits = parseUsdToUnits(withdrawAmount)
+  const withdrawParsed = parseUsdcPayoutToUnits(withdrawAmount)
+  const withdrawUnits = withdrawParsed.units
   const transferUnits = parseUsdToUnits(transferAmount)
-  const boundAddress = readText(status?.payoutAddress) ?? null
+  const boundAddress = readText(status?.payoutAddress ?? earnings?.basePayoutAddress) ?? null
   const boundEmail = readText(status?.boundEmail) ?? null
   const emailBound = status?.emailBound === true || Boolean(boundEmail)
   const emailInputValid =
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput.trim()) && emailInput.trim().length <= 190
   const otpCodeValid = /^\d{6}$/.test(otpCode.trim())
-  const addressValid = isValidBscAddress(address)
+  const addressValid = isValidEvmAddress(address)
   const addressUnchanged =
     !!boundAddress && address.trim().toLowerCase() === boundAddress.toLowerCase()
   const sendCodeDisabled =
@@ -1041,9 +1164,10 @@ export function FatiaoSharingModal({
   const withdrawAmountError = ((): string | null => {
     if (busy) return null
     if (!withdrawAmount.trim()) return null
+    if (withdrawParsed.error === 'precision') return t(locale, 'oauth.sharing.amountPrecisionExceeded')
     if (withdrawUnits === null || withdrawUnits <= 0n) return t(locale, 'oauth.sharing.amountInvalid')
-    if (withdrawUnits > availableUnits) return t(locale, 'oauth.sharing.amountExceeds', { amount: formatUsdFromUnits(availableUnits) })
-    if (minPayoutUnits > 0n && withdrawUnits < minPayoutUnits) return t(locale, 'oauth.sharing.amountBelowMin', { amount: formatUsdFromUnits(minPayoutUnits) })
+    if (withdrawUnits > availableUnits) return t(locale, 'oauth.sharing.amountExceeds', { amount: formatUsdcFromUnits(availableUnits) })
+    if (withdrawUnits < minPayoutUnits) return t(locale, 'oauth.sharing.amountBelowMin', { amount: formatUsdcFromUnits(minPayoutUnits) })
     return null
   })()
 
@@ -1057,7 +1181,7 @@ export function FatiaoSharingModal({
   })()
 
   const withdrawReady =
-    bscEnabled &&
+    baseEnabled &&
     !!boundAddress &&
     !editingAddress &&
     withdrawUnits !== null &&
@@ -1249,7 +1373,7 @@ export function FatiaoSharingModal({
     if (addressBusy) return
     const destinationAddress = address.trim()
     const code = otpCode.trim()
-    if (!isValidBscAddress(destinationAddress)) return
+    if (!isValidEvmAddress(destinationAddress)) return
     if (!/^\d{6}$/.test(code)) return
     if (!emailBound && !emailInputValid) return
     if (boundAddress && editingAddress && destinationAddress.toLowerCase() === boundAddress.toLowerCase()) return
@@ -1731,18 +1855,18 @@ export function FatiaoSharingModal({
         <div className="ft-sharing-summary">
           <div className="ft-sharing-summary-available">
             <span className="ft-sharing-summary-label">{t(locale, 'oauth.sharing.available')}</span>
-            <span className="ft-sharing-summary-amount">{formatUsdFromUnits(availableUnits)}</span>
+            <span className="ft-sharing-summary-amount" dir="ltr">{formatUsdFromUnits(availableUnits)}</span>
           </div>
           {settledUnits > 0n && committedUnits > 0n && (
             <div className="ft-sharing-summary-item">
               <span>{t(locale, 'oauth.sharing.pending')}</span>
-              <span>{formatUsdFromUnits(settledUnits)}</span>
+              <span className="ft-sharing-usd-amount" dir="ltr">{formatUsdFromUnits(settledUnits)}</span>
             </div>
           )}
           {committedUnits > 0n && (
             <div className="ft-sharing-summary-item">
               <span>{t(locale, 'oauth.sharing.committed')}</span>
-              <span>{formatUsdFromUnits(committedUnits)}</span>
+              <span className="ft-sharing-usd-amount" dir="ltr">{formatUsdFromUnits(committedUnits)}</span>
             </div>
           )}
           <div className="ft-sharing-summary-item">
@@ -1798,8 +1922,9 @@ export function FatiaoSharingModal({
 
         {tab === 'withdraw' ? (
           <div className="ft-sharing-pane" data-ft-sharing-pane="withdraw">
-            <div className="ft-sharing-hint">{t(locale, 'oauth.sharing.minPayout', { amount: formatUsdFromUnits(minPayoutUnits) })}</div>
-            <div className="ft-sharing-hint">{bscEnabled ? t(locale, 'oauth.sharing.bscEnabledHint') : t(locale, 'oauth.sharing.bscDisabledHint')}</div>
+            <div className="ft-sharing-hint">{t(locale, 'oauth.sharing.minPayout', { amount: formatUsdcFromUnits(minPayoutUnits) })}</div>
+            <div className="ft-sharing-hint" data-ft-sharing-payout-rules-hint="1">{t(locale, 'oauth.sharing.payoutRulesHint', { amount: autoApproveMaxText })}</div>
+            <div className="ft-sharing-hint" data-ft-sharing-base-status-hint="1">{baseEnabled ? t(locale, 'oauth.sharing.baseEnabledHint') : t(locale, 'oauth.sharing.baseDisabledHint')}</div>
             {!boundAddress ? (
               <div className="ft-sharing-bound-card" data-ft-sharing-bind-address-card="1">
                 <div className="ft-sharing-hint">{t(locale, 'oauth.sharing.bindAddressHint')}</div>
@@ -1815,6 +1940,9 @@ export function FatiaoSharingModal({
                     aria-invalid={address.trim() !== '' && !addressValid}
                   />
                 </label>
+                <div className="ft-sharing-warning" role="alert" data-ft-sharing-base-address-warning="1">
+                  {t(locale, 'oauth.sharing.baseAddressWarning')}
+                </div>
                 {address.trim() !== '' && !addressValid && (
                   <div className="ft-sharing-field-error" data-ft-sharing-address-error="1">{t(locale, 'oauth.sharing.addressInvalid')}</div>
                 )}
@@ -1850,6 +1978,9 @@ export function FatiaoSharingModal({
                     aria-invalid={address.trim() !== '' && !addressValid}
                   />
                 </label>
+                <div className="ft-sharing-warning" role="alert" data-ft-sharing-base-address-warning="1">
+                  {t(locale, 'oauth.sharing.baseAddressWarning')}
+                </div>
                 {address.trim() !== '' && !addressValid && (
                   <div className="ft-sharing-field-error" data-ft-sharing-address-error="1">{t(locale, 'oauth.sharing.addressInvalid')}</div>
                 )}
@@ -1941,13 +2072,18 @@ export function FatiaoSharingModal({
                       type="button"
                       className="ft-oauth-btn ft-oauth-btn-ghost"
                       data-ft-sharing-payout-max="1"
-                      onClick={() => setWithdrawAmount(unitsToInputUsd(availableUnits))}
+                      onClick={() => setWithdrawAmount(unitsToInputUsd(floorUnitsToUsdc6(availableUnits)))}
                     >
                       {t(locale, 'oauth.sharing.maxAmount')}
                     </button>
                   </span>
                 </label>
                 {withdrawAmountError && <div className="ft-sharing-field-error" data-ft-sharing-payout-amount-error="1">{withdrawAmountError}</div>}
+                {!withdrawAmountError && withdrawUnits !== null && withdrawUnits > autoApproveMaxUnits && (
+                  <div className="ft-sharing-hint" data-ft-sharing-manual-review-notice="1">
+                    {t(locale, 'oauth.sharing.payoutManualReviewNotice', { amount: autoApproveMaxText })}
+                  </div>
+                )}
                 <button
                   type="button"
                   className="ft-oauth-btn ft-oauth-btn-primary ft-sharing-submit"
@@ -1969,17 +2105,25 @@ export function FatiaoSharingModal({
                 const failureNotice = formatPayoutFailureNotice(payout.status, payout.failureReason, locale)
                 const addressCopyId = `payout-addr-${key}`
                 const txCopyId = `payout-tx-${key}`
-                const canExploreTx = isValidPayoutTxHash(payout.txHash)
+                const rowChain = payout.chain.trim().toLowerCase()
+                const rowChainId = payout.chainId ?? (rowChain === 'base' ? earnings?.payoutChainId ?? null : null)
+                const chainBadge = formatPayoutChainBadge(payout.chain, payout.asset, rowChainId)
+                const explorerUrl = buildPayoutExplorerUrl(payout.txHash, payout.chain, rowChainId)
                 return (
                   <div key={key} className="ft-sharing-history-row" data-ft-sharing-payout-row={key}>
                     <div className="ft-sharing-history-row-main">
-                      <span className="ft-sharing-history-amount">{historyAmountText(payout.netUsd.trim() || payout.grossUsd)}</span>
-                      <span
-                        className={`ft-sharing-history-status ft-sharing-history-status--${statusBucket}`}
-                        data-ft-sharing-payout-status={statusBucket}
-                      >
-                        {formatPayoutStatus(payout.status, locale)}
-                      </span>
+                      <div className="ft-sharing-history-meta">
+                        <span className="ft-sharing-history-amount" dir="ltr">{historyAmountText(payout.netUsd.trim() || payout.grossUsd)}</span>
+                        {chainBadge && (
+                          <span className="ft-sharing-history-chain" dir="ltr" data-ft-sharing-payout-chain={rowChain || 'unknown'}>{chainBadge}</span>
+                        )}
+                        <span
+                          className={`ft-sharing-history-status ft-sharing-history-status--${statusBucket}`}
+                          data-ft-sharing-payout-status={statusBucket}
+                        >
+                          {formatPayoutStatus(payout.status, locale)}
+                        </span>
+                      </div>
                       <span className="ft-sharing-history-time" title={payout.createdAt}>{formatHistoryTimestamp(payout.createdAt, locale)}</span>
                     </div>
                     {payout.destinationAddress && (
@@ -2014,15 +2158,13 @@ export function FatiaoSharingModal({
                             ? t(locale, 'oauth.sharing.payoutCopied')
                             : t(locale, 'oauth.sharing.payoutCopy')}
                         </button>
-                        {canExploreTx && (
+                        {explorerUrl !== null && (
                           <button
                             type="button"
                             className="ft-oauth-btn ft-oauth-btn-ghost"
                             data-ft-sharing-payout-explorer={key}
                             onClick={() => {
-                              const hash = String(payout.txHash ?? '').trim()
-                              if (!isValidPayoutTxHash(hash)) return
-                              void window.api?.modelAuthOAuthOpenExternal?.(`https://bscscan.com/tx/${encodeURIComponent(hash)}`)
+                              void window.api?.modelAuthOAuthOpenExternal?.(explorerUrl)
                             }}
                           >
                             {t(locale, 'oauth.sharing.payoutViewExplorer')}
@@ -2092,7 +2234,7 @@ export function FatiaoSharingModal({
                 <div className="ft-sharing-history-empty">{t(locale, 'oauth.sharing.transferHistoryEmpty')}</div>
               ) : transfers.map((transfer, idx) => (
                 <div key={transfer.id || idx} className="ft-sharing-history-row">
-                  <span>{historyAmountText(transfer.amountUsd, transfer.amountUnits)}</span>
+                  <span className="ft-sharing-usd-amount" dir="ltr">{historyAmountText(transfer.amountUsd, transfer.amountUnits)}</span>
                   <span title={transfer.createdAt}>{formatHistoryTimestamp(transfer.createdAt, locale)}</span>
                 </div>
               ))}
@@ -2111,7 +2253,7 @@ export function FatiaoSharingModal({
                   <div className="ft-sharing-giftcard-created-title">
                     {t(locale, 'oauth.sharing.giftCardCreatedTitle')}
                   </div>
-                  <span className="ft-sharing-giftcard-amount" data-ft-sharing-giftcard-created-amount="1">
+                  <span className="ft-sharing-giftcard-amount" dir="ltr" data-ft-sharing-giftcard-created-amount="1">
                     {historyAmountText(createdCard.amountUsd, createdCard.amountUnits)}
                   </span>
                 </div>
@@ -2334,7 +2476,7 @@ export function FatiaoSharingModal({
                       <code className="ft-sharing-giftcard-code" data-ft-sharing-giftcard-code={card.id}>
                         {showFullCode ? card.code : card.codePrefix}
                       </code>
-                      <span className="ft-sharing-giftcard-amount">
+                      <span className="ft-sharing-giftcard-amount" dir="ltr">
                         {historyAmountText(card.amountUsd, card.amountUnits)}
                       </span>
                       <span className={`ft-sharing-giftcard-status ft-sharing-giftcard-status--${card.status}`} data-ft-sharing-giftcard-status={card.status}>

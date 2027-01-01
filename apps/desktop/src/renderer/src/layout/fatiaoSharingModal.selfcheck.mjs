@@ -3,7 +3,7 @@
  * fatiaoSharingModal selfcheck — the FatiaoAI model-sharing earnings modal.
  *
  * why: this modal moves real money two ways. The withdraw leg must never be
- *      submittable to a malformed BSC address or below the host minimum, and
+ *      submittable to a malformed EVM/Base address or below the host minimum, and
  *      the transfer leg is irreversible — its submit must stay disabled until
  *      the explicit confirmation is checked AND the amount is valid
  *      (0 < amount ≤ available earnings). The modal must also stay a plain
@@ -105,7 +105,10 @@ function baseSnapshot(overrides = {}) {
       availableUnits: '1234560000',
       minPayoutUnits: '500000000',
       minPayoutUsd: '5.00000000',
-      bscPayoutsEnabled: true,
+      basePayoutsEnabled: true,
+      bscPayoutsEnabled: false,
+      autoApproveMaxUsdc: '500',
+      payoutChainId: 8453,
       shareBps: 7000,
     },
     payoutAddress: BOUND_ADDR,
@@ -113,8 +116,8 @@ function baseSnapshot(overrides = {}) {
     boundEmail: 'owner@example.com',
     emailBound: true,
     payouts: [
-      { id: 'pay-1', status: 'pending', asset: 'USDT', chain: 'BSC', destinationAddress: '0x1111111111111111111111111111111111111111', grossUsd: '6.00000000', netUsd: '5.82000000', txHash: null, failureReason: null, createdAt: '2026-01-01', completedAt: null },
-      { id: 'pay-2', status: 'failed', asset: 'USDT', chain: 'BSC', destinationAddress: '0x2222222222222222222222222222222222222222', grossUsd: '1.00000000', netUsd: '', txHash: null, failureReason: 'gas too low', createdAt: '2026-01-03', completedAt: null },
+      { id: 'pay-1', status: 'pending', asset: 'USDC', chain: 'base', chainId: 8453, destinationAddress: '0x1111111111111111111111111111111111111111', grossUsd: '6.00000000', netUsd: '5.82000000', txHash: null, failureReason: null, createdAt: '2026-01-01', completedAt: null },
+      { id: 'pay-2', status: 'failed', asset: 'USDC', chain: 'base', chainId: 8453, destinationAddress: '0x2222222222222222222222222222222222222222', grossUsd: '1.00000000', netUsd: '', txHash: null, failureReason: 'gas too low', createdAt: '2026-01-03', completedAt: null },
     ],
     transfers: [
       { id: 'tx-1', amountUnits: '200000000', amountUsd: '2.00000000', createdAt: '2026-01-02' },
@@ -250,14 +253,19 @@ const {
   formatPayoutFailureNotice,
   formatGiftCardDraftAmount,
   formatPayoutStatus,
+  formatPayoutChainBadge,
+  formatUsdcFromUnits,
   formatUsdFromUnits,
-  isValidBscAddress,
+  buildPayoutExplorerUrl,
+  floorUnitsToUsdc6,
+  isValidEvmAddress,
   isValidPayoutTxHash,
   normalizeChatgptDowngrade,
   normalizeProviderDisplayState,
   normalizeRuntimePolicyStatus,
   normalizeSharingSnapshot,
   normalizeVersionGate,
+  parseUsdcPayoutToUnits,
   parseUsdToUnits,
   pickVersionGateNotice,
   sharingMasterState,
@@ -318,17 +326,18 @@ try {
   const modalSrc = readFileSync(join(HERE, 'FatiaoSharingModal.tsx'), 'utf8')
   check('no Modal.confirm/info static call', !/Modal\.(confirm|info|success|error|warning)\s*\(/.test(modalSrc))
   check('no document keydown listener (antd owns Escape)', !/document\.addEventListener\s*\(\s*['"]keydown/.test(modalSrc))
-  check('BSC address regex is anchored 0x + 40 hex', /\/\^0x\[0-9a-fA-F\]\{40\}\$\//.test(modalSrc))
+  check('EVM address regex is anchored 0x + 40 hex', /\/\^0x\[0-9a-fA-F\]\{40\}\$\//.test(modalSrc))
+  check('legacy isValidBscAddress helper is gone', !/isValidBscAddress/.test(modalSrc))
   check('transfer submit is gated on the confirmation checkbox', /transferConfirmed/.test(modalSrc) && /data-ft-sharing-transfer-confirm="1"/.test(modalSrc))
   check('all modelAuthSharing* calls are typeof-guarded', (modalSrc.match(/typeof window\.api\.modelAuthSharing/g) ?? []).length >= 4, `count=${(modalSrc.match(/typeof window\.api\.modelAuthSharing/g) ?? []).length}`)
   check('send payout address code call is typeof-guarded', /typeof window\.api\.modelAuthSharingSendPayoutAddressCode/.test(modalSrc))
 
   // ── pure helpers ─────────────────────────────────────────────────────────
   console.log('\n[2] pure helpers')
-  check('valid BSC address passes', isValidBscAddress(VALID_ADDR) === true)
-  check('short address fails', isValidBscAddress('0xabc') === false)
-  check('non-hex address fails', isValidBscAddress('0x' + 'g'.repeat(40)) === false)
-  check('missing 0x prefix fails', isValidBscAddress('ab'.repeat(20)) === false)
+  check('valid EVM address passes', isValidEvmAddress(VALID_ADDR) === true)
+  check('short address fails', isValidEvmAddress('0xabc') === false)
+  check('non-hex address fails', isValidEvmAddress('0x' + 'g'.repeat(40)) === false)
+  check('missing 0x prefix fails', isValidEvmAddress('ab'.repeat(20)) === false)
   check('parseUsdToUnits parses whole+cents into 1e-8 BigInt', parseUsdToUnits('12.50') === 1250000000n && parseUsdToUnits('5') === 500000000n && parseUsdToUnits('0.01') === 1000000n)
   check('parseUsdToUnits parses 8-decimal backend strings exactly',
     parseUsdToUnits('12.34560000') === 1234560000n &&
@@ -568,8 +577,8 @@ try {
     byProp(zhTree, 'data-ft-sharing-modal-details-link', '1')[0].props.onClick()
     check('clicking modal details link opens zh sharer-usage console', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/console?tab=sharer-usage&lang=zh'), JSON.stringify(calls))
   }
-  check('min payout hint shows $5.00', texts(tree).join(' ').includes('$5.00'))
-  check('bsc enabled hint shown', texts(tree).join(' ').includes(t('en', 'oauth.sharing.bscEnabledHint')))
+  check('min payout hint shows 5.00 USDC', texts(tree).join(' ').includes('5.00 USDC'))
+  check('base enabled hint shown', texts(tree).join(' ').includes(t('en', 'oauth.sharing.baseEnabledHint')))
   check('payout submit disabled before valid input', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === true)
   const basePayoutText = texts(tree).join(' ')
   check('payout history lists existing payouts with truncated address (no full hex inline)',
@@ -883,14 +892,14 @@ try {
       texts(tree).join(' ').includes(t('en', 'oauth.sharing.addressUpdateSuccess')),
     texts(tree).join(' '))
 
-  // bsc disabled
-  console.log('\n[5] bsc disabled')
-  currentSnapshot = baseSnapshot({ earnings: { ...baseSnapshot().earnings, bscPayoutsEnabled: false } })
+  // base disabled
+  console.log('\n[5] base disabled')
+  currentSnapshot = baseSnapshot({ earnings: { ...baseSnapshot().earnings, basePayoutsEnabled: false, bscPayoutsEnabled: true } })
   tree = await mount(props({ status: currentSnapshot }))
-  check('bsc disabled hint shown', texts(tree).join(' ').includes(t('en', 'oauth.sharing.bscDisabledHint')))
+  check('base disabled hint shown', texts(tree).join(' ').includes(t('en', 'oauth.sharing.baseDisabledHint')))
   byProp(tree, 'data-ft-sharing-payout-amount', '1')[0].props.onChange({ target: { value: '6.00' } })
   tree = render()
-  check('bsc disabled keeps submit disabled even when otherwise valid', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === true)
+  check('base disabled keeps submit disabled even when otherwise valid', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === true)
 
   // ── transfer tab (irreversible) ──────────────────────────────────────────
   console.log('\n[6] transfer tab — irreversible gating')
@@ -952,14 +961,14 @@ try {
   })
   statusUpdates = []; calls.length = 0
   tree = await mount()
-  byProp(tree, 'data-ft-sharing-payout-amount', '1')[0].props.onChange({ target: { value: '12.34000000' } })
+  byProp(tree, 'data-ft-sharing-payout-amount', '1')[0].props.onChange({ target: { value: '12.340000' } })
   tree = render()
-  check('16: "12.34000000" is valid and enables withdraw submit (no collapse to 0)', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === false)
+  check('16: "12.340000" (6dp USDC) is valid and enables withdraw submit (no collapse to 0)', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === false)
   payoutHandler = async () => ({ ok: true, value: { status: baseSnapshot() } })
   byProp(tree, 'data-ft-sharing-payout-submit', '1')[0].props.onClick()
   await tick()
   const exactPayoutCall = calls.filter((c) => c.method === 'modelAuthSharingRequestPayout').at(-1)
-  check('16b: withdraw submits exact validated "12.34000000" string', exactPayoutCall?.params?.amountUsd === '12.34000000', JSON.stringify(exactPayoutCall?.params))
+  check('16b: withdraw submits exact validated "12.340000" string', exactPayoutCall?.params?.amountUsd === '12.340000', JSON.stringify(exactPayoutCall?.params))
 
   currentSnapshot = baseSnapshot()
   calls.length = 0
@@ -999,6 +1008,16 @@ try {
   check('.ft-sharing-tab--active uses solid var(--ft-accent) background (not muted)',
     /background\s*:\s*var\(--ft-accent\)\s*;/.test(activeTabBlock) && !/--ft-accent-muted/.test(activeTabBlock),
     activeTabBlock)
+  const historyChainBlock = appCssSrc.match(/\.ft-sharing-history-chain\s*\{([^}]+)\}/)?.[1] ?? ''
+  check('.ft-sharing-history-chain is declared in App.css with token-only styling (no hex/rgb/rgba/box-shadow)',
+    historyChainBlock.length > 0 &&
+      !/[{}]/.test(historyChainBlock) &&
+      !/#[0-9a-fA-F]{3,8}\b/.test(historyChainBlock) &&
+      !/rgba?\(/.test(historyChainBlock) &&
+      !/hsla?\(/.test(historyChainBlock) &&
+      !/box-shadow\s*:/.test(historyChainBlock) &&
+      /var\(--ft-/.test(historyChainBlock),
+    historyChainBlock)
 
   currentSnapshot = baseSnapshot({
     earnings: { ...baseSnapshot().earnings, settledUsd: '12.34560000', committedUsd: '0.00000000', availableUsd: '12.34560000', availableUnits: '1234560000' },
@@ -2610,6 +2629,329 @@ try {
     delete globalThis.navigator.clipboard.write
   }
 
+
+  console.log('\n[23] Base native USDC payout migration')
+  // pure helper contract
+  check('parseUsdcPayoutToUnits accepts up to 6 decimals exactly',
+    parseUsdcPayoutToUnits('5.123456').error === null &&
+      parseUsdcPayoutToUnits('5.123456').units === 512345600n &&
+      parseUsdcPayoutToUnits('$12.5').units === 1250000000n &&
+      parseUsdcPayoutToUnits('5').units === 500000000n,
+    String(parseUsdcPayoutToUnits('5.123456').units) + '|' + String(parseUsdcPayoutToUnits('$12.5').units))
+  check('parseUsdcPayoutToUnits rejects >6 decimals explicitly (no truncation)',
+    parseUsdcPayoutToUnits('5.1234567').error === 'precision' &&
+      parseUsdcPayoutToUnits('5.1234567').units === null &&
+      parseUsdcPayoutToUnits('1.00000000').error === 'precision')
+  check('parseUsdcPayoutToUnits rejects invalid and non-positive values',
+    parseUsdcPayoutToUnits('abc').error === 'invalid' &&
+      parseUsdcPayoutToUnits('-1').error === 'invalid' &&
+      parseUsdcPayoutToUnits('0').error === 'invalid' &&
+      parseUsdcPayoutToUnits('0.000000').error === 'invalid' &&
+      parseUsdcPayoutToUnits('1.').error === 'invalid')
+  check('floorUnitsToUsdc6 floors 8-decimal units to 6 decimals safely',
+    floorUnitsToUsdc6(1234567891n) === 1234567800n &&
+      floorUnitsToUsdc6(1234560000n) === 1234560000n &&
+      floorUnitsToUsdc6(99n) === 0n &&
+      floorUnitsToUsdc6(0n) === 0n &&
+      floorUnitsToUsdc6(-10n) === 0n)
+  check('formatUsdcFromUnits renders 6-decimal USDC text',
+    formatUsdcFromUnits(500000000n) === '5.00 USDC' &&
+      formatUsdcFromUnits(1234567800n) === '12.345678 USDC')
+  const helperTx = '0x' + 'ab'.repeat(32)
+  check('buildPayoutExplorerUrl resolves BSC and Base/Sepolia and fails closed',
+    buildPayoutExplorerUrl(helperTx, 'bsc') === `https://bscscan.com/tx/${encodeURIComponent(helperTx)}` &&
+      buildPayoutExplorerUrl(helperTx, 'BEP-20') === `https://bscscan.com/tx/${encodeURIComponent(helperTx)}` &&
+      buildPayoutExplorerUrl(helperTx, 'beP20') === `https://bscscan.com/tx/${encodeURIComponent(helperTx)}` &&
+      buildPayoutExplorerUrl(helperTx, 'base', 8453) === `https://basescan.org/tx/${encodeURIComponent(helperTx)}` &&
+      buildPayoutExplorerUrl(helperTx, 'base', 84532) === `https://sepolia.basescan.org/tx/${encodeURIComponent(helperTx)}` &&
+      buildPayoutExplorerUrl(helperTx, 'base-sepolia') === `https://sepolia.basescan.org/tx/${encodeURIComponent(helperTx)}` &&
+      buildPayoutExplorerUrl(helperTx, 'polygon', 137) === null &&
+      buildPayoutExplorerUrl('not-a-tx', 'base', 8453) === null &&
+      buildPayoutExplorerUrl(null, 'base', 8453) === null)
+  check('formatPayoutChainBadge labels BSC historical rows and Base rows distinctly',
+    formatPayoutChainBadge('BSC', 'USDT', null) === 'BSC · USDT' &&
+      formatPayoutChainBadge('bep20', '', null) === 'BSC · USDT' &&
+      formatPayoutChainBadge('BEP-20', 'USDT') === 'BSC · USDT' &&
+      formatPayoutChainBadge('base', 'USDC', 8453) === 'Base · USDC' &&
+      formatPayoutChainBadge('base', 'USDC', 84532) === 'Base Sepolia · USDC' &&
+      formatPayoutChainBadge('base-sepolia', 'USDC', null) === 'Base Sepolia · USDC' &&
+      formatPayoutChainBadge('base', '', 8453) === 'Base · USDC' &&
+      formatPayoutChainBadge('polygon', 'USDC', 137) === 'polygon · USDC' &&
+      formatPayoutChainBadge('', '') === '')
+
+  // 1. enablement comes solely from basePayoutsEnabled
+  currentSnapshot = baseSnapshot({ earnings: { ...baseSnapshot().earnings, basePayoutsEnabled: true, bscPayoutsEnabled: false } })
+  tree = await mount(props({ status: currentSnapshot }))
+  check('basePayoutsEnabled true + bscPayoutsEnabled false renders baseEnabledHint',
+    textOf(byProp(tree, 'data-ft-sharing-base-status-hint', '1')[0]) === t('en', 'oauth.sharing.baseEnabledHint'),
+    textOf(byProp(tree, 'data-ft-sharing-base-status-hint', '1')[0]))
+  byProp(tree, 'data-ft-sharing-payout-amount', '1')[0].props.onChange({ target: { value: '6.00' } })
+  tree = render()
+  check('basePayoutsEnabled true + bscPayoutsEnabled false enables submit', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === false)
+  currentSnapshot = baseSnapshot({ earnings: { ...baseSnapshot().earnings, basePayoutsEnabled: false, bscPayoutsEnabled: true } })
+  tree = await mount(props({ status: currentSnapshot }))
+  check('basePayoutsEnabled false + bscPayoutsEnabled true renders baseDisabledHint',
+    textOf(byProp(tree, 'data-ft-sharing-base-status-hint', '1')[0]) === t('en', 'oauth.sharing.baseDisabledHint'),
+    textOf(byProp(tree, 'data-ft-sharing-base-status-hint', '1')[0]))
+  byProp(tree, 'data-ft-sharing-payout-amount', '1')[0].props.onChange({ target: { value: '6.00' } })
+  tree = render()
+  check('basePayoutsEnabled false + bscPayoutsEnabled true disables submit', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === true)
+
+  // 2. normalizeSharingSnapshot never falls back to legacy BSC addresses
+  const legacyAddr = '0x' + '9'.repeat(40)
+  const legacyNormalized = normalizeSharingSnapshot(baseSnapshot({
+    payoutAddress: undefined,
+    payout_address: undefined,
+    basePayoutAddress: null,
+    base_payout_address: null,
+    bscPayoutAddress: legacyAddr,
+    bsc_payout_address: legacyAddr,
+    earnings: {
+      ...baseSnapshot().earnings,
+      basePayoutAddress: null,
+      base_payout_address: null,
+      bscPayoutAddress: legacyAddr,
+      bsc_payout_address: legacyAddr,
+    },
+  }))
+  check('normalizeSharingSnapshot zero-fallback keeps payoutAddress null when only legacy BSC address exists',
+    legacyNormalized?.payoutAddress === null &&
+      legacyNormalized?.earnings?.basePayoutAddress === null,
+    JSON.stringify({ payoutAddress: legacyNormalized?.payoutAddress, basePayoutAddress: legacyNormalized?.earnings?.basePayoutAddress }))
+  const baseEarningsNorm = normalizeSharingSnapshot(baseSnapshot({
+    earnings: {
+      ...baseSnapshot().earnings,
+      basePayoutsEnabled: true,
+      base_payouts_enabled: false,
+      basePayoutAddress: '  ' + legacyAddr + '  ',
+      payoutChainId: 8453,
+      autoApproveMaxUsdc: ' 750 ',
+    },
+    payouts: [{ id: 'p', status: 'paid', asset: 'USDC', chain: 'base', chain_id: 84532, destinationAddress: legacyAddr, grossUsd: '1', netUsd: '1', txHash: helperTx, failureReason: null, createdAt: '2026-01-01', completedAt: null }],
+  }))
+  check('normalizeSharingSnapshot reads Base earnings fields and payout chainId',
+    baseEarningsNorm?.earnings?.basePayoutsEnabled === true &&
+      baseEarningsNorm?.earnings?.basePayoutAddress === legacyAddr &&
+      baseEarningsNorm?.earnings?.payoutChainId === 8453 &&
+      baseEarningsNorm?.earnings?.autoApproveMaxUsdc === '750' &&
+      baseEarningsNorm?.payouts[0]?.chainId === 84532,
+    JSON.stringify({ earnings: baseEarningsNorm?.earnings, chainId: baseEarningsNorm?.payouts[0]?.chainId }))
+
+  // 3. prominent Base native USDC warning in bind and edit cards
+  currentSnapshot = baseSnapshot({ payoutAddress: null, payoutAddressUpdatedAt: null })
+  tree = await mount(props({ status: currentSnapshot }))
+  const bindCard = byProp(tree, 'data-ft-sharing-bind-address-card', '1')[0]
+  const bindWarnings = byProp(walk(bindCard), 'data-ft-sharing-base-address-warning', '1')
+  check('bind-address card renders prominent Base native USDC warning with role alert',
+    bindWarnings.length === 1 &&
+      bindWarnings[0]?.props?.role === 'alert' &&
+      textOf(bindWarnings[0]) === t('en', 'oauth.sharing.baseAddressWarning'),
+    JSON.stringify({ count: bindWarnings.length, role: bindWarnings[0]?.props?.role, text: textOf(bindWarnings[0]) }))
+  currentSnapshot = baseSnapshot()
+  tree = await mount(props({ status: currentSnapshot }))
+  byProp(tree, 'data-ft-sharing-edit-address', '1')[0].props.onClick()
+  tree = render()
+  const editCard = byProp(tree, 'data-ft-sharing-edit-address-card', '1')[0]
+  const editWarnings = byProp(walk(editCard), 'data-ft-sharing-base-address-warning', '1')
+  check('edit-address card renders prominent Base native USDC warning with role alert',
+    editWarnings.length === 1 &&
+      editWarnings[0]?.props?.role === 'alert' &&
+      textOf(editWarnings[0]) === t('en', 'oauth.sharing.baseAddressWarning'),
+    JSON.stringify({ count: editWarnings.length, role: editWarnings[0]?.props?.role, text: textOf(editWarnings[0]) }))
+
+  // 4. 6-decimal precision + Max floor
+  currentSnapshot = baseSnapshot()
+  tree = await mount(props({ status: currentSnapshot }))
+  byProp(tree, 'data-ft-sharing-payout-amount', '1')[0].props.onChange({ target: { value: '5.123456' } })
+  tree = render()
+  check('6-decimal withdrawal amount passes and enables submit',
+    byProp(tree, 'data-ft-sharing-payout-amount-error', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === false)
+  byProp(tree, 'data-ft-sharing-payout-amount', '1')[0].props.onChange({ target: { value: '5.1234567' } })
+  tree = render()
+  check('7-decimal withdrawal amount shows precision error and disables submit (never truncates)',
+    byProp(tree, 'data-ft-sharing-payout-amount', '1')[0]?.props.value === '5.1234567' &&
+      textOf(byProp(tree, 'data-ft-sharing-payout-amount-error', '1')[0]) === t('en', 'oauth.sharing.amountPrecisionExceeded') &&
+      byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === true,
+    JSON.stringify({ value: byProp(tree, 'data-ft-sharing-payout-amount', '1')[0]?.props.value, error: textOf(byProp(tree, 'data-ft-sharing-payout-amount-error', '1')[0]) }))
+  currentSnapshot = baseSnapshot({ earnings: { ...baseSnapshot().earnings, availableUsd: '12.34567891', availableUnits: '1234567891' } })
+  tree = await mount(props({ status: currentSnapshot }))
+  byProp(tree, 'data-ft-sharing-payout-max', '1')[0].props.onClick()
+  tree = render()
+  check('Max button floors 8-decimal available balance to valid 6-decimal USDC input',
+    byProp(tree, 'data-ft-sharing-payout-amount', '1')[0]?.props.value === '12.345678' &&
+      byProp(tree, 'data-ft-sharing-payout-amount-error', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === false,
+    JSON.stringify({ value: byProp(tree, 'data-ft-sharing-payout-amount', '1')[0]?.props.value, error: textOf(byProp(tree, 'data-ft-sharing-payout-amount-error', '1')[0]) }))
+
+  // 5. minimum 5 USDC fallback, payout rules hint, manual review notice
+  currentSnapshot = baseSnapshot({
+    earnings: {
+      ...baseSnapshot().earnings,
+      availableUsd: '600.00000000',
+      availableUnits: '60000000000',
+      minPayoutUnits: '0',
+      minPayoutUsd: '0.00000000',
+      autoApproveMaxUsdc: undefined,
+    },
+  })
+  tree = await mount(props({ status: currentSnapshot }))
+  check('minimum payout falls back to 5.00 USDC when host omits/zeroes it',
+    texts(tree).join(' ').includes(t('en', 'oauth.sharing.minPayout', { amount: '5.00 USDC' })),
+    texts(tree).join(' ').slice(0, 300))
+  check('payout rules hint shows 500 USDC auto-approve/manual-review rule',
+    textOf(byProp(tree, 'data-ft-sharing-payout-rules-hint', '1')[0]) === t('en', 'oauth.sharing.payoutRulesHint', { amount: '500' }) &&
+      textOf(byProp(tree, 'data-ft-sharing-payout-rules-hint', '1')[0]).includes('500'),
+    textOf(byProp(tree, 'data-ft-sharing-payout-rules-hint', '1')[0]))
+  byProp(tree, 'data-ft-sharing-payout-amount', '1')[0].props.onChange({ target: { value: '500.01' } })
+  tree = render()
+  check('withdrawal above auto-approve threshold shows inline manual review notice without blocking submit',
+    textOf(byProp(tree, 'data-ft-sharing-manual-review-notice', '1')[0]) === t('en', 'oauth.sharing.payoutManualReviewNotice', { amount: '500' }) &&
+      byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === false,
+    JSON.stringify({ notice: textOf(byProp(tree, 'data-ft-sharing-manual-review-notice', '1')[0]), disabled: byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled }))
+  byProp(tree, 'data-ft-sharing-payout-amount', '1')[0].props.onChange({ target: { value: '4.99' } })
+  tree = render()
+  check('withdrawal below fallback 5 USDC minimum shows 5.00 USDC error and blocks submit',
+    textOf(byProp(tree, 'data-ft-sharing-payout-amount-error', '1')[0]) === t('en', 'oauth.sharing.amountBelowMin', { amount: '5.00 USDC' }) &&
+      byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === true)
+
+  // 6. dual-chain payout history labels and explorer links
+  currentSnapshot = baseSnapshot({
+    payouts: [
+      { id: 'p-base', status: 'paid', asset: 'USDC', chain: 'base', chainId: 8453, destinationAddress: LONG_ADDR, grossUsd: '2.00000000', netUsd: '1.94000000', txHash: LONG_TX, failureReason: null, createdAt: '2026-03-01T10:00:00.000Z', completedAt: '2026-03-01T11:00:00.000Z' },
+      { id: 'p-sep', status: 'pending_review', asset: 'USDC', chain: 'base', chainId: 84532, destinationAddress: LONG_ADDR, grossUsd: '1.00000000', netUsd: '0.97000000', txHash: LONG_TX, failureReason: null, createdAt: '2026-03-02T10:00:00.000Z', completedAt: null },
+      { id: 'p-bsc-hist', status: 'completed', asset: 'USDT', chain: 'BSC', destinationAddress: LONG_ADDR, grossUsd: '3.00000000', netUsd: '2.91000000', txHash: LONG_TX, failureReason: null, createdAt: '2026-02-01T10:00:00.000Z', completedAt: '2026-02-01T11:00:00.000Z' },
+      { id: 'p-poly', status: 'confirmed', asset: 'USDC', chain: 'polygon', chainId: 137, destinationAddress: LONG_ADDR, grossUsd: '1.00000000', netUsd: '0.97000000', txHash: LONG_TX, failureReason: null, createdAt: '2026-03-03T10:00:00.000Z', completedAt: null },
+      { id: 'p-bad-tx2', status: 'confirmed', asset: 'USDC', chain: 'base', chainId: 8453, destinationAddress: LONG_ADDR, grossUsd: '1.00000000', netUsd: '0.97000000', txHash: 'not-a-tx', failureReason: null, createdAt: '2026-03-04T10:00:00.000Z', completedAt: null },
+    ],
+  })
+  calls.length = 0
+  tree = await mount(props({ status: currentSnapshot }))
+  const rowText = (id) => textOf(byProp(tree, 'data-ft-sharing-payout-row', id)[0])
+  const rowChainBadge = (id, chain) => textOf(byProp(walk(byProp(tree, 'data-ft-sharing-payout-row', id)[0]), 'data-ft-sharing-payout-chain', chain)[0])
+  check('Base payout row renders Base · USDC badge',
+    rowChainBadge('p-base', 'base') === 'Base · USDC', JSON.stringify({ text: rowChainBadge('p-base', 'base'), row: rowText('p-base') }))
+  check('Base Sepolia payout row renders Base Sepolia · USDC badge',
+    rowChainBadge('p-sep', 'base') === 'Base Sepolia · USDC', JSON.stringify({ text: rowChainBadge('p-sep', 'base'), row: rowText('p-sep') }))
+  check('historical BSC payout row keeps BSC · USDT badge (not mislabeled as Base)',
+    rowChainBadge('p-bsc-hist', 'bsc') === 'BSC · USDT' &&
+      !rowChainBadge('p-bsc-hist', 'bsc').includes('Base'),
+    JSON.stringify({ text: rowChainBadge('p-bsc-hist', 'bsc'), row: rowText('p-bsc-hist') }))
+  {
+    const hasClass = (n, cls) => String(n?.props?.className ?? '').split(/\s+/).includes(cls)
+    const payoutRow = byProp(tree, 'data-ft-sharing-payout-row', 'p-sep')[0]
+    const rowMain = elements(walk(payoutRow)).find((n) => hasClass(n, 'ft-sharing-history-row-main'))
+    const rowMainChildren = (rowMain?.children ?? []).filter((n) => n && typeof n === 'object')
+    const meta = rowMainChildren.find((n) => hasClass(n, 'ft-sharing-history-meta'))
+    const time = rowMainChildren.find((n) => hasClass(n, 'ft-sharing-history-time'))
+    const metaEls = meta ? elements(walk(meta)) : []
+    check('payout history row wraps amount/chain/status in .ft-sharing-history-meta with time as sibling in .ft-sharing-history-row-main',
+      !!rowMain && !!meta && !!time &&
+        metaEls.some((n) => hasClass(n, 'ft-sharing-history-amount')) &&
+        metaEls.some((n) => hasClass(n, 'ft-sharing-history-chain')) &&
+        metaEls.some((n) => hasClass(n, 'ft-sharing-history-status')) &&
+        !metaEls.includes(time),
+      JSON.stringify({ main: !!rowMain, meta: !!meta, time: !!time }))
+    const summaryAmount = elements(tree).find((n) => hasClass(n, 'ft-sharing-summary-amount'))
+    const historyAmounts = elements(tree).filter((n) => hasClass(n, 'ft-sharing-history-amount'))
+    const historyChains = elements(tree).filter((n) => hasClass(n, 'ft-sharing-history-chain'))
+    check('.ft-sharing-summary-amount, .ft-sharing-history-amount and .ft-sharing-history-chain carry dir="ltr"',
+      summaryAmount?.props?.dir === 'ltr' &&
+        historyAmounts.length > 0 && historyAmounts.every((n) => n.props?.dir === 'ltr') &&
+        historyChains.length > 0 && historyChains.every((n) => n.props?.dir === 'ltr'),
+      JSON.stringify({
+        summary: summaryAmount?.props?.dir,
+        amounts: historyAmounts.map((n) => n.props?.dir),
+        chains: historyChains.map((n) => n.props?.dir),
+      }))
+    const sharingCssBlock = (cls) => appCssSrc.match(new RegExp(`\\.${cls}\\s*\\{([^}]+)\\}`))?.[1] ?? ''
+    for (const cls of ['ft-sharing-usd-amount', 'ft-sharing-summary-amount', 'ft-sharing-history-amount', 'ft-sharing-giftcard-amount', 'ft-sharing-history-chain']) {
+      const block = sharingCssBlock(cls)
+      check(`App.css .${cls} declares direction: ltr and unicode-bidi: isolate`,
+        /direction\s*:\s*ltr\s*;/.test(block) && /unicode-bidi\s*:\s*isolate\s*;/.test(block),
+        block)
+    }
+    const rowMainBlock = sharingCssBlock('ft-sharing-history-row-main')
+    const timeBlock = sharingCssBlock('ft-sharing-history-time')
+    check('App.css keeps payout history header single-row with pinned timestamp',
+      /flex-wrap\s*:\s*nowrap\s*;/.test(rowMainBlock) &&
+        /white-space\s*:\s*nowrap\s*;/.test(timeBlock) &&
+        /flex\s*:\s*0\s+0\s+auto\s*;/.test(timeBlock),
+      JSON.stringify({ rowMain: rowMainBlock, time: timeBlock }))
+  }
+  check('unknown chain and malformed txHash render no explorer link',
+    byProp(tree, 'data-ft-sharing-payout-explorer', 'p-poly').length === 0 &&
+      byProp(tree, 'data-ft-sharing-payout-explorer', 'p-bad-tx2').length === 0)
+  check('paid status renders Completed; pending_review renders Withdrawing without leaking raw status',
+    rowText('p-base').includes(t('en', 'oauth.sharing.payoutStatusCompleted')) &&
+      rowText('p-sep').includes(t('en', 'oauth.sharing.payoutStatusWithdrawing')) &&
+      !rowText('p-sep').includes('pending_review') &&
+      !texts(tree).join(' ').includes('pending_review'),
+    JSON.stringify({ base: rowText('p-base'), sep: rowText('p-sep') }))
+  calls.length = 0
+  byProp(tree, 'data-ft-sharing-payout-explorer', 'p-base')[0]?.props.onClick()
+  check('Base explorer link opens basescan.org tx URL via modelAuthOAuthOpenExternal',
+    calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === `https://basescan.org/tx/${encodeURIComponent(LONG_TX)}`),
+    JSON.stringify(calls))
+  calls.length = 0
+  byProp(tree, 'data-ft-sharing-payout-explorer', 'p-sep')[0]?.props.onClick()
+  check('Base Sepolia explorer link opens sepolia.basescan.org tx URL via modelAuthOAuthOpenExternal',
+    calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === `https://sepolia.basescan.org/tx/${encodeURIComponent(LONG_TX)}`),
+    JSON.stringify(calls))
+  calls.length = 0
+  byProp(tree, 'data-ft-sharing-payout-explorer', 'p-bsc-hist')[0]?.props.onClick()
+  check('historical BSC explorer link opens bscscan.com tx URL via modelAuthOAuthOpenExternal',
+    calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === `https://bscscan.com/tx/${encodeURIComponent(LONG_TX)}`),
+    JSON.stringify(calls))
+
+  // 7. all 9 locales carry renamed/new Base keys and no stale BSC/BscScan copy
+  const baseLocaleCodes = ['zh', 'en', 'zh-hant', 'ja', 'ko', 'ru', 'vi', 'ar', 'es']
+  const baseLocaleDicts = {}
+  for (const loc of baseLocaleCodes) {
+    if (loc === 'zh' || loc === 'en') {
+      baseLocaleDicts[loc] = Object.fromEntries([...MESSAGE_KEYS].filter((k) => k.startsWith('oauth.sharing.')).map((k) => [k, t(loc, k)]))
+    } else {
+      baseLocaleDicts[loc] = JSON.parse(readFileSync(join(HERE, '..', 'i18n', 'locales', `${loc}.json`), 'utf8'))
+    }
+  }
+  const baseRequiredKeys = [
+    'oauth.sharing.baseEnabledHint',
+    'oauth.sharing.baseDisabledHint',
+    'oauth.sharing.baseAddressWarning',
+    'oauth.sharing.payoutRulesHint',
+    'oauth.sharing.payoutManualReviewNotice',
+    'oauth.sharing.amountPrecisionExceeded',
+  ]
+  for (const loc of baseLocaleCodes) {
+    const dict = baseLocaleDicts[loc]
+    const missing = baseRequiredKeys.filter((k) => typeof dict[k] !== 'string' || !dict[k].trim() || dict[k] === k)
+    check(`all 9 locales (${loc}) contain renamed/new Base payout keys`, missing.length === 0, JSON.stringify(missing))
+    check(`all 9 locales (${loc}) drop legacy bscEnabledHint/bscDisabledHint`,
+      !('oauth.sharing.bscEnabledHint' in dict) && !('oauth.sharing.bscDisabledHint' in dict))
+    check(`all 9 locales (${loc}) preserve {amount} placeholders in payout rule keys`,
+      dict['oauth.sharing.payoutRulesHint'].includes('{amount}') &&
+        dict['oauth.sharing.payoutManualReviewNotice'].includes('{amount}'))
+    check(`all 9 locales (${loc}) baseAddressWarning names Base native USDC, BSC, Polygon and USDbC`,
+      /Base/.test(dict['oauth.sharing.baseAddressWarning']) &&
+        /USDC/.test(dict['oauth.sharing.baseAddressWarning']) &&
+        /BSC/.test(dict['oauth.sharing.baseAddressWarning']) &&
+        /Polygon/.test(dict['oauth.sharing.baseAddressWarning']) &&
+        /USDbC/.test(dict['oauth.sharing.baseAddressWarning']))
+    check(`all 9 locales (${loc}) payoutViewExplorer is chain-neutral (no BscScan)`,
+      !/bscscan/i.test(dict['oauth.sharing.payoutViewExplorer']) &&
+        dict['oauth.sharing.payoutViewExplorer'] === t(loc, 'oauth.sharing.payoutViewExplorer'))
+    const staleSharingKeys = Object.entries(dict)
+      .filter(([k]) => k.startsWith('oauth.sharing.') && k !== 'oauth.sharing.baseAddressWarning')
+      .filter(([, v]) => /(?<![a-z])(?:bscscan|bsc|bep-?20|usdt)(?![a-z])/i.test(String(v)))
+      .map(([k]) => k)
+    check(`all 9 locales (${loc}) retain zero stale active BSC/BEP-20/USDT/BscScan sharing copy`,
+      staleSharingKeys.length === 0, JSON.stringify(staleSharingKeys))
+  }
+  check('legacy bscEnabledHint/bscDisabledHint are absent from MESSAGE_KEYS',
+    !MESSAGE_KEYS.has('oauth.sharing.bscEnabledHint') &&
+      !MESSAGE_KEYS.has('oauth.sharing.bscDisabledHint') &&
+      baseRequiredKeys.every((k) => MESSAGE_KEYS.has(k)))
+  currentSnapshot = baseSnapshot()
   delete globalThis.document
   // closed modal renders nothing
   check('closed modal renders nothing', render(props({ open: false })).length === 0)

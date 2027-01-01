@@ -15,7 +15,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import { ELIGIBLE_PROVIDER_IDS, isEligibleProviderId, matchSharableModels, modelsCanonicallyEqual } from './modelMatcher.ts'
-import { SharingManager, DesktopSyncError, usdDecimalToUnits, unitsToUsd8, fatiaoWsUrlFromOrigin, maskAccountLabel, DEFAULT_MIN_GIFT_CARD_UNITS, DEFAULT_MIN_GIFT_CARD_USD } from './sharingManager.ts'
+import { SharingManager, DesktopSyncError, usdDecimalToUnits, usdcDecimalToUnits, hasExcessUsdcPrecision, unitsToUsd8, fatiaoWsUrlFromOrigin, maskAccountLabel, DEFAULT_MIN_GIFT_CARD_UNITS, DEFAULT_MIN_GIFT_CARD_USD } from './sharingManager.ts'
 import { buildReportedQuota, reportedQuotaSignature } from './quotaReport.ts'
 import { createGrokOAuthAdapter, getGrokClientVersion, setGrokClientVersion, GROK_CLI_VERSION } from '../providers/grok.ts'
 import { CHATGPT_AUTO_PROBE_INTERVAL_MS, CHATGPT_PROBE_COOLDOWN_MS, DEFAULT_PROVIDER_MAX_CONCURRENCY, DEFAULT_PROVIDER_MAX_RPM, DEEPSEEK_DEFAULT_MAX_CONCURRENCY, DEEPSEEK_DEFAULT_MAX_RPM, DEEPSEEK_MAX_PROVIDER_CONCURRENCY, DEEPSEEK_MAX_PROVIDER_RPM, MAX_PROVIDER_MAX_CONCURRENCY, MAX_PROVIDER_MAX_RPM, providerLimitBounds } from './types.ts'
@@ -296,6 +296,22 @@ const giftCardItem = () => ({ id: giftCardId, code: giftCardStatus === 'active' 
 const statusUrls = []
 let payoutHistoryRequests = 0
 let failPayouts = false
+// Base payout rail fixtures (Stage 5 migration off the legacy BSC routes).
+const BSC_ADDRESS_FIXTURE = '0x1111111111111111111111111111111111111111'
+const BASE_CHAIN_ID = 8453
+let earningsBaseEnabled = true
+let earningsBscEnabled = false
+// Extra keys merged into the status payload's `earnings` object.
+let earningsExtra = {}
+// Extra keys merged on the status payload's top level.
+let statusTopExtra = {}
+// Overrides for the GET /api/base/payouts summary.
+let payoutSummaryRows = null
+let payoutSummaryChainId = BASE_CHAIN_ID
+let payoutSummaryAddressMode = 'default'
+const baseRouteHits = { 'GET /api/base/payouts': 0, 'POST /api/base/payout-address/code': 0, 'PUT /api/base/payout-address': 0, 'POST /api/base/payouts': 0 }
+const bscHits = []
+const defaultPayoutRow = () => ({ id: 'po-hist-1', status: 'paid', asset: 'USDC', chain: 'base', destinationAddress: '0xabc', grossUnits: '500000000', feeUnits: '0', netUnits: '490000000', grossUsd: '5', netUsd: '4.9', txHash: '0xbasepaidthash', failureReason: null, createdAt: '2026-01-02T00:00:00Z', completedAt: '2026-01-02T00:05:00Z' })
 let streamCallCount = 0
 const sockets = new Set()
 
@@ -306,9 +322,15 @@ const server = createServer((req, res) => {
     const body = Buffer.concat(chunks).toString()
     const json = (obj, status = 200) => { const s = JSON.stringify(obj); res.writeHead(status, { 'content-type': 'application/json' }); res.end(s) }
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (url.pathname.startsWith('/api/bsc/')) {
+      bscHits.push(`${req.method} ${url.pathname}`)
+      // Fail the run immediately: the Base migration must never touch the
+      // legacy BSC download routes.
+      throw new Error(`legacy BSC endpoint hit during Base USDC run: ${req.method} ${url.pathname}`)
+    }
     if (url.pathname === '/v2/provider/desktop/status') {
       statusUrls.push(req.url)
-      return json({ sharableModels: SHARABLE, shareBps: 8000, earnings: { availableUsd: '12.5', minPayoutUsd: '1', settledUsd: '20', committedUsd: '0', bscPayoutsEnabled: true, ...statusGiftCardLimits, maxActiveGiftCards: 50, activeGiftCardCount: giftCardStatus === 'active' ? 1 : 0 }, giftCards: [giftCardItem()], transfers: [] })
+      return json({ sharableModels: SHARABLE, shareBps: 8000, earnings: { availableUsd: '12.5', minPayoutUsd: '1', settledUsd: '20', committedUsd: '0', basePayoutsEnabled: earningsBaseEnabled, basePayoutAddress: '0xownerbaseaddress000000000000000000000001', bscPayoutsEnabled: earningsBscEnabled, ...earningsExtra, ...statusGiftCardLimits, maxActiveGiftCards: 50, activeGiftCardCount: giftCardStatus === 'active' ? 1 : 0 }, ...statusTopExtra, giftCards: [giftCardItem()], transfers: [] })
     }
     if (url.pathname === '/v2/provider/gift-cards' && req.method === 'GET') {
       giftCardListCalls++
@@ -331,7 +353,8 @@ const server = createServer((req, res) => {
       syncBodies.push(parsed)
       return json({ nodePublicId: `fpn_desktop_${parsed.deviceId}`, secret: 'fatiao_node_SECRET123', nodeId: 'node1' })
     }
-    if (url.pathname === '/api/bsc/payout-address/code' && req.method === 'POST') {
+    if (url.pathname === '/api/base/payout-address/code' && req.method === 'POST') {
+      baseRouteHits['POST /api/base/payout-address/code']++
       sendPayoutCodeBody = JSON.parse(body)
       if (sendPayoutCodeBody.email === 'bad@example.com') {
         return json({ error: { code: 'E_INVALID_EMAIL', message: 'bad email address' } }, 400)
@@ -339,7 +362,8 @@ const server = createServer((req, res) => {
       const email = sendPayoutCodeBody.email || boundEmailState || 'owner@example.com'
       return json({ ok: true, sent: true, email, willBindEmail: Boolean(sendPayoutCodeBody.email) || !emailBoundState, cooldownSeconds: 45 })
     }
-    if (url.pathname === '/api/bsc/payout-address' && req.method === 'PUT') {
+    if (url.pathname === '/api/base/payout-address' && req.method === 'PUT') {
+      baseRouteHits['PUT /api/base/payout-address']++
       setPayoutAddressBody = JSON.parse(body)
       if (setPayoutAddressBody.destination_address === '0xbad') {
         return json({ error: { code: 'E_INVALID_DESTINATION', message: 'bad destination address' } }, 400)
@@ -363,15 +387,23 @@ const server = createServer((req, res) => {
         emailNewlyBound: emailNewlyBoundState,
       })
     }
-    if (url.pathname === '/api/bsc/payouts' && req.method === 'GET') {
+    if (url.pathname === '/api/base/payouts' && req.method === 'GET') {
       payoutHistoryRequests += 1
+      baseRouteHits['GET /api/base/payouts']++
       if (failPayouts) return json({ error: { code: 'E_DOWN', message: 'payout service down' } }, 503)
-      return json({ availableUnits: '0', availableUsd: '0', committedUnits: '0', minimumGrossUnits: '0', payoutAddress: payoutAddressState, payoutAddressUpdatedAt: payoutAddressUpdatedAtState, boundEmail: boundEmailState, emailBound: emailBoundState, payouts: [{ id: 'po-hist-1', status: 'completed', asset: 'USDT', chain: 'BSC', destinationAddress: '0xabc', grossUsd: '5', netUsd: '4.9', createdAt: '2026-01-02T00:00:00Z' }] })
+      const rows = payoutSummaryRows ?? [defaultPayoutRow()]
+      const addressFields = payoutSummaryAddressMode === 'null-base'
+        ? { basePayoutAddress: null, bscPayoutAddress: BSC_ADDRESS_FIXTURE }
+        : payoutSummaryAddressMode === 'bsc-only'
+          ? { bscPayoutAddress: BSC_ADDRESS_FIXTURE }
+          : { payoutAddress: payoutAddressState, bscPayoutAddress: BSC_ADDRESS_FIXTURE }
+      return json({ availableUnits: '0', availableUsd: '0', committedUnits: '0', minimumGrossUnits: '0', chain: 'base', asset: 'USDC', chainId: payoutSummaryChainId, autoApproveMaxUsdc: '500', ...addressFields, payoutAddressUpdatedAt: payoutAddressUpdatedAtState, boundEmail: boundEmailState, emailBound: emailBoundState, payouts: rows })
     }
-    if (url.pathname === '/api/bsc/payouts' && req.method === 'POST') {
+    if (url.pathname === '/api/base/payouts' && req.method === 'POST') {
+      baseRouteHits['POST /api/base/payouts']++
       payoutBody = JSON.parse(body)
       if (payoutBody.destination_address === '0xbad') return json({ error: { code: 'E_INVALID_DESTINATION', message: 'bad destination address' } }, 400)
-      return json({ payout: { id: 'po1', status: 'pending', asset: 'USDT', chain: 'BSC', destinationAddress: payoutBody.destination_address, grossUsd: '1.005', netUsd: '1.005', createdAt: '2026-01-01T00:00:00Z' }, replayed: false })
+      return json({ payout: { id: 'po1', status: 'queued', asset: 'USDC', chain: 'base', chainId: BASE_CHAIN_ID, destinationAddress: payoutBody.destination_address, grossUsd: '1.005', netUsd: '1.005', createdAt: '2026-01-01T00:00:00Z' }, replayed: false })
     }
     if (url.pathname === '/v2/provider/earnings/transfer-to-balance') {
       transferBody = JSON.parse(body)
@@ -678,10 +710,10 @@ try {
   eq(st1.earnings.shareBps, 8000)
   eq(st1.payouts.length, 1); eq(st1.payouts[0].id, 'po-hist-1')
   ok(payoutHistoryRequests >= 1, 'payout history endpoint called')
-  eq(st1.payoutAddress, '0xabc', 'fetchServerStatus parses payoutAddress from /api/bsc/payouts')
-  eq(st1.payoutAddressUpdatedAt, '2026-01-03T00:00:00.000Z', 'fetchServerStatus parses payoutAddressUpdatedAt from /api/bsc/payouts')
-  eq(st1.boundEmail, 'owner@example.com', 'fetchServerStatus parses boundEmail from /api/bsc/payouts')
-  eq(st1.emailBound, true, 'fetchServerStatus parses emailBound from /api/bsc/payouts')
+  eq(st1.payoutAddress, '0xabc', 'fetchServerStatus parses payoutAddress from /api/base/payouts')
+  eq(st1.payoutAddressUpdatedAt, '2026-01-03T00:00:00.000Z', 'fetchServerStatus parses payoutAddressUpdatedAt from /api/base/payouts')
+  eq(st1.boundEmail, 'owner@example.com', 'fetchServerStatus parses boundEmail from /api/base/payouts')
+  eq(st1.emailBound, true, 'fetchServerStatus parses emailBound from /api/base/payouts')
   // secret only in credential store
   const nodeCred = store.get('fatiaoai-sharing-node')
   ok(nodeCred && JSON.stringify(nodeCred).includes('fatiao_node_SECRET123'), 'secret in cred store')
@@ -767,7 +799,7 @@ try {
   eq(payoutBody.gross_units, '100500000'); eq(payoutBody.destination_address, '0xabc'); eq(payoutBody.idempotency_key, 'idem-1')
   eq(po.payout.id, 'po1'); eq(po.status.state, 'on')
 
-  // fetchServerStatus exposes unbound email state from /api/bsc/payouts
+  // fetchServerStatus exposes unbound email state from /api/base/payouts
   boundEmailState = null
   emailBoundState = false
   const cachedUnboundEmail = await mgr.fetchServerStatus(true)
@@ -881,6 +913,94 @@ try {
   let transferErr = ''
   try { await mgr.transferToBalance({ amountUsd: '1', idempotencyKey: 'idem-bad' }) } catch (e) { transferErr = String(e?.message ?? e) }
   ok(transferErr.includes('E_INSUFFICIENT_EARNINGS') && transferErr.includes('not enough available earnings'), 'transfer backend error surfaced: ' + transferErr)
+
+  // ── Stage 5: Base native USDC payout rail (no legacy BSC paths) ──
+  // 1) every Base route is exercised and not a single /api/bsc/* call happened
+  ok(baseRouteHits['GET /api/base/payouts'] > 0, 'GET /api/base/payouts used for payout history')
+  ok(baseRouteHits['POST /api/base/payout-address/code'] > 0, 'POST /api/base/payout-address/code used')
+  ok(baseRouteHits['PUT /api/base/payout-address'] > 0, 'PUT /api/base/payout-address used')
+  ok(baseRouteHits['POST /api/base/payouts'] > 0, 'POST /api/base/payouts used')
+  eq(bscHits.length, 0, 'ZERO legacy /api/bsc/* requests: ' + JSON.stringify(bscHits))
+
+  // 2) basePayoutsEnabled is the ONLY switch; BSC cannot turn it on
+  earningsBaseEnabled = true
+  earningsBscEnabled = false
+  const stBaseOn = await mgr.getStatus({ refresh: true })
+  eq(stBaseOn.earnings.basePayoutsEnabled, true, 'basePayoutsEnabled=true surfaces on earnings')
+  eq(stBaseOn.earnings.bscPayoutsEnabled, false, 'legacy bsc flag stays read-only false')
+  earningsBaseEnabled = false
+  earningsBscEnabled = true
+  const stBaseOff = await mgr.getStatus({ refresh: true })
+  eq(stBaseOff.earnings.basePayoutsEnabled, false, 'bscPayoutsEnabled never enables Base payouts')
+  eq(stBaseOff.earnings.bscPayoutsEnabled, true, 'explicit legacy bsc flag is surfaced unchanged')
+  earningsBaseEnabled = true
+  earningsBscEnabled = false
+
+  // 3) ZERO fallback to bscPayoutAddress / bsc_payout_address (earnings, top level, summary)
+  earningsExtra = { basePayoutAddress: null, bscPayoutAddress: BSC_ADDRESS_FIXTURE }
+  payoutSummaryAddressMode = 'bsc-only'
+  const stNoBaseAddressInEarnings = await mgr.getStatus({ refresh: true })
+  eq(stNoBaseAddressInEarnings.payoutAddress, null, 'earnings bscPayoutAddress never fills payoutAddress')
+  eq(stNoBaseAddressInEarnings.earnings.basePayoutAddress, null, 'empty earnings never promote the BSC address')
+  earningsExtra = { basePayoutAddress: null }
+  statusTopExtra = { base_payout_address: null, bsc_payout_address: BSC_ADDRESS_FIXTURE }
+  const stNoBaseAddressTopLevel = await mgr.getStatus({ refresh: true })
+  eq(stNoBaseAddressTopLevel.payoutAddress, null, 'top-level bsc_payout_address never fills payoutAddress')
+  eq(stNoBaseAddressTopLevel.earnings.basePayoutAddress, null, 'no Base address leaks from the BSC field')
+  statusTopExtra = {}
+  payoutSummaryAddressMode = 'null-base'
+  const stNoBaseAddressSummary = await mgr.getStatus({ refresh: true })
+  eq(stNoBaseAddressSummary.payoutAddress, null, 'summary bscPayoutAddress never fills payoutAddress')
+  payoutSummaryAddressMode = 'default'
+  await mgr.fetchServerStatus(true)
+
+  // 4) strict Base USDC precision (6 decimals max, exact 1e-8 units)
+  eq(usdcDecimalToUnits('5'), '500000000')
+  eq(usdcDecimalToUnits('5.123456'), '512345600')
+  eq(usdcDecimalToUnits('0.000001'), '100')
+  eq(usdcDecimalToUnits('5.1234567'), null, '7 decimals rejected, never truncated/rounded')
+  eq(usdcDecimalToUnits('-1'), null)
+  eq(usdcDecimalToUnits('5.'), null)
+  eq(usdcDecimalToUnits(''), null)
+  eq(usdcDecimalToUnits('$5.5'), '550000000')
+  eq(hasExcessUsdcPrecision('5.1234567'), true)
+  eq(hasExcessUsdcPrecision('5.123456'), false)
+  eq(hasExcessUsdcPrecision('5'), false)
+  eq(hasExcessUsdcPrecision('$5.1234567'), true)
+  eq(hasExcessUsdcPrecision(5), false)
+  payoutBody = null
+  const payoutPostHitsBeforePrecision = baseRouteHits['POST /api/base/payouts']
+  let precisionErr = ''
+  try { await mgr.requestPayout({ amountUsd: '5.1234567', destinationAddress: '0xabc', idempotencyKey: 'idem-precision' }) } catch (e) { precisionErr = String(e?.message ?? e) }
+  ok(precisionErr.includes('E_INVALID_PAYOUT_PRECISION'), 'Base USDC amount with 7 decimals is rejected: ' + precisionErr)
+  eq(baseRouteHits['POST /api/base/payouts'], payoutPostHitsBeforePrecision, 'no HTTP request for excess precision')
+  eq(payoutBody, null, 'payout body never built for excess precision')
+
+  // 5) chainId propagates onto Base rows only
+  payoutSummaryChainId = 8453
+  payoutSummaryRows = [
+    defaultPayoutRow(),
+    { id: 'po-hist-bsc', status: 'paid', asset: 'USDT', chain: 'BSC', destinationAddress: '0xabc', grossUsd: '2', netUsd: '1.9', createdAt: '2025-06-01T00:00:00Z' },
+  ]
+  const stChainMainnet = await mgr.getStatus({ refresh: true })
+  const baseRow = stChainMainnet.payouts.find((p) => p.id === 'po-hist-1')
+  eq(baseRow.chainId, 8453, 'Base row inherits the summary chainId')
+  eq(baseRow.chain, 'base')
+  eq(baseRow.asset, 'USDC')
+  eq(baseRow.status, 'paid')
+  eq(stChainMainnet.earnings.payoutChainId, 8453, 'earnings expose the Base chain id')
+  eq(stChainMainnet.earnings.autoApproveMaxUsdc, '500', 'earnings expose autoApproveMaxUsdc')
+  const historicalBscRow = stChainMainnet.payouts.find((p) => p.id === 'po-hist-bsc')
+  eq(historicalBscRow.chain, 'BSC', 'historical BSC row keeps its chain')
+  eq(historicalBscRow.asset, 'USDT', 'historical BSC row keeps its asset')
+  eq('chainId' in historicalBscRow, false, 'historical BSC row never gains the Base chainId')
+  payoutSummaryChainId = 84532
+  const stChainTestnet = await mgr.getStatus({ refresh: true })
+  eq(stChainTestnet.payouts.find((p) => p.id === 'po-hist-1').chainId, 84532, 'Base testnet chainId propagates')
+  eq(stChainTestnet.earnings.payoutChainId, 84532, 'earnings follow the testnet chain id')
+  payoutSummaryChainId = BASE_CHAIN_ID
+  payoutSummaryRows = null
+  await mgr.fetchServerStatus(true)
 
   // ── per-provider concurrency + sliding RPM caps ──
   await mgr.setProviderPaused('deepseek-oauth', false)
@@ -1651,7 +1771,7 @@ try {
       syncBodiesGrok.push(JSON.parse(String(init?.body ?? '{}')))
       return jsonResponse({ nodePublicId: 'fpn_desktop_grok', secret: 'fatiao_node_GROK', nodeId: 'grok-node' })
     }
-    if (url.includes('/api/bsc/payouts')) return jsonResponse({ payouts: [] })
+    if (url.includes('/api/base/payouts')) return jsonResponse({ payouts: [] })
     if (url === 'https://cli-chat-proxy.grok.com/v1/responses') {
       grokResponsesCalls += 1
       const raw = init?.body ? Buffer.from(init.body).toString('utf8') : '{}'
@@ -2918,13 +3038,13 @@ try {
         return json({
           sharableModels: autoSharable,
           shareBps: 8000,
-          earnings: { availableUsd: '12.5', minPayoutUsd: '1', settledUsd: '20', committedUsd: '0', bscPayoutsEnabled: true },
+          earnings: { availableUsd: '12.5', minPayoutUsd: '1', settledUsd: '20', committedUsd: '0', basePayoutsEnabled: true, bscPayoutsEnabled: false },
           payouts: [{ id: 'po-auto-1', status: 'completed', asset: 'USDT', chain: 'BSC', destinationAddress: '0xabc', grossUsd: '5', netUsd: '4.9', createdAt: '2026-01-02T00:00:00Z' }],
           transfers: [{ id: 'tr-auto-1', amountUnits: '250000000', amountUsd: '2.5', createdAt: '2026-01-01T00:00:00Z' }],
           giftCards: [giftCardItem()],
         })
       }
-      if (url.pathname === '/api/bsc/payouts' && req.method === 'GET') {
+      if (url.pathname === '/api/base/payouts' && req.method === 'GET') {
         return json({ payouts: [{ id: 'po-auto-1', status: 'completed', asset: 'USDT', chain: 'BSC', destinationAddress: '0xabc', grossUsd: '5', netUsd: '4.9', createdAt: '2026-01-02T00:00:00Z' }] })
       }
       if (url.pathname === '/v2/provider/gift-cards' && req.method === 'GET') {
@@ -3099,7 +3219,7 @@ try {
         return json({
           sharableModels: qSharable,
           shareBps: 8000,
-          earnings: { availableUsd: '1', minPayoutUsd: '1', settledUsd: '0', committedUsd: '0', bscPayoutsEnabled: false },
+          earnings: { availableUsd: '1', minPayoutUsd: '1', settledUsd: '0', committedUsd: '0', basePayoutsEnabled: false, bscPayoutsEnabled: false },
           payouts: [],
           transfers: [],
           giftCards: [],
@@ -3110,7 +3230,7 @@ try {
         qSyncBodies.push(parsed)
         return json({ sharableModels: qSharable, nodePublicId: `fpn_desktop_${parsed.deviceId}`, secret: 'fatiao_node_105', nodeId: 'node105' })
       }
-      if (url.pathname === '/api/bsc/payouts' && req.method === 'GET') return json({ payouts: [] })
+      if (url.pathname === '/api/base/payouts' && req.method === 'GET') return json({ payouts: [] })
       if (url.pathname === '/v2/provider/gift-cards' && req.method === 'GET') return json({ giftCards: [] })
       res.writeHead(404); res.end('{}')
     })
@@ -4697,7 +4817,7 @@ function autoMsgsOpen(msgs) {
             nodeId: 'sel-node',
           })
         }
-        if (u.includes('/api/bsc/payouts')) return selJson({ payouts: [] })
+        if (u.includes('/api/base/payouts')) return selJson({ payouts: [] })
         if (u.includes('/v2/provider/gift-cards')) return selJson({ giftCards: [] })
         return selJson({})
       },
@@ -5045,7 +5165,7 @@ function autoMsgsOpen(msgs) {
           const payload = await (typeof syncResponse === 'function' ? syncResponse(body) : syncResponse)
           return rcJson(payload)
         }
-        if (u.includes('/api/bsc/payouts')) return rcJson({ payouts: [] })
+        if (u.includes('/api/base/payouts')) return rcJson({ payouts: [] })
         if (u.includes('/v2/provider/gift-cards')) return rcJson({ giftCards: [] })
         return rcJson({})
       },
@@ -5778,7 +5898,7 @@ function autoMsgsOpen(msgs) {
           syncBodies.push(parsed)
           return json({ nodePublicId: `fpn_desktop_${parsed.deviceId}`, secret: 'fatiao_node_QS', nodeId: 'node-qs' })
         }
-        if (url.pathname === '/api/bsc/payouts' && req.method === 'GET') return json({ payouts: [] })
+        if (url.pathname === '/api/base/payouts' && req.method === 'GET') return json({ payouts: [] })
         if (url.pathname === '/v2/provider/gift-cards' && req.method === 'GET') return json({ giftCards: [] })
         res.writeHead(404); res.end('{}')
       })

@@ -94,7 +94,7 @@ function defaultSharingSnapshot(overrides = {}) {
       availableUnits: '1234560000',
       minPayoutUnits: '500000000',
       minPayoutUsd: '5.00000000',
-      bscPayoutsEnabled: true,
+      basePayoutsEnabled: true,
       shareBps: 7000,
     },
     payouts: [],
@@ -2323,6 +2323,17 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   const masterToggle = byProp(tree, 'data-ft-sharing-master-toggle', '1')[0]
   check('master toggle is a switch with aria-checked=true', !!masterToggle && masterToggle.props.role === 'switch' && masterToggle.props['aria-checked'] === true, JSON.stringify(masterToggle?.props))
   check('earnings summary shows canonical availableUsd (12.34560000 → $12.3456)', byProp(tree, 'data-ft-sharing-earnings-amount', '1').length === 1 && texts(walk(byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0])).join('').includes('$12.3456'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0] ?? {children:[]}))))
+  {
+    const enEarnings = byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0]
+    const enEarningsUsd = byProp(tree, 'data-ft-sharing-earnings-usd', '1')[0]
+    check('en earnings USD amount is rendered in an isolated LTR span with byte-exact outer template',
+      !!enEarnings && !!enEarningsUsd &&
+        enEarningsUsd.props?.className === 'ft-sharing-usd-amount' &&
+        enEarningsUsd.props?.dir === 'ltr' &&
+        texts(walk(enEarningsUsd)).join('') === '$12.3456' &&
+        texts(walk(enEarnings)).join('') === t('en', 'oauth.sharing.earningsSummary', { amount: '$12.3456' }),
+      JSON.stringify({ usd: enEarningsUsd?.props, outer: texts(walk(enEarnings ?? { children: [] })).join('') }))
+  }
   check('master bar renders sharing details link in en', byProp(tree, 'data-ft-sharing-details-link', '1').length === 1 && texts(walk(byProp(tree, 'data-ft-sharing-details-link', '1')[0])).join('') === t('en', 'oauth.sharing.viewDetails'), JSON.stringify(byProp(tree, 'data-ft-sharing-details-link', '1').map(n => texts(walk(n)).join(''))))
   calls.length = 0
   byProp(tree, 'data-ft-sharing-details-link', '1')[0].props.onClick()
@@ -2448,6 +2459,28 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
     byProp(tree, 'data-ft-sharing-master-bar', '1').length === 1 &&
     texts(walk(byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0] ?? { children: [] })).join('').includes('$0.00'),
     JSON.stringify(texts(walk(byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0] ?? { children: [] }))))
+  // Arabic RTL: keep the localized template intact while isolating the USD amount LTR.
+  sharingSnapshot = defaultSharingSnapshot()
+  setLocale('ar'); Runtime.reset(); tree = await mount()
+  await new Promise(r => setTimeout(r, 5)); tree = render()
+  {
+    const arEarnings = byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0]
+    const arEarningsUsd = byProp(tree, 'data-ft-sharing-earnings-usd', '1')[0]
+    check('ar earnings USD amount is rendered in an isolated LTR span with byte-exact outer template',
+      !!arEarnings && !!arEarningsUsd &&
+        arEarningsUsd.props?.className === 'ft-sharing-usd-amount' &&
+        arEarningsUsd.props?.dir === 'ltr' &&
+        texts(walk(arEarningsUsd)).join('') === '$12.3456' &&
+        texts(walk(arEarnings)).join('') === t('ar', 'oauth.sharing.earningsSummary', { amount: '$12.3456' }),
+      JSON.stringify({ usd: arEarningsUsd?.props, outer: texts(walk(arEarnings ?? { children: [] })).join('') }))
+  }
+  setLocale('en')
+  {
+    const usdBlock = appCssSrc.match(/\.ft-sharing-usd-amount\s*\{([^}]+)\}/)?.[1] ?? ''
+    check('App.css .ft-sharing-usd-amount declares direction: ltr and unicode-bidi: isolate',
+      /direction\s*:\s*ltr\s*;/.test(usdBlock) && /unicode-bidi\s*:\s*isolate\s*;/.test(usdBlock),
+      usdBlock)
+  }
   delete window.api.modelAuthSharingGetStatus
   delete window.api.modelAuthSharingSetEnabled
   delete window.api.modelAuthSharingSetProviderPaused

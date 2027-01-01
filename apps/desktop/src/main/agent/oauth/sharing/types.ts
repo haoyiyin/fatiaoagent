@@ -206,7 +206,16 @@ export type FatiaoSharingEarningsSummary = {
   availableUnits: string
   minPayoutUnits: string
   minPayoutUsd: string
-  bscPayoutsEnabled: boolean
+  /** Base native USDC payouts availability. Never derived from `bscPayoutsEnabled`. */
+  basePayoutsEnabled: boolean
+  /** Base payout address straight from `base_payout_address`; never falls back to BSC. */
+  basePayoutAddress?: string | null
+  /** Chain id of the Base payout rail (8453 mainnet / 84532 testnet). */
+  payoutChainId?: number
+  /** Backend auto-approval ceiling in USDC, as returned by the server. */
+  autoApproveMaxUsdc?: string
+  /** Legacy read-only BSC flag, retained for historical payloads. Never enables Base payouts. */
+  bscPayoutsEnabled?: boolean
   shareBps: number
   minGiftCardUnits?: string
   minGiftCardUsd?: string
@@ -219,6 +228,7 @@ export type FatiaoSharingPayoutItem = {
   status: string
   asset: string
   chain: string
+  chainId?: number | null
   destinationAddress: string
   grossUsd: string
   netUsd: string
