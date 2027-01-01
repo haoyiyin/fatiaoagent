@@ -10002,6 +10002,15 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-size: 12px;
   line-height: 1.5;
 }
+.ft-sharing-history-chain {
+  padding: 1px 8px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-elevated);
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .ft-sharing-history-status--withdrawing {
   color: var(--ft-warn);
   background: var(--ft-warn-bg);

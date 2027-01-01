@@ -3,7 +3,7 @@
  * fatiaoSharingModal selfcheck — the FatiaoAI model-sharing earnings modal.
  *
  * why: this modal moves real money two ways. The withdraw leg must never be
- *      submittable to a malformed BSC address or below the host minimum, and
+ *      submittable to a malformed EVM/Base address or below the host minimum, and
  *      the transfer leg is irreversible — its submit must stay disabled until
  *      the explicit confirmation is checked AND the amount is valid
  *      (0 < amount ≤ available earnings). The modal must also stay a plain
@@ -1008,6 +1008,16 @@ try {
   check('.ft-sharing-tab--active uses solid var(--ft-accent) background (not muted)',
     /background\s*:\s*var\(--ft-accent\)\s*;/.test(activeTabBlock) && !/--ft-accent-muted/.test(activeTabBlock),
     activeTabBlock)
+  const historyChainBlock = appCssSrc.match(/\.ft-sharing-history-chain\s*\{([^}]+)\}/)?.[1] ?? ''
+  check('.ft-sharing-history-chain is declared in App.css with token-only styling (no hex/rgb/rgba/box-shadow)',
+    historyChainBlock.length > 0 &&
+      !/[{}]/.test(historyChainBlock) &&
+      !/#[0-9a-fA-F]{3,8}\b/.test(historyChainBlock) &&
+      !/rgba?\(/.test(historyChainBlock) &&
+      !/hsla?\(/.test(historyChainBlock) &&
+      !/box-shadow\s*:/.test(historyChainBlock) &&
+      /var\(--ft-/.test(historyChainBlock),
+    historyChainBlock)
 
   currentSnapshot = baseSnapshot({
     earnings: { ...baseSnapshot().earnings, settledUsd: '12.34560000', committedUsd: '0.00000000', availableUsd: '12.34560000', availableUnits: '1234560000' },
