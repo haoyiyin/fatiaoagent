@@ -125,8 +125,9 @@ Use `PUT /client/v4/accounts/<ACCOUNT_ID>/workers/scripts/fatiaoagent-feedback` 
 modules as `application/javascript+module` parts and metadata matching `wrangler.jsonc`:
 `main_module: "src/entry.mjs"`, `compatibility_date: "2026-12-01"`, the non-secret `vars`, the
 native `ratelimit` bindings (`BUG_REPORT_IP_LIMITER` namespace `1001` 5/60s and
-`BUG_REPORT_GLOBAL_LIMITER` namespace `1002` 30/60s), and `keep_bindings: ["secret_text"]`
-(secrets are provisioned separately with `wrangler secret put` and are not sent in metadata):
+`BUG_REPORT_GLOBAL_LIMITER` namespace `1002` 30/60s), `keep_bindings: ["secret_text", "secret_key"]`,
+and `observability: { "enabled": true }` (secrets are provisioned separately with `wrangler secret put`
+and are not sent in metadata):
 
 ```bash
 curl -X PUT \
@@ -135,7 +136,8 @@ curl -X PUT \
   -F 'metadata={
         "main_module":"src/entry.mjs",
         "compatibility_date":"2026-12-01",
-        "keep_bindings":["secret_text"],
+        "keep_bindings":["secret_text","secret_key"],
+        "observability":{"enabled":true},
         "bindings":[
           {"type":"plain_text","name":"GITHUB_API_BASE_URL","text":"https://api.github.com"},
           {"type":"plain_text","name":"IP_RATE_LIMIT_PERIOD_SEC","text":"60"},
@@ -144,11 +146,18 @@ curl -X PUT \
           {"type":"ratelimit","name":"BUG_REPORT_GLOBAL_LIMITER","namespace_id":"1002","simple":{"limit":30,"period":60}}
         ]
       };type=application/json' \
-  -F 'src/entry.mjs=@deploy/bug-report-worker/src/entry.mjs;type=application/javascript+module' \
-  -F 'src/index.mjs=@deploy/bug-report-worker/src/index.mjs;type=application/javascript+module' \
-  -F 'src/githubApp.mjs=@deploy/bug-report-worker/src/githubApp.mjs;type=application/javascript+module' \
-  -F 'src/sensitiveCheck.mjs=@deploy/bug-report-worker/src/sensitiveCheck.mjs;type=application/javascript+module'
+  -F 'src/entry.mjs=@deploy/bug-report-worker/src/entry.mjs;filename=src/entry.mjs;type=application/javascript+module' \
+  -F 'src/index.mjs=@deploy/bug-report-worker/src/index.mjs;filename=src/index.mjs;type=application/javascript+module' \
+  -F 'src/githubApp.mjs=@deploy/bug-report-worker/src/githubApp.mjs;filename=src/githubApp.mjs;type=application/javascript+module' \
+  -F 'src/sensitiveCheck.mjs=@deploy/bug-report-worker/src/sensitiveCheck.mjs;filename=src/sensitiveCheck.mjs;type=application/javascript+module'
 ```
+
+Each module part carries an explicit `;filename=src/<file>`, which is required so `curl` preserves
+the `src/` prefix in its `Content-Disposition` header. Without it `curl` strips the directory from
+`-F name=@path` and sends `filename="entry.mjs"`, which does not match
+`metadata.main_module: "src/entry.mjs"`. Wrangler's `createWorkerUploadForm` sends
+`filename="src/entry.mjs"`, and `;filename=src/<file>` makes `name` and `filename` match the
+`main_module` identically.
 
 A flat multipart layout also works with the exact same files: set `main_module: "entry.mjs"`
 and upload the parts as `entry.mjs`, `index.mjs`, `githubApp.mjs`, and `sensitiveCheck.mjs`
