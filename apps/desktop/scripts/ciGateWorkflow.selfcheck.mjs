@@ -32,11 +32,9 @@
 //        nothing to do with the pull request, so the bootstrap lane pins the
 //        staging steps AND their ordering here.
 //     5. `run-selfchecks.mjs` still discovers channel-plugin and deploy
-//        selfchecks and keeps its anti-empty guard (`files.length === 0 ||
-//        passed === 0`). `.selfcheck.ts` discovery is deliberately NOT asserted
-//        here: collecting `*.selfcheck.ts` ships with the independent
-//        `systemPrompt.selfcheck.ts` repair PR, so this CI bootstrap lane stays
-//        green on `origin/main` without modifying any pre-existing test file.
+//        selfchecks, discovers `*.selfcheck.ts` via `walkTs`, runs those files
+//        once under `node --import tsx`, and keeps its anti-empty guard
+//        (`files.length === 0 || passed === 0`).
 //
 // RUNTIME: plain `node` (js-yaml from the repo's node_modules, git for the
 // stacked-PR fixture). Run from the repo root:
@@ -556,6 +554,18 @@ check('run-selfchecks.mjs collects channel-plugins and deploy selfchecks', () =>
   assert.ok(src.includes("join(repoRoot, 'deploy')"), 'must walk deploy');
   assert.ok(src.includes('walk(join(repoRoot, \'channel-plugins\'), files)'), 'the channel-plugins walk must be invoked');
   assert.ok(src.includes('walk(join(repoRoot, \'deploy\'), files)'), 'the deploy walk must be invoked');
+});
+
+check('run-selfchecks.mjs discovers *.selfcheck.ts via walkTs and runs them with tsx', () => {
+  const src = readText('apps/desktop/scripts/run-selfchecks.mjs');
+  assert.ok(src.includes('function walkTs('), 'must define walkTs');
+  assert.ok(src.includes(".endsWith('.selfcheck.ts')"), 'walkTs must collect *.selfcheck.ts');
+  const walkInvoke = src.indexOf('walkTs(srcRoot, files)');
+  const sortIdx = src.indexOf('files.sort()');
+  assert.ok(walkInvoke >= 0, 'must invoke walkTs(srcRoot, files)');
+  assert.ok(sortIdx >= 0, 'must still sort discovered files');
+  assert.ok(walkInvoke < sortIdx, 'walkTs must run before files.sort()');
+  assert.ok(src.includes("f.endsWith('.selfcheck.ts')"), 'run loop must special-case .selfcheck.ts retry');
 });
 
 check('run-selfchecks.mjs cannot fake-green an empty run', () => {
