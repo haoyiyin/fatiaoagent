@@ -1,7 +1,17 @@
 /* WebUI transport shell, dialog overlays, and mobile responsive adaptation.
    Every colour/radius/easing comes from the --ft-* tokens declared in App.css.
    All rules are scoped to html[data-runtime="web"] so Electron desktop rendering
-   is untouched. Flat surfaces only: borders/dividers, no elevation shadows. */
+   is untouched. Flat surfaces only: borders/dividers, no elevation.
+
+   Layout invariants:
+     - the shell height comes from --ft-vvh (written by useVisualViewport.ts) so the
+       soft keyboard and mobile browser chrome cannot clip the composer;
+     - safe areas are owned by exactly ONE element per edge (the mobile topbar owns
+       top + inline, the composer owns bottom + inline) — nesting the same inset twice
+       is what produced the 24px dead band on iOS;
+     - every touch control is at least 36px (primary actions 38-44px). */
+
+/* ── Runtime shell: dynamic viewport height and safe areas ─────────────── */
 
 html[data-runtime="web"],
 html[data-runtime="web"] body,
@@ -20,9 +30,22 @@ html[data-runtime="web"] .ft-main {
   padding-top: 0;
 }
 
+/* AppShell sets an inline 100dvh height in web mode; the visualViewport value wins
+   so the keyboard shrink is honoured (the inline style is not !important). */
+html[data-runtime="web"] .ft-web-root {
+  height: var(--ft-vvh, 100dvh) !important;
+  max-height: var(--ft-vvh, 100dvh) !important;
+  min-height: 0;
+  overflow: hidden;
+}
+
 html[data-runtime="web"] .ft-shell {
-  height: 100dvh;
+  height: 100%;
+  min-height: 0;
   padding-top: env(safe-area-inset-top);
+  padding-inline-start: env(safe-area-inset-left);
+  padding-inline-end: env(safe-area-inset-right);
+  box-sizing: border-box;
 }
 
 html[data-runtime="web"] .ft-mobile-topbar {
@@ -35,11 +58,12 @@ html[data-runtime="web"] .ft-web-login-page {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 100dvh;
+  min-height: var(--ft-vvh, 100dvh);
   width: 100%;
   padding: 24px;
   padding-top: calc(24px + env(safe-area-inset-top));
   padding-bottom: calc(24px + env(safe-area-inset-bottom));
+  padding-inline: calc(16px + env(safe-area-inset-left)) calc(16px + env(safe-area-inset-right));
   box-sizing: border-box;
   background: var(--ft-bg-canvas);
   color: var(--ft-text);
@@ -216,6 +240,7 @@ html[data-runtime="web"] .ft-web-link-bar-btn {
   border-radius: var(--ft-radius-sm);
   color: var(--ft-text-meta);
   cursor: pointer;
+  touch-action: manipulation;
 }
 
 html[data-runtime="web"] .ft-web-link-bar-btn:hover {
@@ -290,6 +315,8 @@ html[data-runtime="web"] .ft-web-dir-picker-list {
   flex-direction: column;
   max-height: 48vh;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   border: var(--ft-border);
   border-radius: var(--ft-radius-md);
   background: var(--ft-bg-surface);
@@ -310,6 +337,7 @@ html[data-runtime="web"] .ft-web-dir-picker-entry {
   border: none;
   border-bottom: var(--ft-divider);
   cursor: pointer;
+  touch-action: manipulation;
 }
 
 html[data-runtime="web"] .ft-web-dir-picker-entry:hover:not(:disabled) {
@@ -339,6 +367,7 @@ html[data-runtime="web"] .ft-web-dir-picker-current {
 
 html[data-runtime="web"] .ft-web-dir-picker-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   margin-top: 4px;
@@ -424,6 +453,7 @@ html[data-runtime="web"] .ft-mobile-topbar-btn {
   border: none;
   border-radius: var(--ft-radius-sm);
   cursor: pointer;
+  touch-action: manipulation;
 }
 
 html[data-runtime="web"] .ft-mobile-topbar-btn:hover {
@@ -436,15 +466,38 @@ html[data-runtime="web"] .ft-mobile-topbar-btn.is-active {
 }
 
 html[data-runtime="web"] .ft-mobile-topbar-title {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   text-align: center;
   font-size: 15px;
   font-weight: 600;
   color: var(--ft-text-title);
+}
+
+html[data-runtime="web"] .ft-mobile-topbar-title-text {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html[data-runtime="web"] .ft-mobile-topbar-subtitle {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.3;
+  color: var(--ft-text-meta);
 }
 
 html[data-runtime="web"] .ft-mobile-topbar-actions {
@@ -453,16 +506,27 @@ html[data-runtime="web"] .ft-mobile-topbar-actions {
   gap: 2px;
 }
 
-/* ── Mobile adaptation ─────────────────────────────────────────────────── */
+/* ── Mobile & compact-landscape adaptation ─────────────────────────────────
+   The compact-landscape clause is folded into this block on purpose: a phone held
+   sideways (844x390, 932x430) is BELOW 1024px wide but ABOVE 768px, so the plain
+   `max-width: 768px` query alone left it with desktop geometry. */
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 500px) {
+  /* One safe-area owner per edge: the topbar below takes top + inline, so the shell
+     must NOT pad the same edges again. */
+  html[data-runtime="web"] .ft-shell {
+    padding-top: 0;
+    padding-inline: 0;
+  }
+
   html[data-runtime="web"] .ft-mobile-topbar {
     display: flex;
     align-items: center;
     gap: 4px;
-    min-height: 48px;
-    padding-inline: 4px;
+    min-height: calc(48px + env(safe-area-inset-top));
     padding-top: env(safe-area-inset-top);
+    padding-inline-start: calc(4px + env(safe-area-inset-left));
+    padding-inline-end: calc(4px + env(safe-area-inset-right));
     box-sizing: border-box;
     background: var(--ft-bg-elevated);
     border-bottom: var(--ft-border);
@@ -493,12 +557,13 @@ html[data-runtime="web"] .ft-mobile-topbar-actions {
     flex-direction: row;
     width: min(88vw, 320px);
     max-width: min(88vw, 320px);
-    height: 100dvh;
-    max-height: 100dvh;
+    height: var(--ft-vvh, 100dvh);
+    max-height: var(--ft-vvh, 100dvh);
     overflow: hidden;
     box-sizing: border-box;
     padding-top: env(safe-area-inset-top);
     padding-bottom: env(safe-area-inset-bottom);
+    padding-inline-start: env(safe-area-inset-left);
     background: var(--ft-bg-elevated);
     border-inline-end: var(--ft-border);
   }
@@ -519,6 +584,8 @@ html[data-runtime="web"] .ft-mobile-topbar-actions {
     height: 100%;
     border-inline-end: var(--ft-border);
     overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
   }
 
   html[data-runtime="web"] .ft-mobile-nav-drawer .ft-rail-toggle {
@@ -526,12 +593,15 @@ html[data-runtime="web"] .ft-mobile-topbar-actions {
   }
 
   html[data-runtime="web"] .ft-mobile-nav-drawer .ft-mobile-drawer-sider {
+    position: relative;
     flex: 1 1 auto;
     min-width: 0;
     height: 100%;
     display: flex;
     flex-direction: column;
     overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
   }
 
   html[data-runtime="web"] .ft-mobile-nav-drawer .ft-sider {
@@ -547,6 +617,51 @@ html[data-runtime="web"] .ft-mobile-topbar-actions {
     min-width: 0;
   }
 
+  html[data-runtime="web"] .ft-mobile-drawer-close {
+    position: absolute;
+    inset-block-start: 6px;
+    inset-inline-end: 6px;
+    z-index: 4;
+    width: 38px;
+    height: 38px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    border-radius: var(--ft-radius-sm);
+    background: transparent;
+    color: var(--ft-text-meta);
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  html[data-runtime="web"] .ft-mobile-drawer-close:hover,
+  html[data-runtime="web"] .ft-mobile-drawer-close:active {
+    background: var(--ft-bg-hover);
+    color: var(--ft-text);
+  }
+
+  /* The close affordance sits top-inline-end; reserve that gutter on the brand row
+     so it can never cover the bot 3-dot menu. */
+  html[data-runtime="web"] .ft-mobile-nav-drawer .ft-sidebar-brand {
+    min-height: 48px;
+    padding-inline-end: 46px;
+    align-items: center;
+  }
+
+  html[data-runtime="web"] .ft-mobile-nav-drawer .ft-session-item {
+    min-height: 44px;
+    padding-block: 8px;
+  }
+
+  /* Touch devices have no hover: the row delete control must always be reachable. */
+  html[data-runtime="web"] .ft-mobile-nav-drawer .ft-session-item .ft-session-delete {
+    opacity: 0.72;
+    pointer-events: auto;
+    min-width: 36px;
+    min-height: 36px;
+  }
+
   html[data-runtime="web"] .ft-chat-host {
     padding-inline-end: 0 !important;
     padding-right: 0 !important;
@@ -558,36 +673,121 @@ html[data-runtime="web"] .ft-mobile-topbar-actions {
     inset: 0 !important;
     width: 100% !important;
     max-width: 100% !important;
+    height: var(--ft-vvh, 100dvh) !important;
     z-index: 60 !important;
     border-inline-start: none !important;
     border-left: none !important;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    box-sizing: border-box;
   }
 
   html[data-runtime="web"] .ft-output-overlay-handle {
     display: none;
   }
 
+  /* Zero horizontal page overflow: every chat column may shrink. */
+  html[data-runtime="web"] .ft-main,
+  html[data-runtime="web"] .ft-chat-host,
+  html[data-runtime="web"] .ft-chat,
+  html[data-runtime="web"] .ft-chat-messages-wrap,
+  html[data-runtime="web"] .ft-chat-messages,
+  html[data-runtime="web"] .ft-chat-inner {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
   html[data-runtime="web"] .ft-chat {
-    padding-inline: 10px;
+    padding-inline: 0;
+  }
+
+  html[data-runtime="web"] .ft-chat-messages {
+    padding: 12px calc(10px + env(safe-area-inset-right)) 14px calc(10px + env(safe-area-inset-left));
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+
+  html[data-runtime="web"] .ft-chat-header {
+    padding: 6px 10px;
+    flex-wrap: wrap;
+    gap: 6px;
   }
 
   html[data-runtime="web"] .ft-bubble,
   html[data-runtime="web"] .ft-bubble-wrap,
   html[data-runtime="web"] .ft-assistant-response {
-    max-width: 92%;
+    max-width: 96%;
+    min-width: 0;
   }
 
   html[data-runtime="web"] .ft-md {
     padding: 10px 12px;
   }
 
-  html[data-runtime="web"] .ft-composer {
-    padding: 8px;
-    padding-bottom: calc(8px + env(safe-area-inset-bottom));
+  html[data-runtime="web"] .ft-md-codeblock-copy {
+    min-height: 34px;
+    padding: 4px 10px;
+    font-size: 12px;
+    touch-action: manipulation;
   }
 
+  /* MessageBubble keeps these hidden until hover (inline opacity/pointer-events);
+     on touch there is no hover, so the row must be permanently reachable. */
+  html[data-runtime="web"] .ft-bubble-actions {
+    opacity: 1 !important;
+    pointer-events: auto !important;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  html[data-runtime="web"] .ft-bubble-action {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 6px 8px;
+    touch-action: manipulation;
+  }
+
+  html[data-runtime="web"] .ft-bubble-edit {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  html[data-runtime="web"] .ft-hero {
+    padding: 16px 12px;
+    gap: 12px;
+  }
+
+  html[data-runtime="web"] .ft-composer {
+    padding: 8px calc(8px + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left));
+  }
+
+  /* The dock already gets the bottom inset from .ft-composer — padding it here too
+     doubled the dead band under the card. */
   html[data-runtime="web"] .ft-composer-dock-scroll {
-    padding-bottom: env(safe-area-inset-bottom);
+    padding-bottom: 0;
+  }
+
+  html[data-runtime="web"] .ft-composer-card {
+    padding: 10px 10px 8px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* iOS zooms the whole layout when a focused control is under 16px. */
+  html[data-runtime="web"] input,
+  html[data-runtime="web"] textarea,
+  html[data-runtime="web"] select,
+  html[data-runtime="web"] .ft-composer-input,
+  html[data-runtime="web"] .ft-composer-card .ft-composer-chip-input,
+  html[data-runtime="web"] .ft-composer-card textarea.ft-composer-input {
+    font-size: 16px;
+  }
+
+  html[data-runtime="web"] .ft-composer-card .ft-composer-chip-input,
+  html[data-runtime="web"] .ft-composer-card textarea.ft-composer-input {
+    max-height: min(30dvh, 176px);
+    overflow-y: auto;
   }
 
   html[data-runtime="web"] .ft-composer-toolbar {
@@ -595,20 +795,151 @@ html[data-runtime="web"] .ft-mobile-topbar-actions {
     gap: 6px;
   }
 
+  html[data-runtime="web"] .ft-composer-toolbar-left,
+  html[data-runtime="web"] .ft-composer-toolbar-right {
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  html[data-runtime="web"] .ft-composer-toolbar-btn.ant-btn,
+  html[data-runtime="web"] .ft-composer-toolbar-btn.ft-composer-mention.ant-btn,
+  html[data-runtime="web"] .ft-composer-card .ft-composer-send.ant-btn {
+    width: 38px;
+    height: 38px;
+    min-width: 38px;
+    min-height: 38px;
+    touch-action: manipulation;
+  }
+
+  html[data-runtime="web"] .ft-composer-card .ft-composer-model {
+    min-width: 0;
+    max-width: 100%;
+    flex: 0 1 auto;
+  }
+
+  html[data-runtime="web"] .ft-model-picker-trigger,
+  html[data-runtime="web"] .ft-thinking-picker-trigger {
+    min-height: 38px;
+    max-width: 100%;
+    touch-action: manipulation;
+  }
+
   html[data-runtime="web"] .ft-composer-outside {
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 4px 8px;
+    padding: 6px 4px 0;
+    min-height: 30px;
   }
 
-  html[data-runtime="web"] input,
-  html[data-runtime="web"] textarea,
-  html[data-runtime="web"] select,
-  html[data-runtime="web"] .ft-composer-input,
-  html[data-runtime="web"] .ft-composer-card textarea.ft-composer-input {
-    font-size: 16px;
+  html[data-runtime="web"] .ft-composer-outside-left,
+  html[data-runtime="web"] .ft-composer-outside-right {
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
   }
 
-  html[data-runtime="web"] .ft-settings-panel,
+  html[data-runtime="web"] .ft-composer-outside .ft-composer-project.ant-select {
+    max-width: 150px;
+  }
+
+  html[data-runtime="web"] .ft-model-picker-list {
+    max-width: calc(100vw - 16px) !important;
+    box-sizing: border-box;
+  }
+
+  html[data-runtime="web"] .ft-model-picker-search-row {
+    flex-wrap: wrap;
+  }
+
+  html[data-runtime="web"] .ft-model-picker-options {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+
+  html[data-runtime="web"] .ft-model-picker-row {
+    min-height: 40px;
+  }
+
+  html[data-runtime="web"] .ft-ask-user-card,
+  html[data-runtime="web"] .ft-approval-card,
+  html[data-runtime="web"] .ft-chat-balance-banner,
+  html[data-runtime="web"] .ft-chat-free-quota-banner {
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  /* ── Settings panel and sub-sections ─────────────────────────────────── */
+
+  html[data-runtime="web"] .ft-settings-panel {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
+  html[data-runtime="web"] .ft-settings-panel > div:first-child {
+    padding: 10px calc(12px + env(safe-area-inset-right)) 0 calc(12px + env(safe-area-inset-left)) !important;
+  }
+
+  html[data-runtime="web"] .ft-settings-panel > div:nth-child(2) {
+    padding: 12px calc(12px + env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left)) !important;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+
+  html[data-runtime="web"] .ft-settings-panel .ant-segmented-item-label {
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    padding-inline: 10px;
+  }
+
+  html[data-runtime="web"] .ft-settings-panel .ant-select {
+    max-width: 100% !important;
+  }
+
+  html[data-runtime="web"] .ft-shortcut-row {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px;
+    padding-inline: 10px;
+  }
+
+  html[data-runtime="web"] .ft-shortcut-controls {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
+  html[data-runtime="web"] .ft-oauth-row {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  html[data-runtime="web"] .ft-oauth-row-right,
+  html[data-runtime="web"] .ft-oauth-row-actions {
+    width: 100%;
+    justify-content: flex-start;
+    min-width: 0;
+  }
+
+  html[data-runtime="web"] .ft-oauth-btn {
+    min-height: 38px;
+    touch-action: manipulation;
+  }
+
+  html[data-runtime="web"] .ft-fatiao-oauth-btn {
+    flex: 1 1 100%;
+    min-height: 42px;
+  }
+
+  html[data-runtime="web"] .ft-sharing-bar {
+    gap: 8px;
+  }
+
   html[data-runtime="web"] .ft-botconfig,
   html[data-runtime="web"] .ft-library,
   html[data-runtime="web"] .ft-auto-panel,
@@ -631,7 +962,6 @@ html[data-runtime="web"] .ft-mobile-topbar-actions {
     box-sizing: border-box;
   }
 
-  html[data-runtime="web"] .ft-settings-panel > div:nth-child(2),
   html[data-runtime="web"] .ft-auto-body {
     overflow-x: hidden;
   }
@@ -659,14 +989,71 @@ html[data-runtime="web"] .ft-mobile-topbar-actions {
     overflow-x: auto;
   }
 
+  /* ── Modals and the bug-report modal ─────────────────────────────────── */
+
+  html[data-runtime="web"] .ant-modal-wrap {
+    max-height: var(--ft-vvh, 100dvh);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
   html[data-runtime="web"] .ant-modal {
-    max-width: calc(100vw - 20px) !important;
-    margin: 10px auto !important;
+    max-width: calc(100vw - 16px) !important;
+    margin: 8px auto !important;
   }
 
   html[data-runtime="web"] .ant-modal-content {
     padding: 16px;
     border-radius: var(--ft-radius-lg);
+    max-height: calc(var(--ft-vvh, 100dvh) - 16px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  html[data-runtime="web"] .ant-modal-body {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    min-height: 0;
+  }
+
+  html[data-runtime="web"] .ant-modal-close {
+    width: 40px;
+    height: 40px;
+    top: 8px;
+    inset-inline-end: 8px;
+  }
+
+  html[data-runtime="web"] .ft-bug-report-modal .ant-checkbox-wrapper {
+    min-height: 40px;
+    align-items: flex-start;
+    padding-block: 4px;
+  }
+
+  html[data-runtime="web"] .ft-bug-report-footer,
+  html[data-runtime="web"] .ft-bug-report-receipt-actions {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  html[data-runtime="web"] .ft-bug-report-footer .ant-btn,
+  html[data-runtime="web"] .ft-bug-report-receipt-actions .ant-btn {
+    min-height: 40px;
+    flex: 1 1 120px;
+    touch-action: manipulation;
+  }
+
+  html[data-runtime="web"] .ft-oauth-models-backdrop {
+    padding: 10px;
+    padding-top: calc(10px + env(safe-area-inset-top));
+    padding-bottom: calc(10px + env(safe-area-inset-bottom));
+  }
+
+  html[data-runtime="web"] .ft-oauth-models-dialog {
+    width: 100%;
+    max-width: calc(100vw - 20px);
+    max-height: calc(var(--ft-vvh, 100dvh) - 24px);
+    padding: 14px;
   }
 
   html[data-runtime="web"] .ft-web-login-card {
@@ -705,9 +1092,143 @@ html[data-runtime="web"] .ft-mobile-topbar-actions {
   }
 }
 
-/* ── Tablet adjustment ─────────────────────────────────────────────────── */
+/* ── Soft keyboard open (visualViewport reports a shrink) ──────────────── */
 
-@media (min-width: 769px) and (max-width: 1024px) {
+html[data-runtime="web"][data-kb-open="1"] .ft-composer {
+  padding-bottom: 6px;
+}
+
+html[data-runtime="web"][data-kb-open="1"] .ft-composer-outside {
+  min-height: 24px;
+  padding-top: 4px;
+}
+
+html[data-runtime="web"][data-kb-open="1"] .ft-web-link-notices {
+  inset-block-end: calc(8px + var(--ft-kb-inset, 0px));
+}
+
+html[data-runtime="web"][data-kb-open="1"] .ft-composer-card .ft-composer-chip-input,
+html[data-runtime="web"][data-kb-open="1"] .ft-composer-card textarea.ft-composer-input {
+  max-height: min(26dvh, 120px);
+}
+
+/* ── Compact landscape: phone held sideways ───────────────────────────── */
+
+@media (max-width: 1024px) and (max-height: 500px) {
+  html[data-runtime="web"] .ft-mobile-topbar {
+    min-height: 42px;
+  }
+
+  html[data-runtime="web"] .ft-mobile-topbar-btn {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  html[data-runtime="web"] .ft-composer {
+    padding: 4px calc(8px + env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left));
+  }
+
+  html[data-runtime="web"] .ft-composer-card .ft-composer-chip-input,
+  html[data-runtime="web"] .ft-composer-card textarea.ft-composer-input {
+    max-height: 76px;
+  }
+
+  html[data-runtime="web"] .ft-hero {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  html[data-runtime="web"] .ant-modal-body {
+    max-height: calc(var(--ft-vvh, 100dvh) - 120px);
+  }
+}
+
+/* ── 320px-class ultra-narrow phones ───────────────────────────────────────
+   Kept at <= 360px because the 375/390 devices above that have room for the
+   44px touch ladder; below it every 4px of chrome costs a character per line. */
+
+@media (max-width: 360px) {
+  html[data-runtime="web"] .ft-chat-messages {
+    padding: 10px 6px 12px;
+  }
+
+  html[data-runtime="web"] .ft-bubble,
+  html[data-runtime="web"] .ft-bubble-wrap,
+  html[data-runtime="web"] .ft-assistant-response {
+    max-width: 98%;
+  }
+
+  html[data-runtime="web"] .ft-md {
+    padding: 8px 10px;
+  }
+
+  html[data-runtime="web"] .ft-composer {
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+  }
+
+  html[data-runtime="web"] .ft-composer-card {
+    padding: 8px 8px 6px;
+  }
+
+  html[data-runtime="web"] .ft-composer-toolbar {
+    gap: 4px;
+  }
+
+  html[data-runtime="web"] .ft-composer-card .ft-composer-model,
+  html[data-runtime="web"] .ft-model-picker-trigger {
+    max-width: 138px;
+  }
+
+  html[data-runtime="web"] .ft-mobile-nav-drawer {
+    width: min(92vw, 300px);
+    max-width: min(92vw, 300px);
+  }
+
+  html[data-runtime="web"] .ft-settings-panel > div:first-child {
+    padding: 8px 8px 0 !important;
+  }
+
+  html[data-runtime="web"] .ft-settings-panel > div:nth-child(2) {
+    padding: 10px 8px calc(16px + env(safe-area-inset-bottom)) !important;
+  }
+
+  html[data-runtime="web"] .ant-modal {
+    max-width: calc(100vw - 12px) !important;
+    margin: 6px auto !important;
+  }
+
+  html[data-runtime="web"] .ant-modal-content {
+    padding: 12px;
+  }
+}
+
+/* ── Touch pointer fallback ─────────────────────────────────────────────────
+   iPads are wider than 768px, so the mobile block above never runs there, yet
+   there is still no hover to reveal the per-bubble and per-session controls. */
+
+@media (hover: none), (pointer: coarse) {
+  html[data-runtime="web"] .ft-bubble-actions {
+    opacity: 1 !important;
+    pointer-events: auto !important;
+  }
+
+  html[data-runtime="web"] .ft-session-item .ft-session-delete {
+    opacity: 0.72;
+    pointer-events: auto;
+  }
+
+  html[data-runtime="web"] .ft-mobile-topbar-btn,
+  html[data-runtime="web"] .ft-mobile-drawer-close,
+  html[data-runtime="web"] .ft-bubble-action {
+    touch-action: manipulation;
+  }
+}
+
+/* ── Tablet: keep the rail, but respect safe areas ──────────────────────── */
+
+@media (min-width: 769px) and (max-width: 1024px) and (min-height: 501px) {
   html[data-runtime="web"] .ft-sider {
     width: 200px !important;
     min-width: 200px !important;
@@ -721,5 +1242,19 @@ html[data-runtime="web"] .ft-mobile-topbar-actions {
 
   html[data-runtime="web"] .ft-mobile-topbar {
     display: none;
+  }
+
+  html[data-runtime="web"] .ft-chat-messages {
+    padding-inline-start: calc(12px + env(safe-area-inset-left));
+    padding-inline-end: calc(12px + env(safe-area-inset-right));
+  }
+
+  html[data-runtime="web"] .ft-composer {
+    padding-inline-start: calc(12px + env(safe-area-inset-left));
+    padding-inline-end: calc(12px + env(safe-area-inset-right));
+  }
+
+  html[data-runtime="web"] .ant-modal {
+    max-width: calc(100vw - 32px) !important;
   }
 }
