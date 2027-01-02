@@ -29,8 +29,20 @@ function walk(dir, out) {
   }
 }
 
+function walkTs(dir, out) {
+  let entries;
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    if (e.name === 'node_modules' || e.name === 'out' || e.name.startsWith('dist')) continue;
+    const p = join(dir, e.name);
+    if (e.isDirectory()) walkTs(p, out);
+    else if (e.isFile() && e.name.endsWith('.selfcheck.ts')) out.push(p);
+  }
+}
+
 const files = [];
 walk(srcRoot, files);
+walkTs(srcRoot, files);
 walk(sharedSrcRoot, files);
 // Disk packs ship their own selfchecks (pure node, no Electron). They live OUTSIDE
 // src/, so the walk above never sees them — without this they were invisible to
@@ -41,6 +53,12 @@ walk(join(repoRoot, 'apps/desktop/resources/plugins'), files);
 // walk above never saw them. Without this walk the whole skill suite (each skill's
 // own `*.selfcheck.mjs`, some wrapping a Python gate) was uncollected.
 walk(join(repoRoot, 'apps/desktop/resources/skills'), files);
+// Channel packs live at the repository root (`channel-plugins/<slug>/`), outside
+// every walk above, so their `backend.selfcheck.mjs` suites never ran anywhere.
+walk(join(repoRoot, 'channel-plugins'), files);
+// Deployment assets are repo-root siblings too; `deploy/linux/deploy.selfcheck.mjs`
+// guards the installer flags and the staged office payload contract.
+walk(join(repoRoot, 'deploy'), files);
 // Python selfchecks (knowledge/kb-service) are invisible to the .mjs walk too.
 // jobs.selfcheck.py was flaky for months and nothing ran it (macOS fresh-install
 // audit, 2026-09-24) — collect *.selfcheck.py as well.
@@ -114,7 +132,7 @@ for (const f of files) {
   const rel = f.replace(repoRoot + '/', '').replaceAll('\\', '/') || f;
   let res = run('node', ['--import', 'tsx', f], f);
   let usedRetry = false;
-  if (res.code !== 0) {
+  if (res.code !== 0 && !f.endsWith('.selfcheck.ts')) {
     const retry = run('node', [f], f);
     usedRetry = true;
     res = retry;
@@ -197,5 +215,18 @@ if (pyFiles.length) {
 }
 if (failures.length) {
   for (const { rel, line } of failures) console.log(`  ${rel}: ${line}`);
+}
+
+// ── Anti-empty guard ──
+// A green run with zero executed assertions is a degraded gate, not a pass:
+// an empty discovery walk (wrong root, renamed directory, checkout without the
+// tree) must fail loudly instead of reporting "0 passed, 0 failed".
+if (files.length === 0 || passed === 0) {
+  console.error(
+    `\nERROR: refusing to report success — discovered ${files.length} selfcheck(s), ${passed} passed. ` +
+      'An empty walk must never fake-green.',
+  );
   process.exit(1);
 }
+
+if (failures.length) process.exit(1);
