@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Segmented, Select, Switch } from 'antd'
 import {
   SettingOutlined,
@@ -118,6 +118,41 @@ export default function SettingsPanel({
   const tabEntries = useSlotEntries('settings.tab')
   const tabStr = tab as string
   const activePluginId = tabStr.startsWith('plugin:') ? tabStr.slice('plugin:'.length) : null
+  const tabsScrollRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    const syncSelectedTabScroll = (): void => {
+      const scroller = tabsScrollRef.current
+      const selected =
+        scroller
+          ?.querySelector<HTMLInputElement>('input.ant-segmented-item-input:checked')
+          ?.closest<HTMLElement>('.ant-segmented-item') ??
+        scroller?.querySelector<HTMLElement>('.ant-segmented-item-selected') ??
+        null
+      if (!scroller || !selected) return
+      if (scroller.scrollWidth <= scroller.clientWidth + 1) return
+      try {
+        selected.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+      } catch {}
+      const scrollerRect = scroller.getBoundingClientRect()
+      const itemRect = selected.getBoundingClientRect()
+      if (scrollerRect.width > 0 && itemRect.width > 0) {
+        const pad = 8
+        if (itemRect.right > scrollerRect.right - pad) {
+          const delta = itemRect.right - scrollerRect.right + pad
+          if (scroller.scrollBy) scroller.scrollBy({ left: delta })
+          else scroller.scrollLeft += delta
+        } else if (itemRect.left < scrollerRect.left + pad) {
+          const delta = itemRect.left - scrollerRect.left - pad
+          if (scroller.scrollBy) scroller.scrollBy({ left: delta })
+          else scroller.scrollLeft += delta
+        }
+      }
+    }
+    syncSelectedTabScroll()
+    const raf = window.requestAnimationFrame(syncSelectedTabScroll)
+    return () => window.cancelAnimationFrame(raf)
+  }, [tab, locale, tabEntries.length])
 
   return (
     <div
@@ -130,7 +165,7 @@ export default function SettingsPanel({
           opened from. A panel-local X duplicated the sidebar and was removed
           (user decision: settings is a main view, not a modal). */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 16px 0' }}>
-        <div className="ft-slot-scroll-x" style={{ flex: 1, minWidth: 0 }}>
+        <div className="ft-slot-scroll-x" ref={tabsScrollRef} style={{ flex: 1, minWidth: 0 }}>
           <Segmented
             value={tab}
             onChange={(val) => onTabChange(val as SettingsTabKey)}

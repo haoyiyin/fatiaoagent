@@ -47,7 +47,6 @@ import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/Slo
 import { createCompletionChimeListener } from '../chat/completionChime'
 import { isWebRuntime } from '../web/webIpcClient'
 import { useViewportMode } from '../web/useViewportMode'
-import { useVisualViewportSync } from '../web/useVisualViewport'
 import MobileNavBar from '../web/MobileNavBar'
 import { OPEN_BUG_REPORT_EVENT } from './bugReport'
 import { BugReportModal } from './BugReportModal'
@@ -111,7 +110,6 @@ export default function AppShell(): JSX.Element {
   const queueBusy = messageQueue.length > 0 && !queueHeld
   const [mainView, setMainView] = useState<MainView>('chat')
   const webMode = isWebRuntime()
-  useVisualViewportSync(webMode)
   const { useDrawerNav } = useViewportMode()
   const mobileWeb = webMode && useDrawerNav
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false)

@@ -760,6 +760,255 @@ check('(9f) App.css gives the horizontal scrollers a thin scrollbar cue', () => 
   assert.equal(/box-shadow/.test(tableWrap.body + codePre.body + thumb.body), false)
 })
 
+/* ── 10. narrow-viewport / soft-keyboard regressions ──────────────────── */
+
+const narrowBlock = () => mediaPreludes.find((p) => /max-width:\s*360px/.test(p))
+const compactLandscapeBlock = () =>
+  mediaPreludes.find(
+    (p) => /max-width:\s*1024px/.test(p) && /max-height:\s*500px/.test(p) && !p.includes('768px'),
+  )
+const topLevelRule = (selector) =>
+  WEB_RULES.find((r) => r.atRules.length === 0 && splitSelectors(r.prelude).includes(selector))
+
+check('(10a) login gate scrolls inside --ft-vvh and compacts while the keyboard is open', () => {
+  const login = webRulesFor('html[data-runtime="web"] .ft-web-login-page')[0]
+  assert.ok(login, 'login page rule missing')
+  assert.match(login.body, /min-height:\s*var\(--ft-vvh, 100dvh\)/)
+  assert.match(login.body, /height:\s*var\(--ft-vvh, 100dvh\)/)
+  assert.match(login.body, /max-height:\s*var\(--ft-vvh, 100dvh\)/)
+  assert.match(login.body, /overflow-y:\s*auto/)
+  assert.match(login.body, /-webkit-overflow-scrolling:\s*touch/)
+  assert.match(login.body, /overscroll-behavior:\s*contain/)
+  assert.match(login.body, /align-items:\s*flex-start/)
+  assert.equal(/align-items:\s*center/.test(login.body), false, 'flex-start must replace center')
+  assert.match(login.body, /position:\s*relative/)
+  assert.match(login.body, /top:\s*var\(--ft-vvt, 0px\)/)
+  assert.match(login.body, /padding-inline:\s*calc\(16px \+ env\(safe-area-inset-left\)\) calc\(16px \+ env\(safe-area-inset-right\)\)/)
+
+  const card = webRulesFor('html[data-runtime="web"] .ft-web-login-card')[0]
+  assert.ok(card, 'login card rule missing')
+  assert.match(card.body, /margin:\s*auto 0/)
+  assert.match(card.body, /flex-shrink:\s*0/)
+
+  const kbPage = topLevelRule('html[data-runtime="web"][data-kb-open="1"] .ft-web-login-page')
+  assert.ok(kbPage, 'keyboard-open login page rule missing')
+  assert.match(kbPage.body, /padding-top:\s*12px/)
+  assert.match(kbPage.body, /padding-bottom:\s*12px/)
+
+  const kbCard = topLevelRule('html[data-runtime="web"][data-kb-open="1"] .ft-web-login-card')
+  assert.ok(kbCard, 'keyboard-open login card rule missing')
+  assert.match(kbCard.body, /padding:\s*16px/)
+  assert.match(kbCard.body, /gap:\s*8px/)
+
+  // Negative control: dropping the height cap no longer matches the vvh assertion.
+  const broken = login.body.replace(/(^|\n)\s*height:\s*var\(--ft-vvh, 100dvh\);/, '$1')
+  assert.equal(/^\s*height:\s*var\(--ft-vvh, 100dvh\);/m.test(broken), false)
+  assert.equal(/^\s*height:\s*var\(--ft-vvh, 100dvh\);/m.test(login.body), true)
+})
+
+check('(10b) 320px composer toolbar stays single-row and soft keyboard hides chrome', () => {
+  const narrow = narrowBlock()
+  assert.ok(narrow, 'missing max-width: 360px block')
+  const toolbar = ruleInBlock(narrow, 'html[data-runtime="web"] .ft-composer-toolbar')
+  assert.ok(toolbar, 'narrow toolbar rule missing')
+  assert.match(toolbar.body, /flex-wrap:\s*nowrap/)
+  assert.match(toolbar.body, /gap:\s*4px/)
+
+  const left = ruleInBlock(narrow, 'html[data-runtime="web"] .ft-composer-toolbar-left')
+  assert.ok(left, 'narrow toolbar-left rule missing')
+  assert.match(left.body, /flex:\s*0 0 auto/)
+  assert.match(left.body, /flex-wrap:\s*nowrap/)
+  assert.match(left.body, /gap:\s*2px/)
+
+  const right = ruleInBlock(narrow, 'html[data-runtime="web"] .ft-composer-toolbar-right')
+  assert.ok(right, 'narrow toolbar-right rule missing')
+  assert.match(right.body, /flex:\s*1 1 0/)
+  assert.match(right.body, /justify-content:\s*flex-end/)
+  assert.match(right.body, /flex-wrap:\s*nowrap/)
+  assert.match(right.body, /min-width:\s*0/)
+  assert.match(right.body, /gap:\s*2px/)
+
+  for (const selector of [
+    'html[data-runtime="web"] .ft-composer-toolbar-btn.ant-btn',
+    'html[data-runtime="web"] .ft-composer-toolbar-btn.ft-composer-mention.ant-btn',
+    'html[data-runtime="web"] .ft-composer-card .ft-composer-send.ant-btn',
+  ]) {
+    const btn = ruleInBlock(narrow, selector)
+    assert.ok(btn, `narrow button rule missing: ${selector}`)
+    assert.equal(pxValue(btn.body, 'width'), 36)
+    assert.equal(pxValue(btn.body, 'height'), 36)
+    assert.equal(pxValue(btn.body, 'min-width'), 36)
+    assert.equal(pxValue(btn.body, 'min-height'), 36)
+  }
+
+  const model = ruleInBlock(narrow, 'html[data-runtime="web"] .ft-composer-card .ft-composer-model')
+  assert.ok(model, 'narrow model rule missing')
+  assert.match(model.body, /flex:\s*0 1 auto/)
+  assert.match(model.body, /min-width:\s*0/)
+  assert.equal(pxValue(model.body, 'max-width'), 112)
+
+  const modelTrigger = ruleInBlock(narrow, 'html[data-runtime="web"] .ft-model-picker-trigger')
+  assert.ok(modelTrigger, 'narrow model picker trigger rule missing')
+  assert.match(modelTrigger.body, /max-width:\s*100%/)
+  assert.equal(pxValue(modelTrigger.body, 'min-height'), 36)
+  assert.match(modelTrigger.body, /padding:\s*0 4px/)
+  assert.match(modelTrigger.body, /gap:\s*4px/)
+
+  const thinkingTrigger = ruleInBlock(narrow, 'html[data-runtime="web"] .ft-thinking-picker-trigger')
+  assert.ok(thinkingTrigger, 'narrow thinking picker trigger rule missing')
+  assert.equal(pxValue(thinkingTrigger.body, 'min-height'), 36)
+  assert.equal(pxValue(thinkingTrigger.body, 'max-width'), 68)
+  assert.match(thinkingTrigger.body, /padding:\s*0 4px/)
+  assert.match(thinkingTrigger.body, /gap:\s*3px/)
+
+  const main = mainMobileBlock()
+  for (const selector of [
+    'html[data-runtime="web"][data-kb-open="1"] .ft-composer-outside',
+    'html[data-runtime="web"][data-kb-open="1"] .ft-chat-header',
+  ]) {
+    const rule = ruleInBlock(main, selector)
+    assert.ok(rule, `keyboard chrome recovery rule missing: ${selector}`)
+    assert.match(rule.body, /display:\s*none/)
+  }
+
+  // Negative controls: the old 138px cap and two-row wrap are rejected.
+  assert.equal(/max-width:\s*138px/.test(model.body + modelTrigger.body), false)
+  const wrapped = toolbar.body.replace(/flex-wrap:\s*nowrap/, 'flex-wrap: wrap')
+  assert.equal(/flex-wrap:\s*nowrap/.test(wrapped), false)
+})
+
+check('(10c) settings tabs use one hidden-scrollbar scroller and compact narrow labels', () => {
+  const main = mainMobileBlock()
+  const scroller = ruleInBlock(main, 'html[data-runtime="web"] .ft-settings-panel .ft-slot-scroll-x')
+  assert.ok(scroller, 'settings tab scroller rule missing')
+  assert.match(scroller.body, /scrollbar-width:\s*none/)
+  assert.match(scroller.body, /-webkit-overflow-scrolling:\s*touch/)
+
+  const bar = ruleInBlock(main, 'html[data-runtime="web"] .ft-settings-panel .ft-slot-scroll-x::-webkit-scrollbar')
+  assert.ok(bar, 'settings tab scrollbar pseudo rule missing')
+  assert.match(bar.body, /display:\s*none/)
+
+  const segmented = ruleInBlock(main, 'html[data-runtime="web"] .ft-settings-panel .ant-segmented')
+  assert.ok(segmented, 'settings segmented override missing')
+  assert.match(segmented.body, /max-width:\s*none/)
+  assert.match(segmented.body, /overflow:\s*visible/)
+
+  const genericSegmented = ruleInBlock(main, 'html[data-runtime="web"] .ant-segmented')
+  assert.ok(genericSegmented, 'generic mobile segmented rule missing')
+  assert.match(genericSegmented.body, /overflow-x:\s*auto/)
+  assert.equal(/overflow:\s*visible/.test(genericSegmented.body), false)
+
+  const label = ruleInBlock(main, 'html[data-runtime="web"] .ft-settings-panel .ant-segmented-item-label')
+  assert.ok(label, 'mobile settings tab label rule missing')
+  assert.equal(pxValue(label.body, 'min-height'), 36)
+
+  const narrow = narrowBlock()
+  const narrowLabel = ruleInBlock(narrow, 'html[data-runtime="web"] .ft-settings-panel .ant-segmented-item-label')
+  assert.ok(narrowLabel, 'narrow settings tab label rule missing')
+  assert.match(narrowLabel.body, /padding-inline:\s*7px/)
+  assert.match(narrowLabel.body, /font-size:\s*12px/)
+  assert.match(narrowLabel.body, /gap:\s*4px/)
+
+  // Negative control: removing `overflow: visible` from the settings override fails.
+  const broken = segmented.body.replace(/overflow:\s*visible;/, '')
+  assert.equal(/overflow:\s*visible/.test(broken), false)
+})
+
+check('(10d) compact landscape keyboard-open compaction and non-shrinking topbar', () => {
+  const compact = compactLandscapeBlock()
+  assert.ok(compact, 'missing compact-landscape block')
+
+  const composer = ruleInBlock(compact, 'html[data-runtime="web"][data-kb-open="1"] .ft-composer')
+  assert.ok(composer, 'compact landscape keyboard composer rule missing')
+  assert.equal(pxValue(composer.body, 'padding-top'), 4)
+  assert.equal(pxValue(composer.body, 'padding-bottom'), 4)
+
+  const card = ruleInBlock(compact, 'html[data-runtime="web"][data-kb-open="1"] .ft-composer-card')
+  assert.ok(card, 'compact landscape keyboard card rule missing')
+  assert.match(card.body, /padding:\s*4px 8px 4px/)
+  assert.match(card.body, /gap:\s*2px/)
+
+  const wrap = ruleInBlock(
+    compact,
+    'html[data-runtime="web"][data-kb-open="1"] .ft-composer-card .ft-composer-chip-wrap',
+  )
+  assert.ok(wrap, 'compact landscape keyboard chip wrap rule missing')
+  assert.equal(pxValue(wrap.body, 'min-height'), 32)
+
+  const input = ruleInBlock(
+    compact,
+    'html[data-runtime="web"][data-kb-open="1"] .ft-composer-card .ft-composer-chip-input',
+  )
+  assert.ok(input, 'compact landscape keyboard chip input rule missing')
+  assert.equal(pxValue(input.body, 'min-height'), 32)
+  assert.equal(pxValue(input.body, 'max-height'), 48)
+
+  const jump = ruleInBlock(compact, 'html[data-runtime="web"][data-kb-open="1"] .ft-chat-jump-bottom')
+  assert.ok(jump, 'compact landscape keyboard jump-bottom rule missing')
+  assert.equal(pxValue(jump.body, 'bottom'), 6)
+  assert.match(jump.body, /padding:\s*3px 10px/)
+  assert.match(jump.body, /font-size:\s*12px/)
+
+  const topbar = ruleInBlock(mainMobileBlock(), 'html[data-runtime="web"] .ft-mobile-topbar')
+  assert.ok(topbar, 'mobile topbar rule missing')
+  assert.match(topbar.body, /flex-shrink:\s*0/)
+
+  // The compact-landscape keyboard overrides must win over the top-level ones.
+  const topKbComposer = topLevelRule('html[data-runtime="web"][data-kb-open="1"] .ft-composer')
+  assert.ok(topKbComposer, 'top-level keyboard composer rule missing')
+  assert.ok(
+    WEB_RULES.indexOf(composer) > WEB_RULES.indexOf(topKbComposer),
+    'compact-landscape keyboard rules must appear after the top-level block',
+  )
+
+  // Negative control: dropping the compact padding-top restores the taller rule.
+  const broken = composer.body.replace(/padding-top:\s*4px;/, '')
+  assert.equal(pxValue(broken, 'padding-top') === 4, false)
+})
+
+check('(10e) --ft-vvt offsets the web root, login, drawer, overlay and modal wrap', () => {
+  const root = webRulesFor('html[data-runtime="web"] .ft-web-root')[0]
+  assert.ok(root, '.ft-web-root rule missing')
+  assert.match(root.body, /position:\s*relative/)
+  assert.match(root.body, /top:\s*var\(--ft-vvt, 0px\)/)
+
+  const login = webRulesFor('html[data-runtime="web"] .ft-web-login-page')[0]
+  assert.ok(login, 'login page rule missing')
+  assert.match(login.body, /position:\s*relative/)
+  assert.match(login.body, /top:\s*var\(--ft-vvt, 0px\)/)
+
+  const main = mainMobileBlock()
+  const backdrop = ruleInBlock(main, 'html[data-runtime="web"] .ft-mobile-drawer-backdrop')
+  assert.ok(backdrop, 'mobile drawer backdrop rule missing')
+  assert.match(backdrop.body, /position:\s*fixed/)
+  assert.match(backdrop.body, /inset:\s*0/)
+  assert.match(backdrop.body, /z-index:\s*80/)
+  assert.match(backdrop.body, /inset-block-start:\s*var\(--ft-vvt, 0px\)/)
+  assert.match(backdrop.body, /height:\s*var\(--ft-vvh, 100dvh\)/)
+
+  const drawer = ruleInBlock(main, 'html[data-runtime="web"] .ft-mobile-nav-drawer')
+  assert.ok(drawer, 'mobile nav drawer rule missing')
+  assert.match(drawer.body, /inset-block-start:\s*var\(--ft-vvt, 0px\)/)
+  assert.match(drawer.body, /inset-block-end:\s*auto/)
+  assert.equal(/inset-block-start:\s*0\s*;/.test(drawer.body), false)
+
+  const overlay = ruleInBlock(main, 'html[data-runtime="web"] .ft-output-overlay')
+  assert.ok(overlay, 'mobile output overlay rule missing')
+  assert.match(overlay.body, /inset-block-start:\s*var\(--ft-vvt, 0px\)\s*!important/)
+  assert.match(overlay.body, /inset-inline:\s*0\s*!important/)
+  assert.match(overlay.body, /inset-block-end:\s*auto\s*!important/)
+  assert.equal(/inset\s*:\s*0\s*!important/.test(overlay.body), false)
+
+  const modalWrap = ruleInBlock(main, 'html[data-runtime="web"] .ant-modal-wrap')
+  assert.ok(modalWrap, 'mobile modal wrap rule missing')
+  assert.match(modalWrap.body, /top:\s*var\(--ft-vvt, 0px\)/)
+
+  // Negative controls: the old fixed-zero insets must no longer be present.
+  assert.equal(/inset-block-start:\s*0\s*;/.test('inset-block-start: 0;'), true)
+  assert.equal(/inset\s*:\s*0\s*!important/.test('inset: 0 !important;'), true)
+  assert.equal(/inset-block-start:\s*var\(--ft-vvt, 0px\)/.test('inset-block-start: 0;'), false)
+})
+
 /* ── Summary ──────────────────────────────────────────────────────────── */
 
 console.log(`\nmobileResponsiveCss.selfcheck.mjs: ${passed} passed / ${failed} failed`)

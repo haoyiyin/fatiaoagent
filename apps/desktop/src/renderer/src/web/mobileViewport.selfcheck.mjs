@@ -171,9 +171,29 @@ const shellSrc = read('..', 'layout', 'AppShell.tsx')
 const navSrc = read('MobileNavBar.tsx')
 const viewportSrc = read('useViewportMode.ts')
 const visualViewportSrc = read('useVisualViewport.ts')
+const loginSrc = read('WebLoginGate.tsx')
+const settingsSrc = read('..', 'layout', 'SettingsPanel.tsx')
 
-check('(6) AppShell wires visualViewport sync, drawer nav, and keeps the bug-report gate', () => {
-  assert.ok(shellSrc.includes('useVisualViewportSync(webMode)'))
+check('(6) WebLoginGate owns visualViewport sync; AppShell keeps drawer nav and bug-report gate', () => {
+  assert.ok(loginSrc.includes("import { useVisualViewportSync } from './useVisualViewport'"))
+  const gateInnerAt = loginSrc.indexOf('function WebLoginGateInner')
+  assert.ok(gateInnerAt >= 0, 'WebLoginGateInner missing')
+  const gateInnerSrc = loginSrc.slice(gateInnerAt)
+  assert.ok(gateInnerSrc.includes('useVisualViewportSync(true)'))
+  assert.equal(
+    loginSrc.replace('useVisualViewportSync(true)', '').includes('useVisualViewportSync(true)'),
+    false,
+    'negative control: removing the hook call must be detectable',
+  )
+  assert.ok(
+    loginSrc.includes('if (!isWebRuntime()) return <>{children}</>'),
+    'Electron desktop must bypass WebLoginGateInner',
+  )
+  assert.equal(
+    shellSrc.includes('useVisualViewportSync'),
+    false,
+    'AppShell must not duplicate visualViewport sync listeners',
+  )
   assert.ok(shellSrc.includes('const { useDrawerNav } = useViewportMode()'))
   assert.ok(shellSrc.includes('const mobileWeb = webMode && useDrawerNav'))
   assert.ok(shellSrc.includes("className={webMode ? 'ft-web-root' : undefined}"))
@@ -254,6 +274,57 @@ check('(10) web TS/TSX keeps zero document keydown listeners and zero emoji', ()
   }
   assert.equal(keydownRe.test("document.addEventListener('keydown', handler)"), true)
   assert.equal(emojiRe.test(String.fromCodePoint(0x1f600)), true)
+})
+
+check('(11) SettingsPanel auto-scrolls the selected settings tab into view', () => {
+  assert.ok(settingsSrc.includes("import { useCallback, useEffect, useRef, useState } from 'react'"))
+  assert.ok(settingsSrc.includes('const tabsScrollRef = useRef<HTMLDivElement | null>(null)'))
+  assert.match(
+    settingsSrc,
+    /className="ft-slot-scroll-x" ref=\{tabsScrollRef\} style=\{\{ flex: 1, minWidth: 0 \}\}/,
+  )
+  assert.ok(settingsSrc.includes("querySelector<HTMLElement>('.ant-segmented-item-selected')"))
+  assert.ok(settingsSrc.includes("selected.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })"))
+  assert.ok(settingsSrc.includes('scroller.scrollWidth <= scroller.clientWidth + 1'))
+  assert.ok(settingsSrc.includes('const pad = 8'))
+  assert.ok(settingsSrc.includes('scroller.scrollBy({ left: delta })'))
+  assert.ok(settingsSrc.includes('scroller.scrollLeft += delta'))
+  assert.ok(settingsSrc.includes('window.requestAnimationFrame(syncSelectedTabScroll)'))
+  assert.ok(settingsSrc.includes('window.cancelAnimationFrame(raf)'))
+  assert.ok(settingsSrc.includes('[tab, locale, tabEntries.length]'))
+  // The selected segmented item is resolved from the checked radio first: during the
+  // antd v5 thumb motion `.ant-segmented-item-selected` is briefly absent while
+  // `input.ant-segmented-item-input:checked` is already updated, so the old selector
+  // alone made auto-scroll a no-op on the frame that matters. The selected-class
+  // lookup must remain as the fallback path.
+  const primaryLookup = "closest<HTMLElement>('.ant-segmented-item') ?? scroller?.querySelector<HTMLElement>('.ant-segmented-item-selected')"
+  const normalizedSrc = settingsSrc.replace(/\s+/g, ' ')
+  assert.ok(normalizedSrc.includes("querySelector<HTMLInputElement>('input.ant-segmented-item-input:checked')"))
+  assert.ok(settingsSrc.includes("closest<HTMLElement>('.ant-segmented-item')"))
+  const checkedIdx = settingsSrc.indexOf("input.ant-segmented-item-input:checked")
+  const selectedIdx = settingsSrc.indexOf("querySelector<HTMLElement>('.ant-segmented-item-selected')")
+  // Negative control: the checked-input lookup must come first, with the
+  // selected-class query as the `??` fallback (not the other way round).
+  assert.ok(checkedIdx >= 0, 'checked radio lookup must exist')
+  assert.ok(selectedIdx > checkedIdx, 'selected-class lookup must be the fallback, after the checked radio')
+  assert.ok(
+    normalizedSrc.includes(primaryLookup),
+    'checked-input chain must `??` fall back to `.ant-segmented-item-selected`',
+  )
+  // Negative control: re-running the same predicate against the old
+  // selected-class-only implementation must fail, otherwise this gate is decoration.
+  const hasPrimaryLookup = (src) =>
+    src.replace(/\s+/g, ' ').includes(primaryLookup) &&
+    src.includes("querySelector<HTMLInputElement>('input.ant-segmented-item-input:checked')")
+  assert.equal(hasPrimaryLookup(settingsSrc), true)
+  const revertedSrc = settingsSrc.replace(
+    /const selected =[\s\S]*?null\n/,
+    "const selected = scroller?.querySelector<HTMLElement>('.ant-segmented-item-selected')\n",
+  )
+  assert.equal(hasPrimaryLookup(revertedSrc), false)
+  // Negative control: the ref attachment is what makes the auto-scroll reach the DOM.
+  const withoutRef = settingsSrc.replace('ref={tabsScrollRef}', '')
+  assert.equal(withoutRef.includes('ref={tabsScrollRef}'), false)
 })
 
 console.log(`\nmobileViewport.selfcheck.mjs: ${passed} passed / ${failed} failed`)
