@@ -38,7 +38,16 @@ export function validateGitHubApiBaseUrl(raw) {
     throw new Error('GitHub API base URL must not include credentials, query, or fragment.');
   }
   if (url.protocol === 'https:') {
-    // Any HTTPS origin is acceptable for a GitHub-compatible API endpoint.
+    // HTTPS is pinned to the exact public GitHub API origin with no custom
+    // base path, so a misconfigured env var cannot forward App JWTs or
+    // installation tokens to an arbitrary HTTPS host.
+    if (url.origin !== DEFAULT_GITHUB_API_BASE_URL) {
+      throw new Error('HTTPS GitHub API base URL must be exactly https://api.github.com.');
+    }
+    if (url.pathname !== '' && url.pathname !== '/') {
+      throw new Error('HTTPS GitHub API base URL must not include a custom path.');
+    }
+    return url.origin;
   } else if (url.protocol === 'http:') {
     if (!LOOPBACK_HTTP_HOSTS.has(url.hostname.toLowerCase())) {
       throw new Error('HTTP GitHub API base URL is only allowed for loopback hosts.');

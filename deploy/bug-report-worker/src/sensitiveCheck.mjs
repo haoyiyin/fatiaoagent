@@ -23,6 +23,7 @@ const CREDENTIAL_PATTERNS = [
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
   /\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|private[_-]?key)\s*[:=]\s*["']?[^\s"'`]{8,}/i,
   /(?:^|\n)\s*(?:authorization|cookie|set-cookie)\s*:\s*\S+/i,
+  /\b(?:https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?):\/\/[^/\s:@]+:[^/\s@]{4,}@[^\s/]+/i,
 ];
 
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/;
@@ -30,14 +31,21 @@ const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/;
 const GENERIC_HOME_USERS = new Set(['example', 'user', 'username']);
 
 function hasSensitiveLocalPath(text) {
-  const unixPath = /(?:\/Users\/|\/home\/)([A-Za-z0-9._-]{2,})(?:\/|$)/g;
+  // A home path is sensitive at any path terminator: slash/backslash, whitespace,
+  // closing/sentence punctuation, or end-of-string, so `("/Users/alice")` and
+  // `/home/bob,` are caught just like `/Users/alice/project`.
+  const terminator = '(?=$|[/\\\\\\s"\'`)\\],;:.])';
+  const unixPath = new RegExp(`(?:/Users/|/home/)([A-Za-z0-9._-]{2,})${terminator}`, 'g');
   let match;
   while ((match = unixPath.exec(text)) !== null) {
     if (!GENERIC_HOME_USERS.has(match[1].toLowerCase())) {
       return true;
     }
   }
-  const windowsPath = /[A-Za-z]:\\Users\\([A-Za-z0-9._-]{2,})(?:\\|$)/g;
+  const windowsPath = new RegExp(
+    `[A-Za-z]:\\\\Users\\\\([A-Za-z0-9._-]{2,})${terminator}`,
+    'g'
+  );
   while ((match = windowsPath.exec(text)) !== null) {
     if (!GENERIC_HOME_USERS.has(match[1].toLowerCase())) {
       return true;

@@ -20,9 +20,17 @@ repository `haoyiyin/fatiaoagent`.
     - Replays with the same `clientSubmissionId` return `200` with `deduplicated: true`
     - Sensitive content returns `422 E_BUG_REPORT_SENSITIVE_CONTENT` with only sorted
       category slugs (`credential`, `email`, `local_path`, `private_key`) — never the matched
-      secret text and never a GitHub call.
+      secret text and never a GitHub call. The scanner catches Unix/Windows home paths even at
+      punctuation/whitespace/end-of-string boundaries (`"/Users/alice"`, `/home/bob,`,
+      `C:\Users\jane`), while still allowing placeholder users (`example`, `user`, `username`)
+      and `~/` paths. It also rejects credentials embedded in HTTP/database URLs
+      (`https://user:password123@host/...`, `postgresql://user:secret@db/...`) without flagging
+      normal URLs such as `https://github.com/haoyiyin/fatiaoagent`.
 - Authentication is **GitHub App only**. Personal access tokens (`GITHUB_ISSUES_TOKEN`, `ghp_*`,
-  `github_pat_*`, etc.) are never accepted or read.
+  `github_pat_*`, etc.) are never accepted or read. `validateGitHubApiBaseUrl` pins HTTPS to the
+  exact origin `https://api.github.com` with no custom pathname (rejecting arbitrary HTTPS hosts
+  so App JWTs/installation tokens cannot be forwarded elsewhere); plain HTTP is accepted only
+  for loopback test hosts (`127.0.0.1`, `localhost`, `[::1]`, `::1`).
 
 ## GitHub App setup (least privilege)
 
@@ -65,14 +73,14 @@ wrangler secret put GITHUB_APP_PRIVATE_KEY < /secure/path/fatiaoagent-feedback.p
 ```
 
 Do **not** create or set `GITHUB_ISSUES_TOKEN` or any personal access token. If the App secrets
-are missing, `/healthz` reports `configured: false` and submissions fail closed with
-`503 E_BUG_REPORT_UNAVAILABLE`.
+are missing **or** `GITHUB_API_BASE_URL` fails validation, `/healthz` reports `configured: false`
+and submissions fail closed with `503 E_BUG_REPORT_UNAVAILABLE`.
 
 `wrangler.jsonc` only holds non-secret runtime defaults:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `GITHUB_API_BASE_URL` | `https://api.github.com` | HTTPS GitHub API origin (loopback HTTP only for local isolated tests) |
+| `GITHUB_API_BASE_URL` | `https://api.github.com` | Strictly `https://api.github.com` (no custom pathname) in production; loopback HTTP is allowed only for local isolated tests |
 | `IP_RATE_LIMIT_PERIOD_SEC` | `60` | `Retry-After` value used when the IP rate-limit binding rejects |
 | `GLOBAL_RATE_LIMIT_PERIOD_SEC` | `60` | `Retry-After` value used when the global rate-limit binding rejects |
 
@@ -98,10 +106,12 @@ Zero-database deduplication is intentionally best-effort across isolates:
   same-ID clicks and same-content submissions.
 - Bounded isolate TTL caches store idempotency receipts (`clientSubmissionId` -> `{issueNumber,
   issueUrl}`, 1 hour, max 2000 entries) and content hashes (10 minutes, max 2000 entries).
-- Cloudflare `caches.default` stores the same receipt (`https://bug-report-dedupe.internal/sub/<sha256>`,
-  `max-age=3600`) and content marker (`.../content/<sha256>`, `max-age=600`) via `ctx.waitUntil`,
-  allowing other isolates/PoPs to answer replays with `deduplicated: true` and duplicate content
-  with `409 E_BUG_REPORT_DUPLICATE` without leaking any prior issue URL/number.
+- Cloudflare `caches.default` is resolved lazily inside request handling (not at module/handler
+  initialization), while an explicit `deps.cache` override still wins for tests. It stores the
+  same receipt (`https://bug-report-dedupe.internal/sub/<sha256>`, `max-age=3600`) and content
+  marker (`.../content/<sha256>`, `max-age=600`) via `ctx.waitUntil`, allowing other isolates/PoPs
+  to answer replays with `deduplicated: true` and duplicate content with
+  `409 E_BUG_REPORT_DUPLICATE` without leaking any prior issue URL/number.
 - Failed upstream calls are never cached, so a retry with the same `clientSubmissionId` after a
   `502`/`503` proceeds cleanly.
 

@@ -387,8 +387,22 @@ async function main() {
 
   // URL validation boundaries
   check(validateGitHubApiBaseUrl('https://api.github.com/') === 'https://api.github.com', 'validateGitHubApiBaseUrl accepts https and strips trailing slash');
+  check(validateGitHubApiBaseUrl('https://api.github.com') === 'https://api.github.com', 'validateGitHubApiBaseUrl accepts bare https://api.github.com');
   check(validateGitHubApiBaseUrl('http://127.0.0.1:8080/') === 'http://127.0.0.1:8080', 'validateGitHubApiBaseUrl accepts loopback http');
+  check(validateGitHubApiBaseUrl('http://localhost:8080') === 'http://localhost:8080', 'validateGitHubApiBaseUrl accepts localhost loopback http');
   check(validateGitHubApiBaseUrl('http://[::1]:8080/') === 'http://[::1]:8080', 'validateGitHubApiBaseUrl accepts IPv6 loopback http');
+  for (const badHttps of [
+    'https://other.example.com',
+    'https://api.github.com.evil.example',
+    'https://api.github.com/custom',
+    'https://api.github.com/custom/',
+    'https://api.github.com?x=1',
+    'http://example.com',
+  ]) {
+    let rejected = false;
+    try { validateGitHubApiBaseUrl(badHttps); } catch { rejected = true; }
+    check(rejected, `validateGitHubApiBaseUrl rejects ${badHttps}`);
+  }
   let badHttpRejected = false;
   try { validateGitHubApiBaseUrl('http://example.com'); } catch { badHttpRejected = true; }
   check(badHttpRejected, 'validateGitHubApiBaseUrl rejects non-loopback http');
@@ -478,9 +492,20 @@ async function main() {
     ['credential', 'Authorization header', 'Authorization: Bearer abcdefghijklmnop'],
     ['credential', 'Cookie header', 'Cookie: sessionid=abcdef123456'],
     ['email', 'email address', 'alice@company.com'],
+    ['credential', 'credential in HTTPS URL', 'https://user:supersecret123@example.com/path'],
+    ['credential', 'credential in Postgres URL', 'postgresql://admin:supersecret@db.example.com/app'],
+    ['credential', 'credential in Redis URL', 'redis://user:secretpass@cache.example.com:6379'],
+    ['credential', 'credential in MongoDB URL', 'mongodb+srv://user:secretpass@cluster.example.com/db'],
     ['local_path', 'macOS home path', '/Users/alice/project'],
+    ['local_path', 'macOS bare home path at end', '/Users/alice'],
+    ['local_path', 'macOS quoted home path', '("/Users/alice")'],
+    ['local_path', 'macOS home path before punctuation', '/Users/alice,'],
     ['local_path', 'Linux home path', '/home/bob/notes'],
+    ['local_path', 'Linux home path followed by whitespace', '/home/bob notes'],
+    ['local_path', 'Linux home path followed by closing bracket', '[see /home/bob]'],
     ['local_path', 'Windows home path', 'C:\\Users\\jane\\Desktop'],
+    ['local_path', 'Windows bare home path at end', 'C:\\Users\\jane'],
+    ['local_path', 'Windows quoted home path', '"C:\\Users\\jane"'],
   ];
   for (const [category, label, secret] of sensitiveCases) {
     const scan = scanSensitiveContent({ ...cleanBase, actual: `Encountered:\n${secret}` });
@@ -557,6 +582,22 @@ async function main() {
     const scan = scanSensitiveContent(cleanReports[i]);
     check(scan.ok === true && scan.categories.length === 0, `scanSensitiveContent allows clean report #${i + 1}`);
   }
+  const normalUrlScan = scanSensitiveContent({
+    ...cleanBase,
+    steps: '1. Open https://github.com/haoyiyin/fatiaoagent/issues/12 and https://example.com:8080/path\n2. Observe the page',
+  });
+  check(
+    normalUrlScan.ok === true && normalUrlScan.categories.length === 0,
+    'credential-in-URL pattern does not false-positive on normal URLs (including explicit ports)'
+  );
+  const placeholderPathScan = scanSensitiveContent({
+    ...cleanBase,
+    steps: '1. Check /Users/example, /home/user, /Users/username and ~/.hermes/\n2. Observe the page',
+  });
+  check(
+    placeholderPathScan.ok === true && placeholderPathScan.categories.length === 0,
+    'local_path terminator tightening still allows placeholder users and ~/ paths at punctuation boundaries'
+  );
 
   // -------------------------------------------------------------------------
   // 4. Handler + mock GitHub App API tests
@@ -654,10 +695,38 @@ async function main() {
       patOnlyPost.body?.code === 'E_BUG_REPORT_UNAVAILABLE',
     'PAT-only env never counts as configured and returns 503'
   );
+  const invalidBaseEnv = makeEnv(mock.url, {
+    GITHUB_API_BASE_URL: 'https://other.example.com',
+  });
+  const invalidBaseHealth = await callWorker(
+    unconfiguredHandler,
+    invalidBaseEnv,
+    makeRequest(undefined, { method: 'GET', path: HEALTH_PATH })
+  );
+  const invalidBasePost = await callWorker(
+    unconfiguredHandler,
+    invalidBaseEnv,
+    makeRequest(uniquePayload())
+  );
+  const invalidPathHealth = await callWorker(
+    unconfiguredHandler,
+    makeEnv(mock.url, { GITHUB_API_BASE_URL: 'https://api.github.com/custom' }),
+    makeRequest(undefined, { method: 'GET', path: HEALTH_PATH })
+  );
+  check(
+    invalidBaseHealth.body?.configured === false &&
+      invalidPathHealth.body?.configured === false,
+    'GET /healthz reports configured:false when GITHUB_API_BASE_URL is disallowed or has a custom path'
+  );
+  check(
+    invalidBasePost.status === 503 &&
+      invalidBasePost.body?.code === 'E_BUG_REPORT_UNAVAILABLE',
+    'POST with disallowed HTTPS GITHUB_API_BASE_URL fails closed as 503 E_BUG_REPORT_UNAVAILABLE'
+  );
   check(
     mock.state.tokenRequests.length === tokenCountBeforeUnconfigured &&
       mock.state.issueRequests.length === issueCountBeforeUnconfigured,
-    'unconfigured/PAT-only requests make zero GitHub calls'
+    'unconfigured/PAT-only/invalid-base-url requests make zero GitHub calls'
   );
 
   // Method / path / content-type / validation quick checks
@@ -1115,6 +1184,60 @@ async function main() {
   );
   mock.state.tokenResponder = null;
 
+  // Lazy caches.default resolution + explicit deps.cache override
+  {
+    const hadCaches = Object.prototype.hasOwnProperty.call(globalThis, 'caches');
+    const originalCaches = globalThis.caches;
+    try {
+      delete globalThis.caches;
+      const lazyHandler = createBugReportWorkerHandler();
+      const lazyKeys = [];
+      const lazyCache = {
+        async match() {
+          return null;
+        },
+        async put(key) {
+          lazyKeys.push(String(key));
+          return undefined;
+        },
+      };
+      globalThis.caches = { default: lazyCache };
+      const lazyRes = await callWorker(lazyHandler, env, makeRequest(uniquePayload()));
+      check(
+        lazyRes.status === 201 &&
+          lazyKeys.some((key) => key.includes('bug-report-dedupe.internal/sub/')) &&
+          lazyKeys.some((key) => key.includes('bug-report-dedupe.internal/content/')),
+        'caches.default is resolved lazily at request time (handler created before global cache existed)'
+      );
+      const explicitKeys = [];
+      const explicitHandler = createBugReportWorkerHandler({
+        cache: {
+          async match() {
+            return null;
+          },
+          async put(key) {
+            explicitKeys.push(String(key));
+            return undefined;
+          },
+        },
+      });
+      const lazyKeysBeforeExplicit = lazyKeys.length;
+      const explicitRes = await callWorker(explicitHandler, env, makeRequest(uniquePayload()));
+      check(
+        explicitRes.status === 201 &&
+          explicitKeys.length === 2 &&
+          lazyKeys.length === lazyKeysBeforeExplicit,
+        'explicit deps.cache override still wins over globalThis.caches.default'
+      );
+    } finally {
+      if (hadCaches) {
+        globalThis.caches = originalCaches;
+      } else {
+        delete globalThis.caches;
+      }
+    }
+  }
+
   // -------------------------------------------------------------------------
   // 5. Negative mutation controls
   // -------------------------------------------------------------------------
@@ -1209,6 +1332,39 @@ async function main() {
     check(
       cleanPat.configured === false && mutatedPat.configured === true,
       'negative mutation control: PAT acceptance regression is caught'
+    );
+  }
+
+  // 5e. Arbitrary HTTPS GitHub API host regression
+  {
+    const mutated = withSourceMutations([
+      {
+        file: 'githubApp.mjs',
+        from:
+          "    if (url.origin !== DEFAULT_GITHUB_API_BASE_URL) {\n      throw new Error('HTTPS GitHub API base URL must be exactly https://api.github.com.');\n    }",
+        to:
+          "    if (false) {\n      throw new Error('HTTPS GitHub API base URL must be exactly https://api.github.com.');\n    }",
+        label: 'allow arbitrary HTTPS GitHub API host',
+      },
+    ]);
+    const mutatedGithubApp = await import(mutated.githubAppUrl);
+    let mutatedAccepted = false;
+    try {
+      mutatedAccepted =
+        mutatedGithubApp.validateGitHubApiBaseUrl('https://other.example.com') ===
+        'https://other.example.com';
+    } catch {
+      mutatedAccepted = false;
+    }
+    let cleanRejected = false;
+    try {
+      validateGitHubApiBaseUrl('https://other.example.com');
+    } catch {
+      cleanRejected = true;
+    }
+    check(
+      cleanRejected && mutatedAccepted,
+      'negative mutation control: arbitrary HTTPS GitHub API host allowlist regression is caught'
     );
   }
 }

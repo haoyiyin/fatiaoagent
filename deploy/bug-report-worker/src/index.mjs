@@ -503,13 +503,18 @@ export function createBugReportWorkerHandler(deps = {}) {
   const options = deps && typeof deps === 'object' ? deps : {};
   const fetchImpl = typeof options.fetchImpl === 'function' ? options.fetchImpl : fetch;
   const now = typeof options.now === 'function' ? options.now : () => Date.now();
-  const defaultCache =
-    typeof globalThis.caches !== 'undefined' && globalThis.caches
-      ? globalThis.caches.default ?? null
-      : null;
-  const cacheApi = Object.prototype.hasOwnProperty.call(options, 'cache')
-    ? options.cache
-    : defaultCache;
+  const hasExplicitCache = Object.prototype.hasOwnProperty.call(options, 'cache');
+  // Resolve `caches.default` lazily inside request handling: workerd and Node
+  // test harnesses may expose the global only after the module/handler loads.
+  // An explicit `deps.cache` (including `null`) still wins for tests.
+  const resolveCacheApi = () => {
+    if (hasExplicitCache) return options.cache;
+    const caches = globalThis.caches;
+    if (caches && typeof caches === 'object' && caches.default) {
+      return caches.default;
+    }
+    return null;
+  };
 
   const tokenProvider = createGitHubAppTokenProvider({ fetchImpl, nowMs: now });
 
@@ -599,6 +604,7 @@ export function createBugReportWorkerHandler(deps = {}) {
   }
 
   return async function bugReportWorkerFetch(request, env = {}, ctx = undefined) {
+    const cacheApi = resolveCacheApi();
     let pathname;
     try {
       pathname = new URL(request.url || '/', 'https://worker.local').pathname;
@@ -619,6 +625,16 @@ export function createBugReportWorkerHandler(deps = {}) {
         );
       }
       const config = parseGitHubAppConfig(env);
+      let apiBaseUrlValid = true;
+      try {
+        validateGitHubApiBaseUrl(
+          env && env.GITHUB_API_BASE_URL !== undefined
+            ? env.GITHUB_API_BASE_URL
+            : DEFAULT_GITHUB_API_BASE_URL
+        );
+      } catch {
+        apiBaseUrlValid = false;
+      }
       const hasIpLimiter = Boolean(env && env.BUG_REPORT_IP_LIMITER && env.BUG_REPORT_IP_LIMITER.limit);
       const hasGlobalLimiter = Boolean(
         env && env.BUG_REPORT_GLOBAL_LIMITER && env.BUG_REPORT_GLOBAL_LIMITER.limit
@@ -626,7 +642,7 @@ export function createBugReportWorkerHandler(deps = {}) {
       return jsonResponse(
         {
           ok: true,
-          configured: config.configured,
+          configured: config.configured && apiBaseUrlValid,
           authMode: 'github_app',
           repo: FIXED_REPO,
           rateLimitBinding: { ip: hasIpLimiter, global: hasGlobalLimiter },
