@@ -23,7 +23,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom'
 import type { AppLocale } from '../i18n/i18n'
 import { t } from '../i18n/i18n'
-import { placePopupHorizontally } from './popupGeometry'
+import { placePopupHorizontally, placePopupVertically, readEffectiveViewport } from './popupGeometry'
 import {
   DEFAULT_THINKING_UI_LEVEL,
   isLevelMenuNode,
@@ -181,8 +181,19 @@ export function ThinkingLevelPicker({
       if (target && ((trigger && trigger.contains(target)) || (menu && menu.contains(target)))) return
       setOpen(false)
     }
+    const onDocTouchStart = (event: TouchEvent): void => {
+      const target = event.target as Node | null
+      const trigger = triggerRef.current
+      const menu = menuRef.current
+      if (target && ((trigger && trigger.contains(target)) || (menu && menu.contains(target)))) return
+      setOpen(false)
+    }
     document.addEventListener('mousedown', onDocMouseDown)
-    return () => document.removeEventListener('mousedown', onDocMouseDown)
+    document.addEventListener('touchstart', onDocTouchStart, { passive: true })
+    return () => {
+      document.removeEventListener('mousedown', onDocMouseDown)
+      document.removeEventListener('touchstart', onDocTouchStart)
+    }
   }, [open])
 
   // Placement: portal to <body>, fixed coordinates from the trigger rect, clamped
@@ -195,17 +206,27 @@ export function ThinkingLevelPicker({
       if (!trigger) return
       const r = trigger.getBoundingClientRect()
       const h = menu?.offsetHeight || 196
-      const below = window.innerHeight - r.bottom - 6
-      const above = r.top - 6
-      const flip = h > below && above > below
+      const vp = readEffectiveViewport(window)
       const { left, width, minWidth } = placePopupHorizontally({
         triggerLeft: r.left,
         triggerRight: r.right,
         width: menu?.offsetWidth || 0,
-        viewportWidth: window.innerWidth,
+        ...(vp.width > 0 ? { viewportWidth: vp.width } : { viewportWidth: window.innerWidth }),
         align: 'right',
         fallbackWidth: 120,
         minWidth: 112,
+      })
+      const vertical = placePopupVertically({
+        triggerTop: r.top,
+        triggerBottom: r.bottom,
+        measuredHeight: h,
+        minWantedHeight: h,
+        maxHeightCap: 360,
+        viewportHeight: vp.height,
+        viewportTop: vp.offsetTop,
+        margin: 6,
+        gap: 4,
+        layoutViewportHeight: window.innerHeight,
       })
       setMenuStyle({
         position: 'fixed',
@@ -214,16 +235,23 @@ export function ThinkingLevelPicker({
         left: `${left}px`,
         minWidth: `${minWidth}px`,
         maxWidth: `${width}px`,
-        top: flip ? 'auto' : `${Math.round(r.bottom + 4)}px`,
-        bottom: flip ? `${Math.round(window.innerHeight - r.top + 4)}px` : 'auto',
+        top: vertical.top,
+        bottom: vertical.bottom,
+        maxHeight: vertical.maxHeight,
+        overflowY: 'auto',
       })
     }
     place()
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
+    const vv = window.visualViewport
+    vv?.addEventListener('resize', place)
+    vv?.addEventListener('scroll', place)
     return () => {
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
+      vv?.removeEventListener('resize', place)
+      vv?.removeEventListener('scroll', place)
     }
   }, [open])
 
