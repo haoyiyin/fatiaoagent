@@ -7,6 +7,7 @@ import {
   onWebConnectionChange,
   webLogin,
 } from './webIpcClient'
+import { useVisualViewportSync } from './useVisualViewport'
 
 export interface WebLoginGateProps {
   children: ReactNode
@@ -39,6 +40,7 @@ export default function WebLoginGate({
 }
 
 function WebLoginGateInner({ children }: WebLoginGateProps): JSX.Element {
+  useVisualViewportSync(true)
   const zh = prefersZh()
   const [checking, setChecking] = useState(true)
   const [authenticated, setAuthenticated] = useState(false)

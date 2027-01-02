@@ -1,6 +1,6 @@
-import { useRef, useState, useCallback, useEffect, type PointerEvent as ReactPointerEvent, lazy, Suspense } from 'react'
+import { useRef, useState, useCallback, useEffect, type PointerEvent as ReactPointerEvent, type TouchEvent as ReactTouchEvent, lazy, Suspense } from 'react'
 import { Layout, Button, Empty, Modal, message as antdMessage } from 'antd'
-import { PlusOutlined } from '@ant-design/icons'
+import { CloseOutlined, PlusOutlined } from '@ant-design/icons'
 import LeftSidebar, { resolveSessionTitle } from './LeftSidebar'
 import BotRail from './BotRail'
 import ChatPanel from '../chat/ChatPanel'
@@ -42,7 +42,7 @@ import {
   type ShortcutActionId,
 } from '../shortcuts/shortcutModel'
 import { useGlobalShortcuts, type ShortcutHandlers } from '../shortcuts/useGlobalShortcuts'
-import { t } from '../i18n/i18n'
+import { isRtlLocale, t } from '../i18n/i18n'
 import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/SlotHost'
 import { createCompletionChimeListener } from '../chat/completionChime'
 import { isWebRuntime } from '../web/webIpcClient'
@@ -73,6 +73,8 @@ const defaultLayout: LayoutState = {
   splitterSizes: [70, 30],
   rightExpanded: false
 }
+
+const MOBILE_DRAWER_SWIPE_CLOSE_PX = 64
 
 // Overlay drag range (20…70) + the 420px chat-column floor live in `./overlayClamp`
 // (pure, gate-driven). The floor can only ever lower the ceiling.
@@ -108,9 +110,11 @@ export default function AppShell(): JSX.Element {
   const queueBusy = messageQueue.length > 0 && !queueHeld
   const [mainView, setMainView] = useState<MainView>('chat')
   const webMode = isWebRuntime()
-  const { isMobile } = useViewportMode()
-  const mobileWeb = webMode && isMobile
+  const { useDrawerNav } = useViewportMode()
+  const mobileWeb = webMode && useDrawerNav
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false)
+  const mobileDrawerTouchRef = useRef<{ x: number; y: number } | null>(null)
+  const prevMobileWebRef = useRef(mobileWeb)
   // ONE in-app bug-report modal for all three entry points (rail, About, error
   // boundary); they open it by dispatching `OPEN_BUG_REPORT_EVENT` on `window`.
   const [bugReportOpen, setBugReportOpen] = useState(false)
@@ -206,6 +210,10 @@ export default function AppShell(): JSX.Element {
     if (!mobileWeb) return
     setMobileDrawerOpen(false)
   }, [mobileWeb, store.activeSessionId])
+  useEffect(() => {
+    if (prevMobileWebRef.current && !mobileWeb) setMobileDrawerOpen(false)
+    prevMobileWebRef.current = mobileWeb
+  }, [mobileWeb])
   // Panel opens when the user explicitly opened it (openedMap), clicked an artifact
   // card (activeArtifactId), or the browser was revealed. A live browser tab alone no
   // longer forces the panel open — collapse keeps the tab alive in background.
@@ -993,6 +1001,63 @@ export default function AppShell(): JSX.Element {
     handlers: shortcutHandlers,
   })
 
+  const mobileTitle = (() => {
+    if (mainView === 'settings') return t(settings.locale, 'nav.settings')
+    if (mainView === 'activity') return t(settings.locale, 'nav.activity')
+    if (mainView === 'library') return t(settings.locale, 'nav.library')
+    if (mainView === 'marketplace') return t(settings.locale, 'nav.plugins')
+    if (mainView === 'market') return t(settings.locale, 'nav.market')
+    if (mainView === 'botconfig') return activeBot?.name || 'Fatiao Agent'
+    if (mainView === 'chat') {
+      const rawTitle = typeof activeSession?.title === 'string' ? activeSession.title.trim() : ''
+      const placeholderTitles = new Set([
+        'New chat',
+        '新会话',
+        '新建会话',
+        'New Task',
+        '新任务',
+        t('en', 'nav.newSession'),
+        t('zh', 'nav.newSession'),
+        t('en', 'task.defaultTitle'),
+        t('zh', 'task.defaultTitle'),
+      ])
+      if (rawTitle && !placeholderTitles.has(rawTitle)) {
+        return resolveSessionTitle(rawTitle, settings.locale)
+      }
+      return activeBot?.name || 'Fatiao Agent'
+    }
+    return activeBot?.name || 'Fatiao Agent'
+  })()
+
+  const handleDrawerTouchStart = (e: ReactTouchEvent<HTMLDivElement>): void => {
+    const touch = e.touches[0]
+    if (!touch) return
+    mobileDrawerTouchRef.current = { x: touch.clientX, y: touch.clientY }
+  }
+
+  const handleDrawerTouchMove = (e: ReactTouchEvent<HTMLDivElement>): void => {
+    const start = mobileDrawerTouchRef.current
+    const touch = e.touches[0]
+    if (!start || !touch) return
+    const dx = touch.clientX - start.x
+    const dy = touch.clientY - start.y
+    if (Math.abs(dx) < MOBILE_DRAWER_SWIPE_CLOSE_PX) return
+    if (Math.abs(dx) <= Math.abs(dy) * 1.4) return
+    const rtl =
+      isRtlLocale(settings.locale) ||
+      (typeof document !== 'undefined' && document.documentElement?.dir === 'rtl')
+    const closing = rtl
+      ? dx >= MOBILE_DRAWER_SWIPE_CLOSE_PX
+      : dx <= -MOBILE_DRAWER_SWIPE_CLOSE_PX
+    if (!closing) return
+    mobileDrawerTouchRef.current = null
+    setMobileDrawerOpen(false)
+  }
+
+  const handleDrawerTouchEnd = (): void => {
+    mobileDrawerTouchRef.current = null
+  }
+
   const chatPanel = (
     <ChatPanel
       onSend={onSend}
@@ -1015,7 +1080,7 @@ export default function AppShell(): JSX.Element {
   )
 
   return (
-    <div style={{ height: webMode ? '100dvh' : '100vh', display: 'flex', flexDirection: 'column' }}>
+    <div className={webMode ? 'ft-web-root' : undefined} style={{ height: webMode ? '100dvh' : '100vh', display: 'flex', flexDirection: 'column' }}>
       <Layout className={`ft-shell ft-shell-3col${isExpanded ? ' ft-shell-expanded' : ''}`} style={{ flex: 1, minHeight: 0 }}>
       {/* Column 1 — always visible, 52px, owns switch bot / workbench. */}
       {mobileWeb ? null : (
@@ -1062,9 +1127,11 @@ export default function AppShell(): JSX.Element {
       <Layout className="ft-main">
         {mobileWeb ? (
           <MobileNavBar
-            title={activeBot?.name || 'Fatiao Agent'}
+            title={mobileTitle}
             drawerOpen={mobileDrawerOpen}
             onToggleDrawer={() => setMobileDrawerOpen((v) => !v)}
+            showBack={mainView !== 'chat'}
+            onBack={mainView === 'settings' ? closeSettings : () => setMainView('chat')}
             showNewChat={mainView === 'chat'}
             onNewChat={handleMobileNewChat}
             hasOutput={hasOutputContent}
@@ -1177,7 +1244,17 @@ export default function AppShell(): JSX.Element {
       {mobileWeb && mobileDrawerOpen && !bugReportOpen ? (
         <>
           <div className="ft-mobile-drawer-backdrop" onClick={() => setMobileDrawerOpen(false)} />
-          <div className="ft-mobile-nav-drawer">
+          <div
+            id="ft-mobile-nav-drawer"
+            className="ft-mobile-nav-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t(settings.locale, 'rail.bots')}
+            onTouchStart={handleDrawerTouchStart}
+            onTouchMove={handleDrawerTouchMove}
+            onTouchEnd={handleDrawerTouchEnd}
+            onTouchCancel={handleDrawerTouchEnd}
+          >
             <BotRail
               locale={settings.locale}
               bots={railBots}
@@ -1185,7 +1262,10 @@ export default function AppShell(): JSX.Element {
               mainView={mainView}
               pluginPageId={activePluginPageId}
               collapsed={layout.siderCollapsed}
-              onCreateBot={() => setCreateBotOpen(true)}
+              onCreateBot={() => {
+                setMobileDrawerOpen(false)
+                setCreateBotOpen(true)
+              }}
               onSelectBot={(botId) => {
                 handleSelectBot(botId)
                 setMobileDrawerOpen(false)
@@ -1197,6 +1277,15 @@ export default function AppShell(): JSX.Element {
               onToggleCollapse={() => handleCollapse(!layout.siderCollapsed)}
             />
             <div className="ft-mobile-drawer-sider ft-sider">
+              <button
+                type="button"
+                className="ft-mobile-drawer-close"
+                aria-label={t(settings.locale, 'common.close')}
+                title={t(settings.locale, 'common.close')}
+                onClick={() => setMobileDrawerOpen(false)}
+              >
+                <CloseOutlined />
+              </button>
               <LeftSidebar
                 mainView={mainView}
                 pluginPageId={activePluginPageId}
@@ -1205,6 +1294,7 @@ export default function AppShell(): JSX.Element {
                   setMobileDrawerOpen(false)
                 }}
                 onCloseSettings={closeSettings}
+                onMobileClose={() => setMobileDrawerOpen(false)}
                 onOpenSearchArtifact={(q) => {
                   setLibrarySeed(q)
                   setMainView('library')

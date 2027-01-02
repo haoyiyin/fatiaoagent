@@ -207,6 +207,7 @@ export function BugReportModal({ open, locale, onClose }: BugReportModalProps): 
     <Modal
       open={open}
       title={t(locale, 'bugReport.modal.title')}
+      className="ft-bug-report-modal"
       destroyOnHidden
       centered
       width={560}
@@ -217,11 +218,11 @@ export function BugReportModal({ open, locale, onClose }: BugReportModalProps): 
         if (!submitting) onClose()
       }}
       styles={{
-        body: { maxHeight: 'calc(100dvh - 210px)', overflowY: 'auto', overflowX: 'hidden' },
+        body: { maxHeight: 'calc(var(--ft-vvh, 100dvh) - 180px)', overflowY: 'auto', overflowX: 'hidden' },
       }}
       footer={
         receipt ? null : (
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <div className="ft-bug-report-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
             <Button onClick={() => onClose()} disabled={submitting}>
               {t(locale, 'bugReport.form.cancel')}
             </Button>
@@ -272,7 +273,7 @@ export function BugReportModal({ open, locale, onClose }: BugReportModalProps): 
           >
             {receipt.issueUrl}
           </a>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          <div className="ft-bug-report-receipt-actions" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
             <Button
               onClick={() => void copyIssueUrl()}
               style={{ minHeight: 36 }}

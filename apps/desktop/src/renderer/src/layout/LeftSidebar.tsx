@@ -255,6 +255,8 @@ interface LeftSidebarProps {
   onBotDeleted?: (nextSessionId: string, nextBotId?: string) => void
   /** #285 — click avatar to generate prompt for this bot. */
   onGenerateAvatar?: (botId: string) => void
+  /** Mobile drawer only: dismiss the slide-over after a navigation action. */
+  onMobileClose?: () => void
 }
 
 export default function LeftSidebar({
@@ -267,6 +269,7 @@ export default function LeftSidebar({
   onOpenBotConfig,
   onBotDeleted,
   onGenerateAvatar,
+  onMobileClose,
 }: LeftSidebarProps): JSX.Element {
   const { message, modal } = App.useApp()
   const { store, dispatch, proactiveUnread, markProactiveRead } = useSession()
@@ -419,6 +422,7 @@ export default function LeftSidebar({
     dispatch({ type: 'session/select', sessionId })
     if (messageId !== undefined) requestMessageJump(sessionId, messageId)
     onMainViewChange('chat')
+    onMobileClose?.()
     closeSearch()
   }
 
@@ -452,6 +456,7 @@ export default function LeftSidebar({
     onMainViewChange('chat')
     // #165：进来了，未读小圆点就该消失（消息本身已经在主 chat 里）。
     markProactiveRead()
+    onMobileClose?.()
     focusComposerSoon()
   }
 
@@ -461,6 +466,7 @@ export default function LeftSidebar({
    */
   const handleNewSession = () => {
     onMainViewChange('chat')
+    onMobileClose?.()
     dispatch({ type: 'session/create', sessionId: newSessionId(), botId })
     focusComposerSoon()
   }
@@ -890,6 +896,7 @@ export default function LeftSidebar({
           }}
           onSelectArtifact={(q) => {
             onOpenSearchArtifact?.(q)
+            onMobileClose?.()
             closeSearch()
           }}
           onClose={closeSearch}
@@ -984,6 +991,7 @@ export default function LeftSidebar({
                           domEvent.stopPropagation()
                           if (key === 'new-session') {
                             onMainViewChange('chat')
+                            onMobileClose?.()
                             const sid = newSessionId()
                             dispatch({ type: 'session/create', sessionId: sid, botId })
                             dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath: group.rawProjectPath ?? group.projectPath })
@@ -1030,6 +1038,7 @@ export default function LeftSidebar({
                               dispatch({ type: 'session/select', sessionId: s.id })
                               onMainViewChange('chat')
                               setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: 'select', sessionId: s.id }))
+                              onMobileClose?.()
                               if (renamingId === s.id) return
                               if (projectRenamePath === groupPath) return
                               if (!isComposerFocusSuppressed()) requestComposerFocus()
@@ -1134,6 +1143,7 @@ export default function LeftSidebar({
                           dispatch({ type: 'session/select', sessionId: s.id })
                           onMainViewChange('chat')
                           setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: 'select', sessionId: s.id }))
+                          onMobileClose?.()
                           if (renamingId === s.id) return
                           if (!isComposerFocusSuppressed()) requestComposerFocus()
                         }}

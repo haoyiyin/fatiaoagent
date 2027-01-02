@@ -63,7 +63,7 @@ import {
   filterModelPickerOptions,
   stripRedundantFreeSuffix,
 } from './modelPickerSearch'
-import { placePopupHorizontally } from './popupGeometry'
+import { placePopupHorizontally, placePopupVertically, readEffectiveViewport } from './popupGeometry'
 
 export type ModelPickerOption = {
   /** The model's `providerId::modelId`, or the add-model sentinel. */
@@ -246,8 +246,16 @@ export function ModelPicker({
       if (inside(event.target)) return
       closeList(false)
     }
+    const onDocTouchStart = (event: TouchEvent): void => {
+      if (inside(event.target)) return
+      closeList(false)
+    }
     document.addEventListener('mousedown', onDocMouseDown)
-    return () => document.removeEventListener('mousedown', onDocMouseDown)
+    document.addEventListener('touchstart', onDocTouchStart, { passive: true })
+    return () => {
+      document.removeEventListener('mousedown', onDocMouseDown)
+      document.removeEventListener('touchstart', onDocTouchStart)
+    }
   }, [closeList, open])
 
   // Placement: the listbox is drawn in a portal so the composer card's
@@ -260,14 +268,15 @@ export function ModelPicker({
       if (!trigger) return
       const r = trigger.getBoundingClientRect()
       const wanted = listRef.current?.offsetHeight || 0
+      const vp = readEffectiveViewport(window)
       // #240: the list is wider than a flat 240px guess on a narrow window, and the
       // old `window.innerWidth - 240` floor let it paint past the right edge. Place it
-      // from its OWN measured width, clamped into the viewport.
+      // from its OWN measured width, clamped into the effective (visual) viewport.
       const { left, width, minWidth } = placePopupHorizontally({
         triggerLeft: r.left,
         triggerRight: r.right,
         width: listRef.current?.offsetWidth || 0,
-        viewportWidth: window.innerWidth,
+        ...(vp.width > 0 ? { viewportWidth: vp.width } : { viewportWidth: window.innerWidth }),
         align: 'left',
         // 224 = the `min-width: 14em` floor App.css puts on this list (16px root);
         // 240 is only the guess while the box has not been measured yet.
@@ -281,6 +290,27 @@ export function ModelPicker({
       // box against a floor so the side it opened on is the side it stays on.
       const flip = Math.max(wanted, 220) > below && above > below
       const room = Math.max(120, flip ? above - 4 : below - 4)
+      const vertical = placePopupVertically({
+        triggerTop: r.top,
+        triggerBottom: r.bottom,
+        measuredHeight: wanted,
+        minWantedHeight: 220,
+        maxHeightCap: 360,
+        viewportHeight: vp.height,
+        viewportTop: vp.offsetTop,
+        margin: 8,
+        gap: 4,
+        layoutViewportHeight: window.innerHeight,
+      })
+      const fallbackVertical = {
+        top: flip ? 'auto' : `${Math.round(r.bottom + 4)}px`,
+        bottom: flip ? `${Math.round(window.innerHeight - r.top + 4)}px` : 'auto',
+        maxHeight: Math.min(360, Math.max(160, room)),
+      }
+      const verticalStyle =
+        Number.isFinite(vertical.maxHeight) && vertical.maxHeight > 0
+          ? { top: vertical.top, bottom: vertical.bottom, maxHeight: vertical.maxHeight }
+          : fallbackVertical
       // Both `top` and `bottom` are always written: leaving one undefined would let
       // the class's `top: calc(100% + 4px)` win inside a `position: fixed` box.
       setListStyle({
@@ -292,17 +322,22 @@ export function ModelPicker({
         // from re-introducing the overflow on a window narrower than the list.
         minWidth: `${minWidth}px`,
         maxWidth: `${width}px`,
-        top: flip ? 'auto' : `${Math.round(r.bottom + 4)}px`,
-        bottom: flip ? `${Math.round(window.innerHeight - r.top + 4)}px` : 'auto',
-        maxHeight: Math.min(360, Math.max(160, room)),
+        top: verticalStyle.top,
+        bottom: verticalStyle.bottom,
+        maxHeight: verticalStyle.maxHeight,
       })
     }
     place()
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
+    const vv = window.visualViewport
+    vv?.addEventListener('resize', place)
+    vv?.addEventListener('scroll', place)
     return () => {
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
+      vv?.removeEventListener('resize', place)
+      vv?.removeEventListener('scroll', place)
     }
   }, [open])
 

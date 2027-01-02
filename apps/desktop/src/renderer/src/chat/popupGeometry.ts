@@ -90,3 +90,102 @@ export function placePopupHorizontally(input: PopupHorizontalInput): PopupHorizo
   const left = Math.min(Math.max(Math.floor(preferred), margin), maxLeft)
   return { left, width, minWidth: Math.min(minWidth, width) }
 }
+
+/** Visible viewport rectangle, including visualViewport pan offsets (mobile keyboard). */
+export interface EffectiveViewportRect {
+  width: number
+  height: number
+  offsetTop: number
+  offsetLeft: number
+}
+
+export type ViewportLike = {
+  innerWidth?: number
+  innerHeight?: number
+  visualViewport?: {
+    width?: number
+    height?: number
+    offsetTop?: number
+    offsetLeft?: number
+  } | null
+}
+
+function finitePositive(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+}
+
+/**
+ * Read the actually visible viewport. Mobile soft keyboards shrink
+ * `visualViewport.height` to ~320-420px while `innerHeight` stays at the layout
+ * height; anchoring a fixed popup to the layout height hides it behind the
+ * keyboard. Falls back to `innerWidth` / `innerHeight` when no visualViewport
+ * exists, and to fixed defaults when the caller supplies no usable numbers.
+ */
+export function readEffectiveViewport(win?: ViewportLike | null): EffectiveViewportRect {
+  const innerWidth = finitePositive(win?.innerWidth)
+  const innerHeight = finitePositive(win?.innerHeight)
+  const vv = win?.visualViewport
+  const vvWidth = finitePositive(vv?.width)
+  const vvHeight = finitePositive(vv?.height)
+  const width = vvWidth !== null ? (innerWidth !== null ? Math.min(innerWidth, vvWidth) : vvWidth) : (innerWidth ?? 1280)
+  const height = vvHeight !== null ? vvHeight : (innerHeight ?? 800)
+  const offsetTop = vv ? Math.max(0, finiteOr(vv.offsetTop, 0)) : 0
+  const offsetLeft = vv ? Math.max(0, finiteOr(vv.offsetLeft, 0)) : 0
+  return { width, height, offsetTop, offsetLeft }
+}
+
+export interface PopupVerticalInput {
+  triggerTop: number
+  triggerBottom: number
+  measuredHeight?: number
+  minWantedHeight?: number
+  maxHeightCap?: number
+  viewportHeight: number
+  viewportTop?: number
+  margin?: number
+  gap?: number
+  /** Layout viewport height (`window.innerHeight`) for `bottom` anchoring under visualViewport shrink. */
+  layoutViewportHeight?: number
+}
+
+export interface PopupVertical {
+  flip: boolean
+  top: string
+  bottom: string
+  maxHeight: number
+}
+
+/**
+ * Place a fixed-position popup vertically inside the effective visible viewport.
+ * Flips above the trigger only when the wanted box does not fit below and there is
+ * more room above; `maxHeight` is clamped to the visible space (never the layout
+ * height), so a mobile keyboard or phone landscape still leaves the menu usable.
+ */
+export function placePopupVertically(input: PopupVerticalInput): PopupVertical {
+  const margin = Math.max(0, finiteOr(input.margin, POPUP_VIEWPORT_MARGIN))
+  const gap = Math.max(0, finiteOr(input.gap, 4))
+  const viewportHeight = Math.max(0, finiteOr(input.viewportHeight, 0))
+  const viewportTop = Math.max(0, finiteOr(input.viewportTop, 0))
+  const layoutHeight = Math.max(0, finiteOr(input.layoutViewportHeight, viewportHeight))
+  const triggerTop = finiteOr(input.triggerTop, viewportTop)
+  const triggerBottom = finiteOr(input.triggerBottom, triggerTop)
+  const measuredHeight = Math.max(0, finiteOr(input.measuredHeight, 0))
+  const minWantedHeight = Math.max(0, finiteOr(input.minWantedHeight, 0))
+  const maxHeightCap =
+    typeof input.maxHeightCap === 'number' && Number.isFinite(input.maxHeightCap)
+      ? Math.max(0, input.maxHeightCap)
+      : Number.POSITIVE_INFINITY
+
+  const spaceBelow = Math.max(0, viewportTop + viewportHeight - triggerBottom - margin)
+  const spaceAbove = Math.max(0, triggerTop - viewportTop - margin)
+  const flip = Math.max(measuredHeight, minWantedHeight) > spaceBelow && spaceAbove > spaceBelow
+  const available = Math.max(96, Math.floor((flip ? spaceAbove : spaceBelow) - gap))
+  const maxHeight = Math.min(maxHeightCap, available)
+  const top = flip
+    ? 'auto'
+    : `${Math.max(Math.round(viewportTop + margin), Math.round(triggerBottom + gap))}px`
+  const bottom = flip
+    ? `${Math.max(margin, Math.round(layoutHeight - triggerTop + gap))}px`
+    : 'auto'
+  return { flip, top, bottom, maxHeight }
+}

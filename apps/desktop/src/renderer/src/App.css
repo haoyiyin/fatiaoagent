@@ -43,6 +43,12 @@
   --ft-fill-quaternary: rgba(255, 255, 255, 0.04);
   --ft-desktop-view-edge: rgba(255, 255, 255, 0.12);
   --ft-overlay-w: 0px;
+  /* Web runtime viewport bridge: the mobile shell height, the visual-viewport pan
+     offset and the soft-keyboard inset are written by useVisualViewport.ts. Both
+     theme blocks declare them so a missing declaration cannot collapse the shell. */
+  --ft-vvh: 100dvh;
+  --ft-vvt: 0px;
+  --ft-kb-inset: 0px;
   --ft-card-thumb-w: 1920px;
   /* Flat sweep (§3): radii converge — the ladder now tops out at the LG token (10px),
      matching `borderRadiusLG` in main.tsx. The old 16px LG and the unused 20px XL rung
@@ -120,6 +126,9 @@
   --ft-fill-quaternary: #fafafa;
   --ft-desktop-view-edge: rgba(0, 0, 0, 0.08);
   --ft-overlay-w: 0px;
+  --ft-vvh: 100dvh;
+  --ft-vvt: 0px;
+  --ft-kb-inset: 0px;
   --ft-card-thumb-w: 1920px;
   --ft-ease: 150ms ease;
   --ft-flow-node-bg: #ffffff;
@@ -1736,6 +1745,145 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 .ft-bubble .ft-md del,
 .ft-assistant-response .ft-md del {
   opacity: 0.75;
+}
+
+/* ── Mobile markdown surfaces: code block chrome, scrollable tables, image cap ──
+   Flat surfaces only: 1px token borders and muted fills, no elevation, radii stay on
+   the existing ladder (SM = 8px, inner detail 6px). Long unbroken content wraps
+   instead of forcing a horizontal page scroll on a phone. */
+.ft-bubble .ft-md,
+.ft-assistant-response .ft-md {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.ft-bubble .ft-md a,
+.ft-assistant-response .ft-md a,
+.ft-bubble .ft-md :not(pre) > code,
+.ft-assistant-response .ft-md :not(pre) > code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.ft-md-codeblock {
+  margin: 0.45em 0 0.65em;
+  max-width: 100%;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-code);
+  overflow: hidden;
+}
+.ft-md-codeblock-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-bottom: var(--ft-border);
+  background: var(--ft-bg-muted);
+}
+.ft-md-codeblock-lang {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ft-mono);
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--ft-text-meta);
+  text-transform: lowercase;
+}
+.ft-md-codeblock-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: var(--ft-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ft-text-meta);
+  font-size: 11.5px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background var(--ft-ease), color var(--ft-ease);
+}
+.ft-md-codeblock-copy:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
+.ft-md-codeblock-copy:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 1px;
+}
+.ft-bubble .ft-md .ft-md-codeblock > pre,
+.ft-assistant-response .ft-md .ft-md-codeblock > pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 0;
+  background: transparent;
+  overflow-x: auto;
+  max-width: 100%;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  -webkit-overflow-scrolling: touch;
+  /* Discoverability cue: a thin, always-visible thumb tells the reader the block
+     scrolls sideways before they try to swipe it. Tokens only, no elevation. */
+  scrollbar-width: thin;
+  scrollbar-color: var(--ft-border-color) transparent;
+}
+/* WebKit counterpart (Chromium): 6px, transparent track, token thumb. */
+.ft-bubble .ft-md .ft-md-codeblock > pre::-webkit-scrollbar,
+.ft-assistant-response .ft-md .ft-md-codeblock > pre::-webkit-scrollbar,
+.ft-bubble .ft-md .ft-md-table-wrap::-webkit-scrollbar,
+.ft-assistant-response .ft-md .ft-md-table-wrap::-webkit-scrollbar,
+.ft-md-table-wrap::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.ft-bubble .ft-md .ft-md-codeblock > pre::-webkit-scrollbar-track,
+.ft-assistant-response .ft-md .ft-md-codeblock > pre::-webkit-scrollbar-track,
+.ft-bubble .ft-md .ft-md-table-wrap::-webkit-scrollbar-track,
+.ft-assistant-response .ft-md .ft-md-table-wrap::-webkit-scrollbar-track,
+.ft-md-table-wrap::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ft-bubble .ft-md .ft-md-codeblock > pre::-webkit-scrollbar-thumb,
+.ft-assistant-response .ft-md .ft-md-codeblock > pre::-webkit-scrollbar-thumb,
+.ft-bubble .ft-md .ft-md-table-wrap::-webkit-scrollbar-thumb,
+.ft-assistant-response .ft-md .ft-md-table-wrap::-webkit-scrollbar-thumb,
+.ft-md-table-wrap::-webkit-scrollbar-thumb {
+  background: var(--ft-border-color);
+  border-radius: var(--ft-radius-pill);
+}
+.ft-md-table-wrap {
+  max-width: 100%;
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 0.45em 0 0.65em;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  scrollbar-width: thin;
+  scrollbar-color: var(--ft-border-color) transparent;
+}
+.ft-bubble .ft-md .ft-md-table-wrap > table,
+.ft-assistant-response .ft-md .ft-md-table-wrap > table {
+  margin: 0;
+  display: table;
+  width: max-content;
+  min-width: 100%;
+  max-width: none;
+  overflow-x: visible;
+}
+.ft-md-img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--ft-radius-sm);
 }
 
 /* ── Step 3 — Assistant thinking block ── */
