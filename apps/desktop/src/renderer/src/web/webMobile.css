@@ -649,9 +649,17 @@ html[data-runtime="web"] .ft-mobile-topbar-actions {
     align-items: center;
   }
 
+  /* Session rows: App.css indents group children by 20px and the row itself by
+     12px, which ate ~15% of the 286px drawer as a blank gutter. */
+  html[data-runtime="web"] .ft-mobile-nav-drawer .ft-group-children {
+    margin-inline-start: 6px;
+  }
+
   html[data-runtime="web"] .ft-mobile-nav-drawer .ft-session-item {
     min-height: 44px;
     padding-block: 8px;
+    padding-inline-start: 8px;
+    padding-inline-end: 4px;
   }
 
   /* Touch devices have no hover: the row delete control must always be reachable. */
@@ -714,15 +722,42 @@ html[data-runtime="web"] .ft-mobile-topbar-actions {
     gap: 6px;
   }
 
-  html[data-runtime="web"] .ft-bubble,
-  html[data-runtime="web"] .ft-bubble-wrap,
-  html[data-runtime="web"] .ft-assistant-response {
-    max-width: 96%;
+  /* Role-aware widths: the old rule capped BOTH .ft-bubble-wrap and
+     .ft-assistant-response at 96%, so assistant content paid the tax twice and
+     left a ~40px dead gutter on a 360pt-wide screen. The assistant column now
+     uses everything the gutter allows; only the user bubble stays inset. */
+  html[data-runtime="web"] .ft-bubble-wrap {
+    max-width: 100%;
     min-width: 0;
   }
 
-  html[data-runtime="web"] .ft-md {
-    padding: 10px 12px;
+  html[data-runtime="web"] .ft-bubble-wrap-assistant {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  html[data-runtime="web"] .ft-assistant-response {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  html[data-runtime="web"] .ft-bubble-wrap-user {
+    max-width: 92%;
+    min-width: 0;
+  }
+
+  html[data-runtime="web"] .ft-bubble {
+    max-width: 100%;
+    min-width: 0;
+    padding: 8px 12px;
+  }
+
+  /* The bubble already pads; a second .ft-md padding stacked with the message
+     gutter and the bubble padding on the same edge. */
+  html[data-runtime="web"] .ft-assistant-response .ft-md {
+    padding: 0;
   }
 
   html[data-runtime="web"] .ft-md-codeblock-copy {
@@ -784,9 +819,17 @@ html[data-runtime="web"] .ft-mobile-topbar-actions {
     font-size: 16px;
   }
 
+  /* App.css pins the desktop chip input at min-height: 88px, and min-height beats
+     the max-height below — so on a phone the card stayed 152px tall (nearly half
+     of a 390px landscape viewport) and kept messages clipped to one line. */
+  html[data-runtime="web"] .ft-composer-card .ft-composer-chip-wrap {
+    min-height: 44px;
+  }
+
   html[data-runtime="web"] .ft-composer-card .ft-composer-chip-input,
   html[data-runtime="web"] .ft-composer-card textarea.ft-composer-input {
-    max-height: min(30dvh, 176px);
+    min-height: 44px;
+    max-height: min(28dvh, 140px);
     overflow-y: auto;
   }
 
@@ -1107,9 +1150,19 @@ html[data-runtime="web"][data-kb-open="1"] .ft-web-link-notices {
   inset-block-end: calc(8px + var(--ft-kb-inset, 0px));
 }
 
+html[data-runtime="web"][data-kb-open="1"] .ft-composer-card {
+  padding: 6px 8px 6px;
+  gap: 4px;
+}
+
+html[data-runtime="web"][data-kb-open="1"] .ft-composer-card .ft-composer-chip-wrap {
+  min-height: 36px;
+}
+
 html[data-runtime="web"][data-kb-open="1"] .ft-composer-card .ft-composer-chip-input,
 html[data-runtime="web"][data-kb-open="1"] .ft-composer-card textarea.ft-composer-input {
-  max-height: min(26dvh, 120px);
+  min-height: 36px;
+  max-height: min(22dvh, 96px);
 }
 
 /* ── Compact landscape: phone held sideways ───────────────────────────── */
@@ -1130,9 +1183,30 @@ html[data-runtime="web"][data-kb-open="1"] .ft-composer-card textarea.ft-compose
     padding: 4px calc(8px + env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left));
   }
 
+  html[data-runtime="web"] .ft-composer-card .ft-composer-chip-wrap {
+    min-height: 34px;
+  }
+
   html[data-runtime="web"] .ft-composer-card .ft-composer-chip-input,
   html[data-runtime="web"] .ft-composer-card textarea.ft-composer-input {
-    max-height: 76px;
+    min-height: 34px;
+    max-height: 60px;
+  }
+
+  /* Landscape also has to buy back vertical space for the conversation. */
+  html[data-runtime="web"] .ft-chat-messages {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  html[data-runtime="web"] .ft-composer-card {
+    padding: 6px 8px 4px;
+    gap: 4px;
+  }
+
+  html[data-runtime="web"] .ft-composer-outside {
+    min-height: 24px;
+    padding-top: 2px;
   }
 
   html[data-runtime="web"] .ft-hero {
@@ -1154,14 +1228,16 @@ html[data-runtime="web"][data-kb-open="1"] .ft-composer-card textarea.ft-compose
     padding: 10px 6px 12px;
   }
 
-  html[data-runtime="web"] .ft-bubble,
-  html[data-runtime="web"] .ft-bubble-wrap,
-  html[data-runtime="web"] .ft-assistant-response {
-    max-width: 98%;
+  html[data-runtime="web"] .ft-bubble-wrap-user {
+    max-width: 96%;
   }
 
-  html[data-runtime="web"] .ft-md {
+  html[data-runtime="web"] .ft-bubble {
     padding: 8px 10px;
+  }
+
+  html[data-runtime="web"] .ft-assistant-response .ft-md {
+    padding: 0;
   }
 
   html[data-runtime="web"] .ft-composer {
@@ -1181,9 +1257,16 @@ html[data-runtime="web"][data-kb-open="1"] .ft-composer-card textarea.ft-compose
     max-width: 138px;
   }
 
+  /* min(92vw, 300px) on a 320px screen left only a 26px tap-out strip; 88vw/286
+     keeps a comfortable ~38px of backdrop outside the drawer. */
   html[data-runtime="web"] .ft-mobile-nav-drawer {
-    width: min(92vw, 300px);
-    max-width: min(92vw, 300px);
+    width: min(88vw, 286px);
+    max-width: min(88vw, 286px);
+  }
+
+  /* 320x568: pull the bug-report header in so more fields clear the fold. */
+  html[data-runtime="web"] .ft-bug-report-modal .ant-modal-header {
+    margin-bottom: 8px;
   }
 
   html[data-runtime="web"] .ft-settings-panel > div:first-child {

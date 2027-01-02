@@ -1830,6 +1830,34 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   overflow-wrap: normal;
   word-break: normal;
   -webkit-overflow-scrolling: touch;
+  /* Discoverability cue: a thin, always-visible thumb tells the reader the block
+     scrolls sideways before they try to swipe it. Tokens only, no elevation. */
+  scrollbar-width: thin;
+  scrollbar-color: var(--ft-border-color) transparent;
+}
+/* WebKit counterpart (Chromium): 6px, transparent track, token thumb. */
+.ft-bubble .ft-md .ft-md-codeblock > pre::-webkit-scrollbar,
+.ft-assistant-response .ft-md .ft-md-codeblock > pre::-webkit-scrollbar,
+.ft-bubble .ft-md .ft-md-table-wrap::-webkit-scrollbar,
+.ft-assistant-response .ft-md .ft-md-table-wrap::-webkit-scrollbar,
+.ft-md-table-wrap::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.ft-bubble .ft-md .ft-md-codeblock > pre::-webkit-scrollbar-track,
+.ft-assistant-response .ft-md .ft-md-codeblock > pre::-webkit-scrollbar-track,
+.ft-bubble .ft-md .ft-md-table-wrap::-webkit-scrollbar-track,
+.ft-assistant-response .ft-md .ft-md-table-wrap::-webkit-scrollbar-track,
+.ft-md-table-wrap::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ft-bubble .ft-md .ft-md-codeblock > pre::-webkit-scrollbar-thumb,
+.ft-assistant-response .ft-md .ft-md-codeblock > pre::-webkit-scrollbar-thumb,
+.ft-bubble .ft-md .ft-md-table-wrap::-webkit-scrollbar-thumb,
+.ft-assistant-response .ft-md .ft-md-table-wrap::-webkit-scrollbar-thumb,
+.ft-md-table-wrap::-webkit-scrollbar-thumb {
+  background: var(--ft-border-color);
+  border-radius: var(--ft-radius-pill);
 }
 .ft-md-table-wrap {
   max-width: 100%;
@@ -1839,6 +1867,8 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   margin: 0.45em 0 0.65em;
   border: var(--ft-border);
   border-radius: var(--ft-radius-sm);
+  scrollbar-width: thin;
+  scrollbar-color: var(--ft-border-color) transparent;
 }
 .ft-bubble .ft-md .ft-md-table-wrap > table,
 .ft-assistant-response .ft-md .ft-md-table-wrap > table {

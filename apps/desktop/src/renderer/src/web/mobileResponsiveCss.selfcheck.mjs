@@ -584,6 +584,182 @@ check('(8c) required responsive markers survive in the raw text', () => {
   }
 })
 
+/* ── 9. composer height, bubble width, nav gutter, scroll affordance ────
+ *
+ * The desktop sheet sizes the composer chip input at min-height: 88px, and a
+ * min-height beats any max-height — which is why the phone composer stayed
+ * ~152px tall and clipped the conversation to one line on a 390px landscape
+ * screen. The mobile sheet must therefore override min-height, not just
+ * max-height. Same class of bug for the assistant column: capping BOTH the
+ * wrapper and the response at 96% multiplied the shrink and produced a dead
+ * right gutter. These assertions pin the numbers so neither regresses.
+ */
+
+/** Numeric px value of `prop` in a rule body (first match), or NaN. */
+function pxValue(body, prop) {
+  const m = body.match(new RegExp(`${prop}\\s*:\\s*([0-9.]+)px`))
+  return m ? Number(m[1]) : Number.NaN
+}
+
+const ruleInBlock = (block, selector) =>
+  WEB_RULES.filter((r) => r.atRules.includes(block)).find((r) =>
+    splitSelectors(r.prelude).includes(selector),
+  )
+
+/** Same lookup restricted to the rule that actually declares `prop`: a selector can
+    appear once in the no-zoom font rule and again in the sizing rule. */
+const sizedRuleInBlock = (block, selector, prop) =>
+  WEB_RULES.filter(
+    (r) => r.atRules.includes(block) && splitSelectors(r.prelude).includes(selector),
+  ).find((r) => new RegExp(`${prop}\\s*:`).test(r.body))
+
+check('(9a) mobile block overrides the 88px composer min-height (not just max-height)', () => {
+  const block = mainMobileBlock()
+  const wrap = ruleInBlock(block, 'html[data-runtime="web"] .ft-composer-card .ft-composer-chip-wrap')
+  assert.ok(wrap, 'mobile block must re-declare .ft-composer-card .ft-composer-chip-wrap')
+  const wrapMin = pxValue(wrap.body, 'min-height')
+  assert.equal(wrapMin, 44, `chip wrap min-height must be 44px, got ${wrapMin}`)
+  assert.ok(wrapMin < 88, 'min-height must stay below the desktop 88px floor')
+
+  const input = sizedRuleInBlock(
+    block,
+    'html[data-runtime="web"] .ft-composer-card .ft-composer-chip-input',
+    'min-height',
+  )
+  assert.ok(input, 'mobile block must re-declare .ft-composer-card .ft-composer-chip-input')
+  const inputMin = pxValue(input.body, 'min-height')
+  assert.equal(inputMin, 44, `chip input min-height must be 44px, got ${inputMin}`)
+  assert.ok(inputMin < 88, 'chip input min-height must not inherit the desktop 88px')
+  assert.match(input.body, /max-height:\s*min\(28dvh, 140px\)/, 'mobile chip input must cap at min(28dvh, 140px)')
+  assert.ok(
+    splitSelectors(input.prelude).includes('html[data-runtime="web"] .ft-composer-card textarea.ft-composer-input'),
+    'the raw composer textarea must be covered too',
+  )
+  // Negative control: the desktop floor is still detectable as a regression.
+  assert.equal(pxValue('min-height: 88px;', 'min-height') < 88, false)
+})
+
+check('(9b) keyboard-open state compacts the composer card and input', () => {
+  const kbRules = WEB_RULES.filter((r) => r.atRules.length === 0)
+  const find = (selector) =>
+    kbRules.find(
+      (r) =>
+        splitSelectors(r.prelude).includes(selector) && selector.startsWith('html[data-runtime="web"][data-kb-open="1"]'),
+    )
+  const card = find('html[data-runtime="web"][data-kb-open="1"] .ft-composer-card')
+  assert.ok(card, '.ft-composer-card must be compacted while the keyboard is open')
+  assert.match(card.body, /padding:\s*6px 8px 6px/)
+  assert.match(card.body, /gap:\s*4px/)
+
+  const wrap = find('html[data-runtime="web"][data-kb-open="1"] .ft-composer-card .ft-composer-chip-wrap')
+  assert.ok(wrap, 'chip wrap must shrink while the keyboard is open')
+  assert.equal(pxValue(wrap.body, 'min-height'), 36, 'keyboard-open chip wrap min-height must be 36px')
+
+  const input = find('html[data-runtime="web"][data-kb-open="1"] .ft-composer-card .ft-composer-chip-input')
+  assert.ok(input, 'chip input must shrink while the keyboard is open')
+  assert.equal(pxValue(input.body, 'min-height'), 36, 'keyboard-open chip input min-height must be 36px')
+  assert.match(input.body, /max-height:\s*min\(22dvh, 96px\)/, 'keyboard-open cap must be min(22dvh, 96px)')
+})
+
+check('(9c) compact landscape buys back vertical room for the conversation', () => {
+  const block = mediaPreludes.find(
+    (p) => /max-width:\s*1024px/.test(p) && /max-height:\s*500px/.test(p) && !p.includes('768px'),
+  )
+  assert.ok(block, 'missing compact-landscape block')
+  const input = ruleInBlock(
+    block,
+    'html[data-runtime="web"] .ft-composer-card .ft-composer-chip-input',
+  )
+  assert.ok(input, 'compact landscape must re-declare the chip input')
+  assert.equal(pxValue(input.body, 'min-height'), 34, 'landscape chip input min-height must be 34px')
+  assert.equal(pxValue(input.body, 'max-height'), 60, 'landscape chip input max-height must be 60px')
+
+  const messages = ruleInBlock(block, 'html[data-runtime="web"] .ft-chat-messages')
+  assert.ok(messages, 'compact landscape must trim .ft-chat-messages padding')
+  assert.equal(pxValue(messages.body, 'padding-top'), 8)
+  assert.equal(pxValue(messages.body, 'padding-bottom'), 8)
+
+  const card = ruleInBlock(block, 'html[data-runtime="web"] .ft-composer-card')
+  assert.ok(card, 'compact landscape must compact the composer card')
+  assert.match(card.body, /padding:\s*6px 8px 4px/)
+
+  const outside = ruleInBlock(block, 'html[data-runtime="web"] .ft-composer-outside')
+  assert.ok(outside, 'compact landscape must compact .ft-composer-outside')
+  assert.equal(pxValue(outside.body, 'min-height'), 24)
+})
+
+check('(9d) assistant column uses the full width (no nested 96% shrink)', () => {
+  const block = mainMobileBlock()
+  const assistantWrap = ruleInBlock(block, 'html[data-runtime="web"] .ft-bubble-wrap-assistant')
+  assert.ok(assistantWrap, '.ft-bubble-wrap-assistant rule missing')
+  assert.match(assistantWrap.body, /max-width:\s*100%/, 'assistant wrapper must not be capped below 100%')
+  assert.match(assistantWrap.body, /width:\s*100%/)
+
+  const response = ruleInBlock(block, 'html[data-runtime="web"] .ft-assistant-response')
+  assert.ok(response, '.ft-assistant-response rule missing')
+  assert.match(response.body, /max-width:\s*100%/, 'assistant response must not be capped below 100%')
+  assert.equal(
+    /max-width:\s*(?:9[0-9]|[1-8][0-9])%/.test(response.body),
+    false,
+    'the assistant response must not be shrunk by a percentage max-width',
+  )
+
+  const userWrap = ruleInBlock(block, 'html[data-runtime="web"] .ft-bubble-wrap-user')
+  assert.ok(userWrap, '.ft-bubble-wrap-user rule missing')
+  assert.match(userWrap.body, /max-width:\s*92%/, 'the user bubble keeps its inset')
+
+  const md = ruleInBlock(block, 'html[data-runtime="web"] .ft-assistant-response .ft-md')
+  assert.ok(md, 'assistant markdown must drop its extra padding')
+  assert.match(md.body, /padding:\s*0/)
+  // Negative control: the doubled shrink is rejected by the same matcher.
+  assert.ok(/max-width:\s*96%/.test('max-width: 96%;'))
+})
+
+check('(9e) the mobile drawer trims the session-row indent gutter', () => {
+  const block = mainMobileBlock()
+  const children = ruleInBlock(block, 'html[data-runtime="web"] .ft-mobile-nav-drawer .ft-group-children')
+  assert.ok(children, '.ft-mobile-nav-drawer .ft-group-children rule missing')
+  assert.equal(pxValue(children.body, 'margin-inline-start'), 6, 'group children indent must drop to 6px')
+  assert.ok(
+    pxValue(children.body, 'margin-inline-start') < pxValue('margin-inline-start: 20px;', 'margin-inline-start'),
+    'the 20px desktop indent must be reduced, not repeated',
+  )
+
+  const item = ruleInBlock(block, 'html[data-runtime="web"] .ft-mobile-nav-drawer .ft-session-item')
+  assert.ok(item, 'drawer session row rule missing')
+  assert.equal(pxValue(item.body, 'min-height'), 44, 'touch row must stay 44px tall')
+  assert.equal(pxValue(item.body, 'padding-inline-start'), 8, 'row start padding must drop to 8px')
+
+  const narrowBlock = mediaPreludes.find((p) => /max-width:\s*360px/.test(p))
+  const drawer = ruleInBlock(narrowBlock, 'html[data-runtime="web"] .ft-mobile-nav-drawer')
+  assert.ok(drawer, '320px drawer width rule missing')
+  assert.match(drawer.body, /width:\s*min\(88vw, 286px\)/, '320px drawer must leave a tap-out backdrop')
+})
+
+check('(9f) App.css gives the horizontal scrollers a thin scrollbar cue', () => {
+  const tableWrap = appRulesFor('.ft-md-table-wrap')[0]
+  assert.ok(tableWrap, '.ft-md-table-wrap rule missing')
+  assert.match(tableWrap.body, /scrollbar-width:\s*thin/)
+  assert.match(tableWrap.body, /scrollbar-color:\s*var\(--ft-border-color\)\s+transparent/)
+  assert.match(tableWrap.body, /overflow-x:\s*auto/)
+
+  const codePre = appRulesFor('.ft-bubble .ft-md .ft-md-codeblock > pre')[0]
+  assert.ok(codePre, 'codeblock pre rule missing')
+  assert.match(codePre.body, /scrollbar-width:\s*thin/)
+  assert.match(codePre.body, /scrollbar-color:\s*var\(--ft-border-color\)\s+transparent/)
+  assert.equal(/scrollbar-width:\s*thin/.test('scrollbar-width: auto;'), false)
+
+  const thumb = appRulesFor('.ft-md-table-wrap::-webkit-scrollbar-thumb')[0]
+  assert.ok(thumb, 'webkit thumb rule missing for the table scroller')
+  assert.match(thumb.body, /background:\s*var\(--ft-border-color\)/)
+  assert.match(thumb.body, /border-radius:\s*var\(--ft-radius-pill\)/)
+  const bar = appRulesFor('.ft-md-table-wrap::-webkit-scrollbar')[0]
+  assert.ok(bar, 'webkit scrollbar sizing rule missing for the table scroller')
+  assert.equal(pxValue(bar.body, 'height'), 6)
+  // Flat surfaces only: the cue must never reintroduce elevation.
+  assert.equal(/box-shadow/.test(tableWrap.body + codePre.body + thumb.body), false)
+})
+
 /* ── Summary ──────────────────────────────────────────────────────────── */
 
 console.log(`\nmobileResponsiveCss.selfcheck.mjs: ${passed} passed / ${failed} failed`)
