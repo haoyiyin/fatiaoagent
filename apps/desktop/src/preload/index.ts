@@ -682,6 +682,10 @@ const api = {
   marketOpenExternal: (payload: { url: string }): Promise<unknown> =>
     ipcRenderer.invoke('market:openExternal', payload),
 
+  // ── Bug Report (anonymous in-app submission via hosted relay) ──
+  bugReportSubmit: (payload: unknown): Promise<unknown> =>
+    ipcRenderer.invoke('bugReport:submit', payload),
+
   // ── Artifacts ──
   artifactList: (params: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:list', params),

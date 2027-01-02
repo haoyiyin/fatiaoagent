@@ -480,6 +480,50 @@ await check('(5g) host overlay z-index stays below mobile drawer/backdrop and no
   assert.equal(/inset-block-end\s*:/.test('.ft-web-link-notices { padding-inline: 8px; }'), false)
 })
 
+await check('(5h) mobile WebUI 390x844 bug-report modal closes drawer and renders unoccluded receipt links', () => {
+  const shell = readFileSync(resolve(here, '..', 'layout', 'AppShell.tsx'), 'utf8')
+  const modal = readFileSync(resolve(here, '..', 'layout', 'BugReportModal.tsx'), 'utf8')
+  const bugReport = readFileSync(resolve(here, '..', 'layout', 'bugReport.ts'), 'utf8')
+
+  const onOpen = shell.slice(shell.indexOf('const onOpenBugReport = () => {'), shell.indexOf('const onOpenBugReport = () => {') + 200)
+  assert.ok(onOpen.includes('setBugReportOpen(true)'), 'OPEN_BUG_REPORT_EVENT must open the modal')
+  assert.ok(onOpen.includes('setMobileDrawerOpen(false)'), 'OPEN_BUG_REPORT_EVENT must close the mobile drawer')
+  assert.match(
+    shell,
+    /mobileWeb && mobileDrawerOpen && !bugReportOpen \?/,
+    'mobile drawer/backdrop must not mount while the bug-report modal is open',
+  )
+
+  assert.ok(modal.includes('isWebRuntime()'), 'BugReportModal must detect web runtime for direct receipt links')
+  assert.match(
+    modal,
+    /<a\s+data-ft-bug-report-issue-link="1"\s+href=\{receipt\.issueUrl\}\s+target="_blank"\s+rel="noopener noreferrer"/s,
+    'receipt URL must be a direct target=_blank rel=noopener noreferrer link',
+  )
+  assert.match(
+    modal,
+    /webMode \? \(\s*<Button\s+href=\{receipt\.issueUrl\}\s+target="_blank"\s+rel="noopener noreferrer"[\s\S]{0,200}data-ft-bug-report-open-issue="1"/,
+    'Open Issue button must be a direct anchor in web runtime (not trapped behind the modal mask)',
+  )
+  assert.ok(modal.includes('copyTextToClipboard'), 'BugReportModal must use copyTextToClipboard')
+  assert.ok(
+    bugReport.includes("document.execCommand('copy')"),
+    'copyTextToClipboard must provide the plain-HTTP execCommand fallback',
+  )
+
+  // Negative controls: stripped drawer close / stripped !bugReportOpen gate / stripped direct link fail.
+  const gateRe = /mobileWeb && mobileDrawerOpen && !bugReportOpen \?/
+  const closeRe = /const onOpenBugReport = \(\) => \{[\s\S]{0,120}?setMobileDrawerOpen\(false\)/
+  const strippedClose = shell.replace(/(const onOpenBugReport = \(\) => \{[\s\S]{0,120}?)setMobileDrawerOpen\(false\)/, '$1setMobileDrawerOpen(true)')
+  assert.notEqual(strippedClose, shell)
+  assert.equal(closeRe.test(strippedClose), false)
+  const strippedGate = shell.replace(gateRe, 'mobileWeb && mobileDrawerOpen ?')
+  assert.notEqual(strippedGate, shell)
+  assert.equal(gateRe.test(strippedGate), false)
+  const strippedLink = modal.replaceAll('target="_blank"', 'target="_self"')
+  assert.equal(/href=\{receipt\.issueUrl\}\s+target="_blank"\s+rel="noopener noreferrer"/.test(strippedLink), false)
+})
+
 // ── 6. WebUI bootstrap + shell wiring ──────────────────────────────────────
 const desktopRoot = resolve(here, '..', '..', '..', '..')
 const rendererSrc = resolve(here, '..')

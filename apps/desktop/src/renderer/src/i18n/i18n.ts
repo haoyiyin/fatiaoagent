@@ -1805,6 +1805,45 @@ export type MessageKey =
   | 'market.publish.copyUrl'
   | 'market.publish.indexNote'
   | 'market.publish.done'
+  | 'nav.reportBug'
+  | 'settings.about.reportBugDesc'
+  | 'bugReport.modal.title'
+  | 'bugReport.modal.privacyNotice'
+  | 'bugReport.form.titleLabel'
+  | 'bugReport.form.titlePlaceholder'
+  | 'bugReport.form.stepsLabel'
+  | 'bugReport.form.stepsPlaceholder'
+  | 'bugReport.form.expectedLabel'
+  | 'bugReport.form.expectedPlaceholder'
+  | 'bugReport.form.actualLabel'
+  | 'bugReport.form.actualPlaceholder'
+  | 'bugReport.form.confirmPublic'
+  | 'bugReport.form.submit'
+  | 'bugReport.form.submitting'
+  | 'bugReport.form.retry'
+  | 'bugReport.form.cooldown'
+  | 'bugReport.form.cancel'
+  | 'bugReport.validation.required'
+  | 'bugReport.validation.tooShort'
+  | 'bugReport.validation.tooLong'
+  | 'bugReport.validation.singleLine'
+  | 'bugReport.receipt.title'
+  | 'bugReport.receipt.desc'
+  | 'bugReport.receipt.deduplicated'
+  | 'bugReport.receipt.copyUrl'
+  | 'bugReport.receipt.openIssue'
+  | 'bugReport.receipt.copied'
+  | 'bugReport.receipt.submitAnother'
+  | 'bugReport.receipt.close'
+  | 'bugReport.err.confirmRequired'
+  | 'bugReport.err.invalidInput'
+  | 'bugReport.err.rateLimited'
+  | 'bugReport.err.rateLimitedWait'
+  | 'bugReport.err.duplicate'
+  | 'bugReport.err.sensitiveContent'
+  | 'bugReport.err.unavailable'
+  | 'bugReport.err.upstream'
+  | 'bugReport.err.network'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -3534,6 +3573,45 @@ const zh: Record<MessageKey, string> = {
   'market.publish.copyUrl': '复制仓库 URL',
   'market.publish.indexNote': '社区市场爬虫会在约 30 分钟内索引新的带 topic 仓库；其他人也可以立即通过“从 GitHub 安装”安装。',
   'market.publish.done': '完成',
+  'nav.reportBug': '反馈 Bug',
+  'settings.about.reportBugDesc': '无需登录账号，在应用内填写并确认公开后直接提交至项目仓库，不会自动附带本地日志、会话或身份信息。',
+  'bugReport.modal.title': '反馈 Bug',
+  'bugReport.modal.privacyNotice': '无需登录任何账号，也无需填写邮箱。提交后将以公开 GitHub Issue 形式发布到 {repo} 仓库。应用不会自动附带本地日志、会话内容、文件路径或账号身份，请勿填写密码、密钥、邮箱或个人隐私。',
+  'bugReport.form.titleLabel': '问题标题',
+  'bugReport.form.titlePlaceholder': '请用一句话概括遇到的问题（5–120 字符）',
+  'bugReport.form.stepsLabel': '复现步骤',
+  'bugReport.form.stepsPlaceholder': '请按顺序列出触发该问题的操作步骤（10–2000 字符）',
+  'bugReport.form.expectedLabel': '预期结果',
+  'bugReport.form.expectedPlaceholder': '请描述你期望发生的结果（5–1000 字符）',
+  'bugReport.form.actualLabel': '实际结果',
+  'bugReport.form.actualPlaceholder': '请描述实际发生的结果（5–1000 字符）',
+  'bugReport.form.confirmPublic': '我已确认以上内容不包含敏感或隐私信息，并同意将其公开发布到 {repo} 仓库的公开 Issues。',
+  'bugReport.form.submit': '确认并公开提交',
+  'bugReport.form.submitting': '正在提交…',
+  'bugReport.form.retry': '重新提交',
+  'bugReport.form.cooldown': '请等待 {seconds} 秒后重试',
+  'bugReport.form.cancel': '取消',
+  'bugReport.validation.required': '此项不能为空',
+  'bugReport.validation.tooShort': '至少需要 {min} 个字符',
+  'bugReport.validation.tooLong': '最多不超过 {max} 个字符',
+  'bugReport.validation.singleLine': '标题不能包含换行符',
+  'bugReport.receipt.title': '反馈已提交',
+  'bugReport.receipt.desc': '已创建公开 Issue #{number}，你可以复制或打开链接查看进度。',
+  'bugReport.receipt.deduplicated': '检测到重复重试，已返回同一条已创建的公开 Issue #{number}。',
+  'bugReport.receipt.copyUrl': '复制链接',
+  'bugReport.receipt.openIssue': '打开 Issue',
+  'bugReport.receipt.copied': '已复制',
+  'bugReport.receipt.submitAnother': '继续反馈',
+  'bugReport.receipt.close': '关闭',
+  'bugReport.err.confirmRequired': '请先勾选确认将反馈内容公开发布。',
+  'bugReport.err.invalidInput': '表单内容不符合长度或格式要求，请检查后重试。',
+  'bugReport.err.rateLimited': '提交过于频繁，请稍后重试。',
+  'bugReport.err.rateLimitedWait': '提交过于频繁，请在 {seconds} 秒后重试。',
+  'bugReport.err.duplicate': '近期已收到相同内容的反馈，请勿重复提交；如需补充请修改内容后再试。',
+  'bugReport.err.sensitiveContent': '检测到疑似敏感信息（如密钥、令牌、邮箱或本机个人路径）。请先移除后再提交（当前填写内容已保留）。',
+  'bugReport.err.unavailable': '反馈服务当前暂不可用，请稍后重试。',
+  'bugReport.err.upstream': '反馈服务端未能成功创建 Issue，你的填写内容已保留，请稍后重试。',
+  'bugReport.err.network': '无法连接反馈服务，请检查网络后重试（已保留当前填写内容）。',
 }
 
 // Complete union of chrome message keys, built from the zh dict (the source of
@@ -5261,6 +5339,45 @@ const en: Record<MessageKey, string> = {
   'market.publish.copyUrl': 'Copy repo URL',
   'market.publish.indexNote': 'The Community Market crawler indexes new tagged repositories within about 30 minutes. Others can also install immediately via "Install from GitHub".',
   'market.publish.done': 'Done',
+  'nav.reportBug': 'Report a Bug',
+  'settings.about.reportBugDesc': 'Submit a bug report directly in the app with no sign-in required. Published publicly only after your confirmation; local logs, chats, and identity are never attached.',
+  'bugReport.modal.title': 'Report a Bug',
+  'bugReport.modal.privacyNotice': 'No account or email required. Your submission will be published as a public GitHub Issue in {repo}. Local logs, chat sessions, file paths, and account identity are never attached automatically. Do not include passwords, keys, email addresses, or personal data.',
+  'bugReport.form.titleLabel': 'Summary',
+  'bugReport.form.titlePlaceholder': 'Briefly summarize the problem (5–120 characters)',
+  'bugReport.form.stepsLabel': 'Steps to Reproduce',
+  'bugReport.form.stepsPlaceholder': 'List the steps that trigger this issue (10–2000 characters)',
+  'bugReport.form.expectedLabel': 'Expected Result',
+  'bugReport.form.expectedPlaceholder': 'Describe what you expected to happen (5–1000 characters)',
+  'bugReport.form.actualLabel': 'Actual Result',
+  'bugReport.form.actualPlaceholder': 'Describe what actually happened (5–1000 characters)',
+  'bugReport.form.confirmPublic': 'I confirm this report contains no sensitive or private information and agree to publish it publicly to {repo} GitHub Issues.',
+  'bugReport.form.submit': 'Confirm & Submit Publicly',
+  'bugReport.form.submitting': 'Submitting…',
+  'bugReport.form.retry': 'Retry Submission',
+  'bugReport.form.cooldown': 'Retry in {seconds}s',
+  'bugReport.form.cancel': 'Cancel',
+  'bugReport.validation.required': 'This field is required',
+  'bugReport.validation.tooShort': 'At least {min} characters',
+  'bugReport.validation.tooLong': 'At most {max} characters',
+  'bugReport.validation.singleLine': 'Summary must be a single line',
+  'bugReport.receipt.title': 'Report Submitted',
+  'bugReport.receipt.desc': 'Public Issue #{number} has been created. You can copy or open the link to follow updates.',
+  'bugReport.receipt.deduplicated': 'Duplicate retry detected. Returning the existing public Issue #{number}.',
+  'bugReport.receipt.copyUrl': 'Copy Link',
+  'bugReport.receipt.openIssue': 'Open Issue',
+  'bugReport.receipt.copied': 'Copied',
+  'bugReport.receipt.submitAnother': 'Submit Another',
+  'bugReport.receipt.close': 'Close',
+  'bugReport.err.confirmRequired': 'Please confirm that this report may be published publicly.',
+  'bugReport.err.invalidInput': 'Please check the form fields for length or format errors and try again.',
+  'bugReport.err.rateLimited': 'Too many submissions. Please try again later.',
+  'bugReport.err.rateLimitedWait': 'Too many submissions. Please try again in {seconds} seconds.',
+  'bugReport.err.duplicate': 'A matching bug report was recently submitted. Edit the details if you have new information.',
+  'bugReport.err.sensitiveContent': 'Possible sensitive data detected (such as keys, tokens, email addresses, or personal file paths). Remove it and retry (your draft is preserved).',
+  'bugReport.err.unavailable': 'The bug report service is temporarily unavailable. Please try again later.',
+  'bugReport.err.upstream': 'The report service could not create the Issue. Your draft is preserved—please try again later.',
+  'bugReport.err.network': 'Could not reach the bug report service. Check your network and retry (your draft is preserved).',
 }
 
 const BUILTIN_DICTS: Record<string, Record<string, string>> = {

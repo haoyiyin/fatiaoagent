@@ -73,6 +73,7 @@ import { seedBundledPlugins, seedBundledPluginsBoot, migratePackDataDirs } from 
 import { startPluginHost, stopPluginHost } from './pluginHost/registry'
 import { registerWorkshopIpc } from './workshop/workshopIpc'
 import { registerMarketIpc } from './market/ipc'
+import { registerBugReportIpc } from './bugReport/ipc'
 import { registerSteamProfileIpc } from './steamProfileIpc'
 import { registerSteamMicrotxnIpc } from './steamMicrotxnIpc'
 import { isFreshInstall } from './workshop/autoSubscribe'
@@ -1134,6 +1135,7 @@ function bootstrap(): void {
     registerPluginCallIpc(() => dataRoot, () => mainWindow)
     registerWorkshopIpc(dataRoot, () => mainWindow)
     registerMarketIpc(dataRoot, () => mainWindow)
+    registerBugReportIpc(() => mainWindow)
     registerSteamProfileIpc(() => mainWindow)
     registerSteamMicrotxnIpc(() => mainWindow)
     registerBrowserIpc(() => mainWindow)
