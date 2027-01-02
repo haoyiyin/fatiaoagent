@@ -1683,5 +1683,13 @@
   "market.publish.openRepo": "GitHub에서 저장소 열기",
   "market.publish.copyUrl": "저장소 URL 복사",
   "market.publish.indexNote": "커뮤니티 마켓 크롤러가 새 태그 저장소를 약 30분 이내에 색인합니다. 다른 사람은 \"GitHub에서 설치\"를 통해 즉시 설치할 수도 있습니다.",
-  "market.publish.done": "완료"
+  "market.publish.done": "완료",
+  "nav.reportBug": "버그 신고",
+  "settings.about.reportBugDesc": "GitHub Issues를 열어 문제를 신고합니다. 로컬 로그나 대화 내용은 자동으로 첨부되지 않습니다.",
+  "bugReport.template.stepsHeading": "재현 단계",
+  "bugReport.template.stepsHint": "이 문제가 발생하는 절차를 순서대로 적어 주세요.",
+  "bugReport.template.expectedHeading": "예상 결과",
+  "bugReport.template.expectedHint": "원래 기대했던 동작이나 결과를 적어 주세요.",
+  "bugReport.template.actualHeading": "실제 결과",
+  "bugReport.template.actualHint": "실제로 발생한 결과를 적어 주세요."
 }

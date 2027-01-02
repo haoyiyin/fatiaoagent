@@ -1,4 +1,5 @@
-import { Typography, Tag } from 'antd'
+import { Button, Typography, Tag } from 'antd'
+import { BugOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import {
@@ -7,6 +8,7 @@ import {
   APP_PRODUCT_NAME,
   OPEN_SOURCE_NOTICES
 } from './openSourceNotices'
+import { openBugReport } from './bugReport'
 
 const { Title, Paragraph, Text } = Typography
 
@@ -27,9 +29,23 @@ export default function AboutSection(): JSX.Element {
       <Paragraph type="secondary" style={{ marginBottom: 4 }}>
         {t(locale, 'settings.about.version', { version: APP_VERSION })}
       </Paragraph>
-      <Paragraph type="secondary" style={{ marginBottom: 24 }}>
+      <Paragraph type="secondary" style={{ marginBottom: 16 }}>
         {t(locale, 'settings.about.copyright', { year: String(APP_COPYRIGHT_YEAR) })}
       </Paragraph>
+
+      <div style={{ marginBottom: 24 }}>
+        <Button
+          size="small"
+          icon={<BugOutlined />}
+          onClick={() => openBugReport({ locale })}
+          data-ft-report-bug="about"
+        >
+          {t(locale, 'nav.reportBug')}
+        </Button>
+        <Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0, fontSize: 12 }}>
+          {t(locale, 'settings.about.reportBugDesc')}
+        </Paragraph>
+      </div>
 
       <Title level={5}>{t(locale, 'settings.about.ossTitle')}</Title>
       <Paragraph type="secondary" style={{ marginBottom: 12 }}>

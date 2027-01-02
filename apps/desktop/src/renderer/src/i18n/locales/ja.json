@@ -1683,5 +1683,13 @@
   "market.publish.openRepo": "GitHub でリポジトリを開く",
   "market.publish.copyUrl": "リポジトリ URL をコピー",
   "market.publish.indexNote": "コミュニティマーケットのクローラーはトピック付きの新しいリポジトリを約 30 分以内にインデックスします。他の人は「GitHub からインストール」で即座にインストールすることもできます。",
-  "market.publish.done": "完了"
+  "market.publish.done": "完了",
+  "nav.reportBug": "バグを報告",
+  "settings.about.reportBugDesc": "GitHub Issues を開いて問題を報告します。ローカルログや会話内容は自動で添付されません。",
+  "bugReport.template.stepsHeading": "再現手順",
+  "bugReport.template.stepsHint": "この問題が発生する操作手順を順に記載してください。",
+  "bugReport.template.expectedHeading": "期待される結果",
+  "bugReport.template.expectedHint": "本来どう動作することを期待していたか記載してください。",
+  "bugReport.template.actualHeading": "実際の結果",
+  "bugReport.template.actualHint": "実際に起きた結果を記載してください。"
 }

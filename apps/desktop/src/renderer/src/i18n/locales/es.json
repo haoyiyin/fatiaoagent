@@ -1683,5 +1683,13 @@
   "market.publish.openRepo": "Abrir repositorio en GitHub",
   "market.publish.copyUrl": "Copiar URL del repositorio",
   "market.publish.indexNote": "El rastreador del mercado comunitario indexa los repositorios nuevos con temas en unos 30 minutos. Otros también pueden instalarlos de inmediato mediante «Instalar desde GitHub».",
-  "market.publish.done": "Hecho"
+  "market.publish.done": "Hecho",
+  "nav.reportBug": "Informar de un error",
+  "settings.about.reportBugDesc": "Abre GitHub Issues para informar de un problema. Los registros locales y las conversaciones no se adjuntan automáticamente.",
+  "bugReport.template.stepsHeading": "Pasos para reproducir",
+  "bugReport.template.stepsHint": "Enumera paso a paso cómo reproducir este problema.",
+  "bugReport.template.expectedHeading": "Resultado esperado",
+  "bugReport.template.expectedHint": "Describe qué esperabas que ocurriera.",
+  "bugReport.template.actualHeading": "Resultado real",
+  "bugReport.template.actualHint": "Describe qué ocurrió realmente."
 }

@@ -1683,5 +1683,13 @@
   "market.publish.openRepo": "Mở kho lưu trữ trên GitHub",
   "market.publish.copyUrl": "Sao chép URL kho lưu trữ",
   "market.publish.indexNote": "Trình thu thập của Chợ cộng đồng sẽ lập chỉ mục các kho lưu trữ mới có chủ đề trong khoảng 30 phút. Người khác cũng có thể cài đặt ngay qua \"Cài đặt từ GitHub\".",
-  "market.publish.done": "Xong"
+  "market.publish.done": "Xong",
+  "nav.reportBug": "Báo lỗi",
+  "settings.about.reportBugDesc": "Mở GitHub Issues để báo lỗi. Nhật ký cục bộ và nội dung trò chuyện sẽ không được đính kèm tự động.",
+  "bugReport.template.stepsHeading": "Các bước tái hiện",
+  "bugReport.template.stepsHint": "Liệt kê theo thứ tự các bước gây ra lỗi này.",
+  "bugReport.template.expectedHeading": "Kết quả mong đợi",
+  "bugReport.template.expectedHint": "Mô tả kết quả bạn mong đợi sẽ xảy ra.",
+  "bugReport.template.actualHeading": "Kết quả thực tế",
+  "bugReport.template.actualHint": "Mô tả kết quả thực tế đã xảy ra."
 }

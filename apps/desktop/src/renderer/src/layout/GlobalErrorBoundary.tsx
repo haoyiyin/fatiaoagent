@@ -1,6 +1,8 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { Button, Result, Typography } from 'antd'
+import { BugOutlined } from '@ant-design/icons'
 import { getCurrentLocale, normalizeLocale, t } from '../i18n/i18n'
+import { openBugReport } from './bugReport'
 
 interface Props {
   children: ReactNode
@@ -37,6 +39,7 @@ export default class GlobalErrorBoundary extends Component<Props, State> {
       const title = t(locale, 'global.errorTitle')
       const reloadText = t(locale, 'global.errorReload')
       const resetText = t(locale, 'global.errorResetSettings')
+      const reportBugText = t(locale, 'nav.reportBug')
       return (
         <Result
           status="error"
@@ -52,6 +55,14 @@ export default class GlobalErrorBoundary extends Component<Props, State> {
             </Button>,
             <Button key="reset" onClick={resetCorruptedSettingsAndReload} data-ft-global-reset-settings="1">
               {resetText}
+            </Button>,
+            <Button
+              key="report-bug"
+              icon={<BugOutlined />}
+              onClick={() => openBugReport({ locale })}
+              data-ft-report-bug="error-boundary"
+            >
+              {reportBugText}
             </Button>,
           ]}
         />

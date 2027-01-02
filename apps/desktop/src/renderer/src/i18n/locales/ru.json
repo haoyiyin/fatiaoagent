@@ -1683,5 +1683,13 @@
   "market.publish.openRepo": "Открыть репозиторий на GitHub",
   "market.publish.copyUrl": "Копировать URL репозитория",
   "market.publish.indexNote": "Краулер рынка сообщества индексирует новые репозитории с темами примерно за 30 минут. Другие также могут сразу установить их через «Установить с GitHub».",
-  "market.publish.done": "Готово"
+  "market.publish.done": "Готово",
+  "nav.reportBug": "Сообщить об ошибке",
+  "settings.about.reportBugDesc": "Открыть GitHub Issues для сообщения об ошибке. Локальные журналы и чаты не прикрепляются автоматически.",
+  "bugReport.template.stepsHeading": "Шаги для воспроизведения",
+  "bugReport.template.stepsHint": "Опишите по шагам, как воспроизвести проблему.",
+  "bugReport.template.expectedHeading": "Ожидаемый результат",
+  "bugReport.template.expectedHint": "Опишите, какое поведение вы ожидали.",
+  "bugReport.template.actualHeading": "Фактический результат",
+  "bugReport.template.actualHint": "Опишите, что произошло на самом деле."
 }

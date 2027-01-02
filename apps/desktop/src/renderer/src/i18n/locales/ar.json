@@ -1683,5 +1683,13 @@
   "market.publish.openRepo": "فتح المستودع على GitHub",
   "market.publish.copyUrl": "نسخ عنوان URL للمستودع",
   "market.publish.indexNote": "سيفهرس زاحف سوق المجتمع المستودعات الجديدة الموسومة بالموضوعات خلال حوالي 30 دقيقة. يمكن للآخرين أيضًا التثبيت فورًا عبر «التثبيت من GitHub».",
-  "market.publish.done": "تم"
+  "market.publish.done": "تم",
+  "nav.reportBug": "الإبلاغ عن خطأ",
+  "settings.about.reportBugDesc": "افتح GitHub Issues للإبلاغ عن مشكلة. لا يتم إرفاق السجلات المحلية أو المحادثات تلقائيًا.",
+  "bugReport.template.stepsHeading": "خطوات إعادة الإنتاج",
+  "bugReport.template.stepsHint": "اذكر بالترتيب الخطوات التي تؤدي إلى حدوث هذه المشكلة.",
+  "bugReport.template.expectedHeading": "النتيجة المتوقعة",
+  "bugReport.template.expectedHint": "صِف النتيجة التي كنت تتوقع حدوثها.",
+  "bugReport.template.actualHeading": "النتيجة الفعلية",
+  "bugReport.template.actualHint": "صِف ما حدث فعليًا."
 }

@@ -26,6 +26,7 @@ import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'rea
 import { Button, Tooltip } from 'antd'
 import {
   ApiOutlined,
+  BugOutlined,
   FolderOpenOutlined,
   LineChartOutlined,
   MenuFoldOutlined,
@@ -39,6 +40,7 @@ import { HostSlotOutlet } from '../slots/SlotHost'
 import { BotAvatar } from '../bots/BotAvatar'
 import { preventSidebarFocus, sidebarAriaCurrent, sidebarRowKeyDown, upgradeSidebarPackNavRow } from './LeftSidebar'
 import type { MainView } from './mainView'
+import { openBugReport } from './bugReport'
 
 /**
  * Arrow/Home/End step inside one rail segment. `-1` = not a navigation key.
@@ -232,6 +234,24 @@ export default function BotRail({
           />
         </div>
         {globalRow('settings', 'nav.settings', <SettingOutlined />)}
+        {railTip(
+          t(locale, 'nav.reportBug'),
+          <div
+            className="ft-rail-btn"
+            role="button"
+            tabIndex={0}
+            aria-label={t(locale, 'nav.reportBug')}
+            data-ft-action="report-bug"
+            onMouseDown={preventSidebarFocus}
+            onClick={() => openBugReport({ locale })}
+            onKeyDown={(e) => {
+              onRowKeyDown(e)
+              sidebarRowKeyDown(e)
+            }}
+          >
+            <BugOutlined />
+          </div>,
+        )}
       </div>
 
       <div className="ft-rail-footer">

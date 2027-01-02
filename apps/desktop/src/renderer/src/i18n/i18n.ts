@@ -1805,6 +1805,14 @@ export type MessageKey =
   | 'market.publish.copyUrl'
   | 'market.publish.indexNote'
   | 'market.publish.done'
+  | 'nav.reportBug'
+  | 'settings.about.reportBugDesc'
+  | 'bugReport.template.stepsHeading'
+  | 'bugReport.template.stepsHint'
+  | 'bugReport.template.expectedHeading'
+  | 'bugReport.template.expectedHint'
+  | 'bugReport.template.actualHeading'
+  | 'bugReport.template.actualHint'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -3534,6 +3542,14 @@ const zh: Record<MessageKey, string> = {
   'market.publish.copyUrl': '复制仓库 URL',
   'market.publish.indexNote': '社区市场爬虫会在约 30 分钟内索引新的带 topic 仓库；其他人也可以立即通过“从 GitHub 安装”安装。',
   'market.publish.done': '完成',
+  'nav.reportBug': '反馈 Bug',
+  'settings.about.reportBugDesc': '前往 GitHub 提交问题反馈，不会自动附带本地日志或会话内容。',
+  'bugReport.template.stepsHeading': '复现步骤',
+  'bugReport.template.stepsHint': '请按顺序列出触发该问题的操作步骤。',
+  'bugReport.template.expectedHeading': '预期结果',
+  'bugReport.template.expectedHint': '请描述你期望发生的结果。',
+  'bugReport.template.actualHeading': '实际结果',
+  'bugReport.template.actualHint': '请描述实际发生的结果。',
 }
 
 // Complete union of chrome message keys, built from the zh dict (the source of
@@ -5261,6 +5277,14 @@ const en: Record<MessageKey, string> = {
   'market.publish.copyUrl': 'Copy repo URL',
   'market.publish.indexNote': 'The Community Market crawler indexes new tagged repositories within about 30 minutes. Others can also install immediately via "Install from GitHub".',
   'market.publish.done': 'Done',
+  'nav.reportBug': 'Report a Bug',
+  'settings.about.reportBugDesc': 'Open GitHub Issues to report a problem. Local logs and chats are not attached automatically.',
+  'bugReport.template.stepsHeading': 'Steps to Reproduce',
+  'bugReport.template.stepsHint': 'List the steps that trigger this issue.',
+  'bugReport.template.expectedHeading': 'Expected Result',
+  'bugReport.template.expectedHint': 'Describe what you expected to happen.',
+  'bugReport.template.actualHeading': 'Actual Result',
+  'bugReport.template.actualHint': 'Describe what actually happened.',
 }
 
 const BUILTIN_DICTS: Record<string, Record<string, string>> = {
