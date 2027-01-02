@@ -94,6 +94,9 @@ const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<BugReportErrorCode>([
   'E_BUG_REPORT_DUPLICATE',
   'E_BUG_REPORT_UNAVAILABLE',
   'E_BUG_REPORT_UPSTREAM_ERROR',
+  // `client.ts` reports an unreachable relay as NETWORK; preserving it keeps the
+  // copy "check your connection" instead of degrading to a generic upstream error.
+  'E_BUG_REPORT_NETWORK',
   'E_BUG_REPORT_UNTRUSTED_SENDER',
 ])
 

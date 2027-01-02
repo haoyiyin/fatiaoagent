@@ -26,7 +26,7 @@ All configuration is via environment variables; no credentials are stored in thi
 | `GITHUB_ISSUES_TOKEN` | _(empty)_ | Required to submit; if missing, `/healthz` reports `configured: false` and submissions return `503 E_BUG_REPORT_UNAVAILABLE` |
 | `GITHUB_ISSUES_TOKEN_FILE` | _(empty)_ | Alternative to `GITHUB_ISSUES_TOKEN`: path to a file containing the token |
 | `GITHUB_API_BASE_URL` | `https://api.github.com` | HTTPS origin, or loopback HTTP only for local mock testing |
-| `TRUST_PROXY` | unset | Set to `1` only when behind a trusted loopback reverse proxy; enables first-valid-IP `X-Forwarded-For` parsing |
+| `TRUST_PROXY` | unset | Set to `1` only when behind a **single trusted loopback** reverse proxy; enables rightmost-valid-IP `X-Forwarded-For` extraction (see below) |
 | `IP_WINDOW_MS` | `600000` | Per-IP burst window (10 minutes) |
 | `IP_MAX_REQUESTS` | `5` | Per-IP burst request limit |
 | `IP_DAILY_WINDOW_MS` | `86400000` | Per-IP daily window (24 hours) |
@@ -39,6 +39,21 @@ All configuration is via environment variables; no credentials are stored in thi
 | `MAX_CACHE_ENTRIES` | `2000` | Bound on each in-memory cache map |
 
 The relay never forwards client `Authorization`, `Cookie`, `X-Forwarded-*`, or IP headers upstream.
+
+### `TRUST_PROXY` and client IP extraction
+
+`X-Forwarded-For` is an **append-only** header: every hop appends the address it saw, so the
+leftmost entry is whatever the *client* claimed and is fully attacker-controlled. With
+`TRUST_PROXY=1` the relay therefore walks the comma-separated list **from right to left** and
+uses the first well-formed IP it finds — that entry was added by the single trusted local reverse
+proxy and cannot be forged by an anonymous caller. Walking left-to-right instead would let a
+caller rotate a spoofed leftmost value (`198.51.100.1, 203.0.113.9`, then
+`198.51.100.2, 203.0.113.9`, …) and land in a fresh per-IP bucket on every request, defeating the
+rate limiter entirely.
+
+This is only correct when exactly **one** trusted proxy sits in front of the relay. If you add a
+second hop (a CDN, a load balancer in front of Nginx), set `TRUST_PROXY=0` until the relay learns to
+trust a specific hop count — otherwise the rightmost address is the other proxy, not the client.
 The target repository is fixed in code to `haoyiyin/fatiaoagent` and cannot be overridden by request
 body or headers.
 
@@ -112,7 +127,10 @@ location = /api/public/fatiaoagent/bug-reports {
     proxy_pass http://127.0.0.1:4190;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    # Overwrite (never append) the client-supplied XFF: $remote_addr is the peer
+    # Nginx actually saw, so a spoofed inbound X-Forwarded-For cannot survive the
+    # edge and confuse the relay's rightmost-IP extraction.
+    proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
 
     # The relay ignores these too, but strip them at the edge as defense in depth.

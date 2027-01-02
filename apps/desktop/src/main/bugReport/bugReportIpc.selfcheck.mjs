@@ -155,6 +155,40 @@ const baseInput = {
     crlf.ok === true && crlf.data.title === 'Trimmed title here' &&
     crlf.data.steps === 'First line\nSecond line')
 
+  // `expected` / `actual` must be validated exactly like `steps` (same CRLF fold,
+  // same control-character rejection). Without this, a NUL byte in `expected`
+  // reached the relay and came back as an opaque remote 400 instead of a local
+  // `E_BUG_REPORT_INVALID_INPUT`.
+  for (const field of ['expected', 'actual']) {
+    const nul = validateBugReportSubmitInput({
+      ...baseInput,
+      [field]: 'Valid looking text\u0000with a NUL',
+    })
+    check(`validate: ${field} NUL rejected`,
+      nul.ok === false && nul.code === 'E_BUG_REPORT_INVALID_INPUT',
+      JSON.stringify(nul))
+    const bell = validateBugReportSubmitInput({
+      ...baseInput,
+      [field]: 'Valid looking text\u0007with a BEL',
+    })
+    check(`validate: ${field} BEL (\\u0007) rejected`,
+      bell.ok === false && bell.code === 'E_BUG_REPORT_INVALID_INPUT',
+      JSON.stringify(bell))
+    const normalized = validateBugReportSubmitInput({
+      ...baseInput,
+      [field]: 'First line\r\nSecond line',
+    })
+    check(`validate: ${field} CRLF normalizes to LF`,
+      normalized.ok === true && normalized.data[field] === 'First line\nSecond line',
+      JSON.stringify(normalized))
+    const escaped = validateBugReportSubmitInput({
+      ...baseInput,
+      [field]: 'Tabs\tand newlines\nstay allowed',
+    })
+    check(`validate: ${field} keeps tab/LF (no false positive)`,
+      escaped.ok === true, JSON.stringify(escaped))
+  }
+
   let fetched = 0
   const invalidSubmit = await submitBugReport(
     { ...baseInput, confirmPublic: false },

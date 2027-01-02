@@ -266,7 +266,7 @@ export function BugReportModal({ open, locale, onClose }: BugReportModalProps): 
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div data-ft-bug-report-privacy="1" style={panelStyle}>
+          <div data-ft-bug-report-privacy="1" style={{ ...panelStyle, padding: '10px 12px' }}>
             <Typography.Text style={{ color: 'var(--ft-text-secondary)', fontSize: 12 }}>
               {t(locale, 'bugReport.modal.privacyNotice', { repo: BUG_REPORT_REPO })}
             </Typography.Text>

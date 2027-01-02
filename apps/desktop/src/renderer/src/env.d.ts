@@ -1216,6 +1216,7 @@ interface Window {
             | 'E_BUG_REPORT_DUPLICATE'
             | 'E_BUG_REPORT_UNAVAILABLE'
             | 'E_BUG_REPORT_UPSTREAM_ERROR'
+            | 'E_BUG_REPORT_NETWORK'
             | 'E_BUG_REPORT_UNTRUSTED_SENDER'
           message: string
           retryAfterSec?: number

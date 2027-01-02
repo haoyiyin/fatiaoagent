@@ -395,6 +395,35 @@ const VALID_DRAFT = {
     }
   }
 
+  // Preservation of the main-process NETWORK code: `client.ts` returns
+  // `E_BUG_REPORT_NETWORK` when the relay is unreachable. `KNOWN_ERROR_CODES`
+  // must therefore contain it, or the modal degrades to a generic upstream
+  // error and tells the user the wrong thing about their connection.
+  globalThis.window = {
+    api: {
+      bugReportSubmit: () =>
+        Promise.resolve({
+          ok: false,
+          code: 'E_BUG_REPORT_NETWORK',
+          message: 'Unable to reach bug report service.',
+        }),
+    },
+  }
+  try {
+    const result = await submitBugReportDraft({
+      draft: VALID_DRAFT,
+      confirmPublic: true,
+      clientSubmissionId: 'br_0123456789abcdef0123456789abcdef',
+      locale: 'en',
+    })
+    check(
+      result.ok === false && result.code === 'E_BUG_REPORT_NETWORK',
+      'a bridge E_BUG_REPORT_NETWORK reply keeps its code (never downgraded to UPSTREAM_ERROR)',
+    )
+  } finally {
+    delete globalThis.window
+  }
+
   // Unknown codes degrade to an upstream error rather than escaping the union.
   globalThis.window = {
     api: { bugReportSubmit: () => Promise.resolve({ ok: false, code: 'E_SOMETHING_ELSE', message: '' }) },

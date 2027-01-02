@@ -96,7 +96,8 @@ const BugReportSubmitSchema = z
   .strict()
 
 const TITLE_FORBIDDEN_RE = /[\r\n\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/
-const STEPS_FORBIDDEN_RE = /[\x00-\x08\x0b-\x1f\x7f]/
+/** Control characters that are never meaningful inside a multi-line body field. */
+const MULTILINE_CONTROL_RE = /[\x00-\x08\x0b-\x1f\x7f]/
 
 type ValidationResult =
   | { ok: true; data: BugReportSubmitInput }
@@ -108,6 +109,32 @@ type ValidationResult =
 
 function invalid(message: string): ValidationResult {
   return { ok: false, code: 'E_BUG_REPORT_INVALID_INPUT', message }
+}
+
+/**
+ * Shared normalisation + bounds check for the three multi-line fields.
+ *
+ * `relay.mjs#validateLongField` applies exactly this pair of rules (CRLF folded to
+ * LF, then control characters rejected) to `steps`, `expected` and `actual`.
+ * Keeping main symmetrical means the app never ships a body the relay will reject
+ * for a reason the user cannot see, and never rejects locally a body the relay
+ * would have accepted.
+ */
+function validateMultilineField(
+  raw: string,
+  label: string,
+  min: number,
+  max: number,
+): { ok: true; value: string } | { ok: false; message: string } {
+  const normalized = raw.replace(/\r\n/g, '\n')
+  if (MULTILINE_CONTROL_RE.test(normalized)) {
+    return { ok: false, message: `${label} contains unsupported control characters.` }
+  }
+  const value = normalized.trim()
+  if (value.length < min || value.length > max) {
+    return { ok: false, message: `${label} must be between ${min} and ${max} characters.` }
+  }
+  return { ok: true, value }
 }
 
 export function validateBugReportSubmitInput(raw: unknown): ValidationResult {
@@ -138,33 +165,32 @@ export function validateBugReportSubmitInput(raw: unknown): ValidationResult {
     )
   }
 
-  const stepsNorm = parsed.data.steps.replace(/\r\n/g, '\n')
-  if (STEPS_FORBIDDEN_RE.test(stepsNorm)) {
-    return invalid('Steps contain unsupported control characters.')
-  }
-  const steps = stepsNorm.trim()
-  if (steps.length < BUG_REPORT_LIMITS.stepsMin || steps.length > BUG_REPORT_LIMITS.stepsMax) {
-    return invalid(
-      `Steps must be between ${BUG_REPORT_LIMITS.stepsMin} and ${BUG_REPORT_LIMITS.stepsMax} characters.`,
-    )
-  }
+  const stepsCheck = validateMultilineField(
+    parsed.data.steps,
+    'Steps',
+    BUG_REPORT_LIMITS.stepsMin,
+    BUG_REPORT_LIMITS.stepsMax,
+  )
+  if (!stepsCheck.ok) return invalid(stepsCheck.message)
+  const steps = stepsCheck.value
 
-  const expected = parsed.data.expected.trim()
-  if (
-    expected.length < BUG_REPORT_LIMITS.expectedMin ||
-    expected.length > BUG_REPORT_LIMITS.expectedMax
-  ) {
-    return invalid(
-      `Expected result must be between ${BUG_REPORT_LIMITS.expectedMin} and ${BUG_REPORT_LIMITS.expectedMax} characters.`,
-    )
-  }
+  const expectedCheck = validateMultilineField(
+    parsed.data.expected,
+    'Expected result',
+    BUG_REPORT_LIMITS.expectedMin,
+    BUG_REPORT_LIMITS.expectedMax,
+  )
+  if (!expectedCheck.ok) return invalid(expectedCheck.message)
+  const expected = expectedCheck.value
 
-  const actual = parsed.data.actual.trim()
-  if (actual.length < BUG_REPORT_LIMITS.actualMin || actual.length > BUG_REPORT_LIMITS.actualMax) {
-    return invalid(
-      `Actual result must be between ${BUG_REPORT_LIMITS.actualMin} and ${BUG_REPORT_LIMITS.actualMax} characters.`,
-    )
-  }
+  const actualCheck = validateMultilineField(
+    parsed.data.actual,
+    'Actual result',
+    BUG_REPORT_LIMITS.actualMin,
+    BUG_REPORT_LIMITS.actualMax,
+  )
+  if (!actualCheck.ok) return invalid(actualCheck.message)
+  const actual = actualCheck.value
 
   const locale = parsed.data.locale
   return {

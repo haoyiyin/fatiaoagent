@@ -210,8 +210,14 @@ function getClientIp(req, trustProxy) {
     const header = req.headers['x-forwarded-for'];
     const raw = Array.isArray(header) ? header.join(',') : header;
     if (typeof raw === 'string') {
-      for (const part of raw.split(',')) {
-        let candidate = part.trim().replace(/^"|"$/g, '');
+      // Right-to-left: the RIGHTMOST entry was appended by the single trusted
+      // local reverse proxy, so it is the only hop an anonymous caller cannot
+      // forge. Walking left-to-right would let a caller rotate a spoofed
+      // leftmost value and land in a fresh per-IP rate-limit bucket on every
+      // request, defeating the limiter entirely.
+      const parts = raw.split(',');
+      for (let i = parts.length - 1; i >= 0; i -= 1) {
+        let candidate = parts[i].trim().replace(/^"|"$/g, '');
         if (candidate.startsWith('[') && candidate.endsWith(']')) {
           candidate = candidate.slice(1, -1);
         }
@@ -407,8 +413,11 @@ function isValidIssueReceipt(data, repo) {
   if (data === null || typeof data !== 'object' || Array.isArray(data)) return false;
   if (!Number.isInteger(data.number) || data.number <= 0) return false;
   if (typeof data.html_url !== 'string') return false;
-  const prefix = `https://github.com/${repo}/issues/`;
-  return data.html_url.startsWith(prefix);
+  // Exact equality: a prefix match would accept a mismatched issue number, a
+  // trailing path segment, or a `?query` / `#fragment` suffix (for example
+  // `.../issues/9?evil=1`), handing the renderer a receipt that is not the
+  // issue the relay actually created.
+  return data.html_url === `https://github.com/${repo}/issues/${data.number}`;
 }
 
 async function callGitHub({ repo, githubApiBaseUrl, githubToken, title, body, timeoutMs }) {
@@ -531,6 +540,11 @@ export function createBugReportRelayHandler(config = {}) {
   const submissionCache = new Map();
   const inFlightSubmissions = new Map();
   const contentHashes = new Map();
+  // Content hashes with a GitHub call currently in progress. Without this, two
+  // concurrent submissions with different submission ids (e.g. two tabs, or a
+  // double-tap that generated two ids) both pass the `contentHash` check before
+  // either settles, and the user files the same issue twice.
+  const inFlightContentHashes = new Set();
   const ipBuckets = new Map();
   const globalTimestamps = [];
   let lastIpMapPruneAt = 0;
@@ -742,6 +756,17 @@ export function createBugReportRelayHandler(config = {}) {
         return;
       }
     }
+    // Same content already in flight under a different submission id: answer
+    // 409 immediately instead of racing a second GitHub create. The message is
+    // the generic duplicate text — the in-flight receipt (if any) is never leaked.
+    if (inFlightContentHashes.has(contentHash)) {
+      sendJson(res, 409, {
+        ok: false,
+        code: 'E_BUG_REPORT_DUPLICATE',
+        message: MESSAGES.DUPLICATE,
+      });
+      return;
+    }
 
     const dailyEval = evaluateWindow(ipRecord.daily, nowMs, ipDailyWindowMs, ipDailyMaxRequests);
     if (!dailyEval.allowed) {
@@ -758,6 +783,10 @@ export function createBugReportRelayHandler(config = {}) {
 
     const issueTitle = report.title;
     const issueBody = formatGitHubIssueBody(report);
+    // Claim the content hash while the upstream call is in flight. Claimed
+    // synchronously (before the promise object exists) so no concurrent request
+    // can slip past the check above.
+    inFlightContentHashes.add(contentHash);
     const submissionPromise = (async () => {
       try {
         const result = await callGitHub({
@@ -802,6 +831,7 @@ export function createBugReportRelayHandler(config = {}) {
         return upstreamErrorResult();
       } finally {
         inFlightSubmissions.delete(report.clientSubmissionId);
+        inFlightContentHashes.delete(contentHash);
       }
     })();
     inFlightSubmissions.set(report.clientSubmissionId, submissionPromise);
