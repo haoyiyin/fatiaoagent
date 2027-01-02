@@ -121,18 +121,22 @@ const workerInstances = []
 let workerInstanceCounter = 0
 
 function buildWorkerManifest() {
+  const workerRoot = path.resolve(WORKER_SRC_DIR, '..')
+  const wranglerRaw = readFileSync(path.join(workerRoot, 'wrangler.jsonc'), 'utf8')
+  const mainMatch = /"main"\s*:\s*"([^"]+)"/.exec(wranglerRaw)
+  const main = mainMatch ? mainMatch[1] : null
+  if (main !== 'src/entry.mjs') {
+    throw new Error(`wrangler.jsonc main must be src/entry.mjs, got ${JSON.stringify(main)}`)
+  }
   const modules = {}
-  for (const file of ['index.mjs', 'githubApp.mjs', 'sensitiveCheck.mjs']) {
-    modules[file] = {
+  for (const file of ['entry.mjs', 'index.mjs', 'githubApp.mjs', 'sensitiveCheck.mjs']) {
+    const moduleName = `src/${file}`
+    modules[moduleName] = {
       type: 'esm',
       contents: readFileSync(path.join(WORKER_SRC_DIR, file), 'utf8'),
     }
   }
-  modules['entry.mjs'] = {
-    type: 'esm',
-    contents: "import worker from './index.mjs';\nexport default worker;\n",
-  }
-  return { mainModule: 'entry.mjs', modulesRoot: WORKER_SRC_DIR, modules }
+  return { mainModule: main, modulesRoot: workerRoot, modules }
 }
 
 async function startWorker({ bindings, rateLimits, nodeOverrides = {} }) {

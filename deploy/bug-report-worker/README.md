@@ -1,11 +1,20 @@
 # Fatiao Agent Bug Report Worker (Cloudflare Workers)
 
 Anonymous, login-free, email-free bug-report ingress for Fatiao Agent, implemented as a
-pure Web Standards Cloudflare Worker (`deploy/bug-report-worker/src/index.mjs`). It validates
-reports, runs a server-side sensitive-information check, enforces Cloudflare's native Rate
-Limiting API bindings plus isolate-local sliding windows and zero-database deduplication, and
-creates public Issues exclusively through a least-privilege **GitHub App** in the fixed
-repository `haoyiyin/fatiaoagent`.
+pure Web Standards Cloudflare Worker. `wrangler.jsonc` points `"main"` at
+`deploy/bug-report-worker/src/entry.mjs`, a thin default-only entrypoint that re-exports the
+`ExportedHandler` from `src/index.mjs`. It validates reports, runs a server-side
+sensitive-information check, enforces Cloudflare's native Rate Limiting API bindings plus
+isolate-local sliding windows and zero-database deduplication, and creates public Issues
+exclusively through a least-privilege **GitHub App** in the fixed repository
+`haoyiyin/fatiaoagent`.
+
+`src/entry.mjs` exists because `workerd` requires every named export on the Worker main module
+to be an RPC Entrypoint (`function` or `ExportedHandler`). `src/index.mjs` intentionally also
+exports constants/helpers (`FIXED_REPO`, `SUBMIT_PATH`, `HEALTH_PATH`, `BUG_REPORT_LIMITS`,
+validation/formatting helpers) for unit and E2E tests, so it cannot be the deployed main module
+itself; `src/entry.mjs` exports only `default`, keeping tests and runtime green with the same
+implementation.
 
 - Candidate domain (not deployed yet): `https://fatiaoagent-feedback.haoyi.workers.dev`
   - Client endpoint override: `FATIAO_BUG_REPORT_ENDPOINT` (full submit URL) or
@@ -83,6 +92,68 @@ and submissions fail closed with `503 E_BUG_REPORT_UNAVAILABLE`.
 | `GITHUB_API_BASE_URL` | `https://api.github.com` | Strictly `https://api.github.com` (no custom pathname) in production; loopback HTTP is allowed only for local isolated tests |
 | `IP_RATE_LIMIT_PERIOD_SEC` | `60` | `Retry-After` value used when the IP rate-limit binding rejects |
 | `GLOBAL_RATE_LIMIT_PERIOD_SEC` | `60` | `Retry-After` value used when the global rate-limit binding rejects |
+
+## Module Inventory & Direct Multipart Deployment
+
+The Worker has **four pure Web Standards ESM modules** with zero npm or Node.js dependencies
+(no `node:*`, no bare specifiers, no parent-directory imports):
+
+| Module | Role |
+|---|---|
+| `deploy/bug-report-worker/src/entry.mjs` | Worker main module (`main_module: "src/entry.mjs"`): imports the default handler and has ONLY `export default worker;` (zero named exports, as required by `workerd` RPC entrypoint validation) |
+| `deploy/bug-report-worker/src/index.mjs` | Request routing, payload validation, native + isolate rate limiting, zero-DB deduplication, sensitive-content gating, and GitHub Issue creation |
+| `deploy/bug-report-worker/src/githubApp.mjs` | GitHub App RS256 JWT signing, installation token exchange/caching, strict `https://api.github.com` host allowlist (loopback HTTP only for local tests) |
+| `deploy/bug-report-worker/src/sensitiveCheck.mjs` | Server-side 422 sensitive-content scanner (returns category slugs only, never echoed values) |
+
+The same four files work for both standard Wrangler bundling and unbundled direct multipart
+upload; keep them relative (`./*.mjs`) and free of Node/npm imports.
+
+### 1. Standard Wrangler deploy
+
+Provision secrets with `wrangler secret put` (see above), then deploy using `wrangler.jsonc`
+(`"main": "src/entry.mjs"`, `compatibility_date: "2026-12-01"`, non-secret vars, and the two
+native `ratelimits` bindings):
+
+```bash
+cd deploy/bug-report-worker
+wrangler deploy
+```
+
+### 2. Direct Cloudflare Workers REST API multipart ESM upload
+
+Use `PUT /client/v4/accounts/<ACCOUNT_ID>/workers/scripts/fatiaoagent-feedback` with all four
+modules as `application/javascript+module` parts and metadata matching `wrangler.jsonc`:
+`main_module: "src/entry.mjs"`, `compatibility_date: "2026-12-01"`, the non-secret `vars`, the
+native `ratelimit` bindings (`BUG_REPORT_IP_LIMITER` namespace `1001` 5/60s and
+`BUG_REPORT_GLOBAL_LIMITER` namespace `1002` 30/60s), and `keep_bindings: ["secret_text"]`
+(secrets are provisioned separately with `wrangler secret put` and are not sent in metadata):
+
+```bash
+curl -X PUT \
+  "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/workers/scripts/fatiaoagent-feedback" \
+  -H "Authorization: Bearer ${CF_API_TOKEN}" \
+  -F 'metadata={
+        "main_module":"src/entry.mjs",
+        "compatibility_date":"2026-12-01",
+        "keep_bindings":["secret_text"],
+        "bindings":[
+          {"type":"plain_text","name":"GITHUB_API_BASE_URL","text":"https://api.github.com"},
+          {"type":"plain_text","name":"IP_RATE_LIMIT_PERIOD_SEC","text":"60"},
+          {"type":"plain_text","name":"GLOBAL_RATE_LIMIT_PERIOD_SEC","text":"60"},
+          {"type":"ratelimit","name":"BUG_REPORT_IP_LIMITER","namespace_id":"1001","simple":{"limit":5,"period":60}},
+          {"type":"ratelimit","name":"BUG_REPORT_GLOBAL_LIMITER","namespace_id":"1002","simple":{"limit":30,"period":60}}
+        ]
+      };type=application/json' \
+  -F 'src/entry.mjs=@deploy/bug-report-worker/src/entry.mjs;type=application/javascript+module' \
+  -F 'src/index.mjs=@deploy/bug-report-worker/src/index.mjs;type=application/javascript+module' \
+  -F 'src/githubApp.mjs=@deploy/bug-report-worker/src/githubApp.mjs;type=application/javascript+module' \
+  -F 'src/sensitiveCheck.mjs=@deploy/bug-report-worker/src/sensitiveCheck.mjs;type=application/javascript+module'
+```
+
+A flat multipart layout also works with the exact same files: set `main_module: "entry.mjs"`
+and upload the parts as `entry.mjs`, `index.mjs`, `githubApp.mjs`, and `sensitiveCheck.mjs`
+(all relative `./*.mjs` imports resolve inside the flat module namespace). Never put private
+keys, PATs, or other secrets in `metadata` or in any tracked file.
 
 ## Native rate limiting and zero-DB deduplication
 
@@ -167,17 +238,25 @@ node deploy/bug-report-worker/worker.selfcheck.mjs
 
 The runtime verifier boots real local Cloudflare `workerd` instances through Miniflare with real
 native `ratelimits` bindings and `caches.default`, using an ephemeral PKCS#1 key and a loopback
-mock GitHub API:
+mock GitHub API. It no longer synthesizes an in-memory wrapper: it reads `wrangler.jsonc`'s
+`"main": "src/entry.mjs"`, loads the four real on-disk `src/*.mjs` modules directly into
+`workerd` (both nested `src/entry.mjs` and flat multipart layouts), runs a real
+`wrangler deploy --dry-run --outdir` bundle and boots the emitted bundle in `workerd`, and
+starts real `wrangler dev --local` servers for both the bare unconfigured Worker (`/healthz`
+`configured:false` + `POST` `503`) and the configured Worker against the loopback mock GitHub
+API (`/healthz` `configured:true` + `POST` `201` creating a mock Issue):
 
 ```bash
 node deploy/bug-report-worker/workerRuntime.verify.mjs
-# optional override if Miniflare lives elsewhere:
+# optional overrides if Cloudflare tooling lives elsewhere:
 CF_TOOLS_MINIFLARE=/data/home/cf-tools/node_modules/miniflare/dist/src/index.js \
+CF_TOOLS_WRANGLER=/data/home/cf-tools/node_modules/.bin/wrangler \
   node deploy/bug-report-worker/workerRuntime.verify.mjs
 ```
 
 For a manual local run, start a loopback mock GitHub API on `127.0.0.1`, set
 `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY` (test-only key), and
-`GITHUB_API_BASE_URL=http://127.0.0.1:<port>` via `wrangler dev --local`, then point the client
-at the local endpoint with `FATIAO_BUG_REPORT_ENDPOINT=http://127.0.0.1:8787/api/public/fatiaoagent/bug-reports`.
+`GITHUB_API_BASE_URL=http://127.0.0.1:<port>` via `wrangler dev --local` (whose config now
+loads the default-only `src/entry.mjs` main module), then point the client at the local endpoint
+with `FATIAO_BUG_REPORT_ENDPOINT=http://127.0.0.1:8787/api/public/fatiaoagent/bug-reports`.
 Never commit test keys or real credentials.

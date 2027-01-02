@@ -14,9 +14,19 @@
  * Run: node deploy/bug-report-worker/workerRuntime.verify.mjs
  */
 import http from 'node:http';
+import net from 'node:net';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -24,6 +34,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const SRC_DIR = path.join(__dirname, 'src');
+const WRANGLER_CONFIG_PATH = path.join(__dirname, 'wrangler.jsonc');
+const WRANGLER_BIN =
+  process.env.CF_TOOLS_WRANGLER || '/data/home/cf-tools/node_modules/.bin/wrangler';
+const WORKER_MODULE_FILES = ['entry.mjs', 'index.mjs', 'githubApp.mjs', 'sensitiveCheck.mjs'];
 
 let assertionCount = 0;
 let failureCount = 0;
@@ -209,26 +223,33 @@ async function startMockGitHub(publicKeyPem) {
   };
 }
 
-function buildManifest() {
+function readWranglerConfig() {
+  const raw = readFileSync(WRANGLER_CONFIG_PATH, 'utf8');
+  return JSON.parse(stripJsonc(raw));
+}
+
+function buildManifest({ flat = false } = {}) {
   const modules = {};
-  for (const file of ['index.mjs', 'githubApp.mjs', 'sensitiveCheck.mjs']) {
-    modules[file] = {
+  if (flat) {
+    for (const file of WORKER_MODULE_FILES) {
+      modules[file] = {
+        type: 'esm',
+        contents: readFileSync(path.join(SRC_DIR, file), 'utf8'),
+      };
+    }
+    return { mainModule: 'entry.mjs', modulesRoot: SRC_DIR, modules };
+  }
+  const wrangler = readWranglerConfig();
+  for (const file of WORKER_MODULE_FILES) {
+    modules[`src/${file}`] = {
       type: 'esm',
       contents: readFileSync(path.join(SRC_DIR, file), 'utf8'),
     };
   }
-  // workerd treats every named export of the main module as an entrypoint;
-  // the Worker source exports constants/helpers for tests, so the manifest
-  // entry module simply re-exports its default handler while running the real
-  // src/index.mjs module directly inside workerd.
-  modules['entry.mjs'] = {
-    type: 'esm',
-    contents: "import worker from './index.mjs';\nexport default worker;\n",
-  };
-  return { mainModule: 'entry.mjs', modulesRoot: SRC_DIR, modules };
+  return { mainModule: wrangler.main, modulesRoot: __dirname, modules };
 }
 
-function createInstance(Miniflare, bindings, rateLimits = {}) {
+function createInstance(Miniflare, bindings, rateLimits = {}, manifest = buildManifest()) {
   const env = {};
   for (const [key, value] of Object.entries(bindings)) {
     env[key] = { type: 'text', value: String(value) };
@@ -258,7 +279,7 @@ function createInstance(Miniflare, bindings, rateLimits = {}) {
         config: {
           name: 'fatiaoagent-feedback-runtime-test',
           compatibilityDate: '2026-12-01',
-          manifest: buildManifest(),
+          manifest,
           env,
         },
       },
@@ -355,6 +376,219 @@ function checkSecurityHeaders(res, label) {
   );
 }
 
+function makeTempDir(prefix) {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      server.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
+async function getTwoFreePorts() {
+  const first = await getFreePort();
+  let second = await getFreePort();
+  for (let i = 0; i < 20 && second === first; i += 1) {
+    second = await getFreePort();
+  }
+  return [first, second];
+}
+
+function runCommand(bin, args, { cwd, env, timeoutMs = 60000 } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const append = (current, chunk) => {
+      const next = current + chunk.toString('utf8');
+      return next.length > 120000 ? next.slice(-120000) : next;
+    };
+    child.stdout.on('data', (chunk) => {
+      stdout = append(stdout, chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr = append(stderr, chunk);
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    child.once('error', (err) => {
+      clearTimeout(timer);
+      resolve({ exitCode: null, signal: null, stdout, stderr: `${stderr}${err.message}`, timedOut, error: err });
+    });
+    child.once('close', (code, signal) => {
+      clearTimeout(timer);
+      resolve({ exitCode: code, signal, stdout, stderr, timedOut });
+    });
+  });
+}
+
+function spawnWranglerDev({ extraArgs = [], port, inspectorPort, persistDir, homeDir }) {
+  const env = {
+    ...process.env,
+    CLOUDFLARE_API_TOKEN: '',
+    WRANGLER_SEND_METRICS: 'false',
+    CI: '1',
+    HOME: homeDir,
+    XDG_CONFIG_HOME: path.join(homeDir, '.config'),
+  };
+  const args = [
+    'dev',
+    '--local',
+    '--config',
+    WRANGLER_CONFIG_PATH,
+    '--ip',
+    '127.0.0.1',
+    '--port',
+    String(port),
+    '--inspector-port',
+    String(inspectorPort),
+    '--persist-to',
+    persistDir,
+    '--show-interactive-dev-session=false',
+    ...extraArgs,
+  ];
+  const child = spawn(WRANGLER_BIN, args, {
+    cwd: __dirname,
+    detached: true,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const output = { stdout: '', stderr: '', exited: false, exitCode: null, signal: null };
+  const append = (current, chunk) => {
+    const next = current + chunk.toString('utf8');
+    return next.length > 80000 ? next.slice(-80000) : next;
+  };
+  child.stdout.on('data', (chunk) => {
+    output.stdout = append(output.stdout, chunk);
+  });
+  child.stderr.on('data', (chunk) => {
+    output.stderr = append(output.stderr, chunk);
+  });
+  child.once('exit', (code, signal) => {
+    output.exited = true;
+    output.exitCode = code;
+    output.signal = signal;
+  });
+  child.once('error', (err) => {
+    output.exited = true;
+    output.spawnError = err;
+  });
+  return { child, output };
+}
+
+async function waitForDevServer({ child, output, baseUrl, timeoutMs = 60000 }) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError = null;
+  while (Date.now() < deadline) {
+    if (output.exited) {
+      throw new Error(
+        `wrangler dev exited early (code=${output.exitCode}, signal=${output.signal}, error=${
+          output.spawnError?.message || ''
+        })\n--- stdout ---\n${output.stdout}\n--- stderr ---\n${output.stderr}`
+      );
+    }
+    try {
+      const response = await fetch(new URL('/healthz', baseUrl), {
+        signal: AbortSignal.timeout(2500),
+      });
+      return response;
+    } catch (err) {
+      lastError = err;
+      await delay(200);
+    }
+  }
+  throw new Error(
+    `timed out waiting for wrangler dev at ${baseUrl}/healthz: ${lastError?.message || lastError}\n--- stdout ---\n${output.stdout}\n--- stderr ---\n${output.stderr}`
+  );
+}
+
+function stopDevProcess(child, output, timeoutMs = 6000) {
+  if (!child || output.exited) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    let killTimer = null;
+    let hardTimer = null;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      if (killTimer) clearTimeout(killTimer);
+      if (hardTimer) clearTimeout(hardTimer);
+      resolve();
+    };
+    const signalGroup = (signal) => {
+      try {
+        process.kill(-child.pid, signal);
+      } catch {
+        try {
+          child.kill(signal);
+        } catch {
+          // ignore
+        }
+      }
+    };
+    child.once('exit', done);
+    if (output.exited) {
+      done();
+      return;
+    }
+    signalGroup('SIGTERM');
+    killTimer = setTimeout(() => signalGroup('SIGKILL'), timeoutMs);
+    hardTimer = setTimeout(done, timeoutMs + 3000);
+    if (typeof killTimer.unref === 'function') killTimer.unref();
+    if (typeof hardTimer.unref === 'function') hardTimer.unref();
+  });
+}
+
+function bundleExportNames(source) {
+  const cleaned = source
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/[^\n]*/g, '$1');
+  const names = [];
+  const braceRe = /\bexport\s*\{([\s\S]*?)\}\s*;?/g;
+  let match;
+  while ((match = braceRe.exec(cleaned)) !== null) {
+    for (const part of match[1].split(',')) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const asMatch = /\bas\s+([A-Za-z_$][\w$]*)$/.exec(trimmed);
+      names.push(asMatch ? asMatch[1] : trimmed);
+    }
+  }
+  if (/\bexport\s+default\b/.test(cleaned)) names.push('default');
+  const declRe =
+    /\bexport\s+(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z_$][\w$]*)/g;
+  while ((match = declRe.exec(cleaned)) !== null) names.push(match[1]);
+  return names;
+}
+
+async function readJsonSafe(response) {
+  const text = await response.text();
+  let body = null;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    body = null;
+  }
+  return { status: response.status, headers: response.headers, body, text };
+}
+
 async function main() {
   const Miniflare = loadMiniflare();
   const APP_ID = '1234567';
@@ -384,7 +618,11 @@ async function main() {
   check(Boolean(wrangler), 'wrangler.jsonc parses as JSONC');
   if (wrangler) {
     check(wrangler.name === 'fatiaoagent-feedback', 'wrangler.jsonc name is fatiaoagent-feedback');
-    check(wrangler.main === 'src/index.mjs', 'wrangler.jsonc main is src/index.mjs');
+    check(wrangler.main === 'src/entry.mjs', 'wrangler.jsonc main is src/entry.mjs');
+    check(
+      wrangler.main === 'src/entry.mjs' && existsSync(path.join(__dirname, wrangler.main)),
+      'wrangler.jsonc main entrypoint exists on disk at deploy/bug-report-worker/src/entry.mjs'
+    );
     check(
       wrangler.compatibility_date === '2026-12-01',
       'wrangler.jsonc compatibility_date is 2026-12-01'
@@ -426,7 +664,46 @@ async function main() {
     );
   }
 
+  const canonicalManifest = buildManifest();
+  check(
+    canonicalManifest.mainModule === 'src/entry.mjs',
+    'direct multipart manifest mainModule matches wrangler.jsonc main (src/entry.mjs)'
+  );
+  check(
+    JSON.stringify(Object.keys(canonicalManifest.modules).sort()) ===
+      JSON.stringify([
+        'src/entry.mjs',
+        'src/githubApp.mjs',
+        'src/index.mjs',
+        'src/sensitiveCheck.mjs',
+      ]),
+    'canonical multipart manifest loads all four real on-disk src/*.mjs modules (no synthetic wrapper)'
+  );
+  const flatManifest = buildManifest({ flat: true });
+  check(
+    flatManifest.mainModule === 'entry.mjs' &&
+      JSON.stringify(Object.keys(flatManifest.modules).sort()) ===
+        JSON.stringify(['entry.mjs', 'githubApp.mjs', 'index.mjs', 'sensitiveCheck.mjs']),
+    'flat multipart manifest exposes entry.mjs + sibling *.mjs modules from the same files'
+  );
+
   const mock = await startMockGitHub(publicKeyPem);
+
+  // -------------------------------------------------------------------------
+  // 1b. Flat multipart layout boots in real workerd and answers /healthz
+  // -------------------------------------------------------------------------
+  const flatInstance = createInstance(Miniflare, {}, {}, flatManifest);
+  const flatUrl = (await flatInstance.ready).toString();
+  const flatHealth = await httpJson(flatUrl, 'GET', '/healthz');
+  check(
+    flatHealth.status === 200 &&
+      flatHealth.body?.ok === true &&
+      flatHealth.body?.configured === false &&
+      flatHealth.body?.authMode === 'github_app' &&
+      flatHealth.body?.repo === 'haoyiyin/fatiaoagent',
+    'flat multipart direct-upload layout boots in workerd and answers GET /healthz 200'
+  );
+  await flatInstance.dispose();
 
   // -------------------------------------------------------------------------
   // 2. Unconfigured workerd instance (even with a fake PAT binding)
@@ -757,6 +1034,219 @@ async function main() {
     'native workerd rate-limit instance made zero GitHub calls'
   );
   await rateLimited.dispose();
+
+  // -------------------------------------------------------------------------
+  // 5. Real `wrangler deploy --dry-run --outdir` bundle verification
+  // -------------------------------------------------------------------------
+  if (!existsSync(WRANGLER_BIN)) {
+    check(false, `wrangler CLI exists at ${WRANGLER_BIN}`);
+    throw new Error(`wrangler CLI not found at ${WRANGLER_BIN}`);
+  }
+  check(existsSync(WRANGLER_BIN), `wrangler CLI exists at ${WRANGLER_BIN}`);
+  const dryOutDir = makeTempDir('fatiao-wrangler-dry-out-');
+  const dryHomeDir = makeTempDir('fatiao-wrangler-dry-home-');
+  mkdirSync(dryHomeDir, { recursive: true });
+  const dryRun = await runCommand(
+    WRANGLER_BIN,
+    [
+      'deploy',
+      '--config',
+      WRANGLER_CONFIG_PATH,
+      '--dry-run',
+      '--outdir',
+      dryOutDir,
+    ],
+    {
+      cwd: __dirname,
+      env: {
+        ...process.env,
+        CLOUDFLARE_API_TOKEN: '',
+        WRANGLER_SEND_METRICS: 'false',
+        CI: '1',
+        HOME: dryHomeDir,
+        XDG_CONFIG_HOME: path.join(dryHomeDir, '.config'),
+      },
+      timeoutMs: 60000,
+    }
+  );
+  check(
+    dryRun.exitCode === 0 && !dryRun.timedOut,
+    `wrangler deploy --dry-run --outdir exits 0 (exit=${dryRun.exitCode}, signal=${dryRun.signal})`
+  );
+  if (dryRun.exitCode !== 0) {
+    console.error(`dry-run stdout:\n${dryRun.stdout}\ndry-run stderr:\n${dryRun.stderr}`);
+  }
+  const outputFiles = readdirSync(dryOutDir);
+  const emittedBundleName = ['entry.mjs', 'entry.js'].find((name) =>
+    outputFiles.includes(name)
+  );
+  check(
+    Boolean(emittedBundleName),
+    `wrangler deploy --dry-run emits the bundled entry module (files: ${outputFiles.join(', ')})`
+  );
+  if (emittedBundleName) {
+    const bundlePath = path.join(dryOutDir, emittedBundleName);
+    const bundleSource = readFileSync(bundlePath, 'utf8');
+    const exportNames = bundleExportNames(bundleSource);
+    const forbiddenExports = [
+      'FIXED_REPO',
+      'SUBMIT_PATH',
+      'HEALTH_PATH',
+      'BUG_REPORT_LIMITS',
+    ];
+    check(
+      exportNames.length > 0 &&
+        exportNames.includes('default') &&
+        exportNames.every((name) => name === 'default'),
+      `dry-run bundle exports only default (found: ${JSON.stringify(exportNames)})`
+    );
+    check(
+      forbiddenExports.every((name) => !exportNames.includes(name)) &&
+        !forbiddenExports.some((name) =>
+          new RegExp(`\\b${name}\\s+as\\s+(?:default|[A-Za-z_$][\\w$]*)`).test(bundleSource)
+        ),
+      'dry-run bundle exports zero named constants/helpers (FIXED_REPO, SUBMIT_PATH, HEALTH_PATH, BUG_REPORT_LIMITS)'
+    );
+    const bundleMf = createInstance(
+      Miniflare,
+      {},
+      {},
+      {
+        mainModule: emittedBundleName,
+        modulesRoot: dryOutDir,
+        modules: {
+          [emittedBundleName]: { type: 'esm', contents: bundleSource },
+        },
+      }
+    );
+    try {
+      const bundleUrl = (await bundleMf.ready).toString();
+      const bundleHealth = await httpJson(bundleUrl, 'GET', '/healthz');
+      check(
+        bundleHealth.status === 200 &&
+          bundleHealth.body?.ok === true &&
+          bundleHealth.body?.authMode === 'github_app' &&
+          bundleHealth.body?.repo === 'haoyiyin/fatiaoagent',
+        'dry-run emitted bundle boots directly inside workerd and answers GET /healthz 200'
+      );
+    } finally {
+      await bundleMf.dispose();
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 6. Real `wrangler dev --local` startup and live request gates
+  // -------------------------------------------------------------------------
+
+  // 6A. Bare wrangler.jsonc (exact repro of the workerd named-export crash)
+  {
+    const [port, inspectorPort] = await getTwoFreePorts();
+    const tempRoot = makeTempDir('fatiao-wrangler-dev-bare-');
+    const homeDir = path.join(tempRoot, 'home');
+    const persistDir = path.join(tempRoot, 'persist');
+    mkdirSync(homeDir, { recursive: true });
+    const { child, output } = spawnWranglerDev({
+      port,
+      inspectorPort,
+      persistDir,
+      homeDir,
+    });
+    const baseUrl = `http://127.0.0.1:${port}`;
+    try {
+      const health = await waitForDevServer({ child, output, baseUrl, timeoutMs: 60000 });
+      const healthResult = await readJsonSafe(health);
+      check(
+        healthResult.status === 200 &&
+          healthResult.body?.ok === true &&
+          healthResult.body?.configured === false &&
+          healthResult.body?.authMode === 'github_app' &&
+          healthResult.body?.repo === 'haoyiyin/fatiaoagent' &&
+          healthResult.body?.rateLimitBinding?.ip === true &&
+          healthResult.body?.rateLimitBinding?.global === true,
+        'bare wrangler dev --local /healthz returns 200 with configured:false, github_app, fixed repo, native rate-limit bindings'
+      );
+      check(
+        healthResult.headers.get('cache-control') === 'no-store' &&
+          healthResult.headers.get('x-content-type-options') === 'nosniff',
+        'bare wrangler dev --local /healthz sends cache-control:no-store and x-content-type-options:nosniff'
+      );
+      const post = await httpJson(baseUrl, 'POST', '/api/public/fatiaoagent/bug-reports', {
+        headers: { 'CF-Connecting-IP': '203.0.113.200' },
+        body: uniquePayload(),
+      });
+      check(
+        post.status === 503 && post.body?.code === 'E_BUG_REPORT_UNAVAILABLE',
+        'bare wrangler dev --local POST returns 503 E_BUG_REPORT_UNAVAILABLE (fail closed, zero external network)'
+      );
+    } catch (err) {
+      check(false, `bare wrangler dev --local gate failed: ${err?.message || err}`);
+    } finally {
+      await stopDevProcess(child, output);
+    }
+  }
+
+  // 6B. Configured wrangler dev --local against loopback mock GitHub API
+  {
+    const [port, inspectorPort] = await getTwoFreePorts();
+    const tempRoot = makeTempDir('fatiao-wrangler-dev-configured-');
+    const homeDir = path.join(tempRoot, 'home');
+    const persistDir = path.join(tempRoot, 'persist');
+    mkdirSync(homeDir, { recursive: true });
+    const escapedPkcs1Pem = pkcs1Pem.replace(/\n/g, '\\n');
+    const extraArgs = [
+      '--var',
+      `GITHUB_API_BASE_URL:${mock.url}`,
+      '--var',
+      `GITHUB_APP_ID:${APP_ID}`,
+      '--var',
+      `GITHUB_APP_INSTALLATION_ID:${INSTALLATION_ID}`,
+      '--var',
+      `GITHUB_APP_PRIVATE_KEY:${escapedPkcs1Pem}`,
+    ];
+    const { child, output } = spawnWranglerDev({
+      port,
+      inspectorPort,
+      persistDir,
+      homeDir,
+      extraArgs,
+    });
+    const baseUrl = `http://127.0.0.1:${port}`;
+    try {
+      const health = await waitForDevServer({ child, output, baseUrl, timeoutMs: 60000 });
+      const healthResult = await readJsonSafe(health);
+      check(
+        healthResult.status === 200 &&
+          healthResult.body?.ok === true &&
+          healthResult.body?.configured === true &&
+          healthResult.body?.authMode === 'github_app' &&
+          healthResult.body?.repo === 'haoyiyin/fatiaoagent' &&
+          healthResult.body?.rateLimitBinding?.ip === true &&
+          healthResult.body?.rateLimitBinding?.global === true,
+        'configured wrangler dev --local /healthz returns 200 with configured:true, github_app, fixed repo, native rate-limit bindings'
+      );
+      const issueRequestsBefore = mock.state.issueRequests.length;
+      const submit = await httpJson(baseUrl, 'POST', '/api/public/fatiaoagent/bug-reports', {
+        headers: { 'CF-Connecting-IP': '203.0.113.201' },
+        body: uniquePayload(),
+      });
+      check(
+        submit.status === 201 &&
+          Number.isInteger(submit.body?.issueNumber) &&
+          submit.body.issueUrl ===
+            `https://github.com/haoyiyin/fatiaoagent/issues/${submit.body.issueNumber}` &&
+          submit.body?.deduplicated === false,
+        'configured wrangler dev --local POST returns 201 with issueNumber, exact fixed-repo issueUrl, deduplicated:false'
+      );
+      check(
+        mock.state.issueRequests.length === issueRequestsBefore + 1,
+        'configured wrangler dev --local POST created exactly one mock GitHub Issue end-to-end'
+      );
+    } catch (err) {
+      check(false, `configured wrangler dev --local gate failed: ${err?.message || err}`);
+    } finally {
+      await stopDevProcess(child, output);
+    }
+  }
 }
 
 try {
@@ -779,6 +1269,11 @@ try {
     } catch {
       // ignore cleanup errors
     }
+  }
+  try {
+    rmSync(path.join(__dirname, '.wrangler'), { recursive: true, force: true });
+  } catch {
+    // ignore wrangler temp cleanup errors
   }
 }
 

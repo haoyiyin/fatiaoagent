@@ -20,6 +20,7 @@ import {
   writeFileSync,
   copyFileSync,
   rmSync,
+  existsSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -319,6 +320,66 @@ function assertSecurityHeaders(res, label) {
   );
 }
 
+function stripJsonc(text) {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  let lineComment = false;
+  let blockComment = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (lineComment) {
+      if (ch === '\n') {
+        lineComment = false;
+        out += ch;
+      }
+      continue;
+    }
+    if (blockComment) {
+      if (ch === '*' && next === '/') {
+        blockComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      lineComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      blockComment = true;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function stripJsComments(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/[^\n]*/g, '$1');
+}
+
 function withSourceMutations(mutations) {
   const dir = mkdtempSync(path.join(tmpdir(), 'fatiao-bug-worker-mut-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -346,6 +407,118 @@ async function main() {
   const pkcs1Pem = privateKey.export({ type: 'pkcs1', format: 'pem' }).toString();
   const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
   globalThis.__TEST_PKCS1_PEM__ = pkcs1Pem;
+
+  // -------------------------------------------------------------------------
+  // 0. Entrypoint contract + direct multipart upload module audit
+  // -------------------------------------------------------------------------
+  const wranglerRaw = readFileSync(path.join(__dirname, 'wrangler.jsonc'), 'utf8');
+  let wranglerConfig = null;
+  try {
+    wranglerConfig = JSON.parse(stripJsonc(wranglerRaw));
+  } catch {
+    wranglerConfig = null;
+  }
+  check(
+    Boolean(wranglerConfig) && wranglerConfig.main === 'src/entry.mjs',
+    'wrangler.jsonc main points to src/entry.mjs'
+  );
+  check(
+    Boolean(wranglerConfig) &&
+      existsSync(path.join(__dirname, wranglerConfig.main)),
+    'wrangler.jsonc main entrypoint exists on disk'
+  );
+
+  const entryNamespace = await import(
+    pathToFileURL(path.join(SOURCE_DIR, 'entry.mjs')).href
+  );
+  const entryKeys = Object.keys(entryNamespace);
+  check(
+    entryKeys.length === 1 && entryKeys[0] === 'default',
+    'src/entry.mjs has strictly one default export and zero named exports'
+  );
+  check(
+    typeof entryNamespace.default === 'object' &&
+      entryNamespace.default !== null &&
+      typeof entryNamespace.default.fetch === 'function',
+    'src/entry.mjs default export is an ExportedHandler with fetch()'
+  );
+  const entryHealthResponse = await entryNamespace.default.fetch(
+    new Request('http://127.0.0.1/healthz'),
+    {},
+    {}
+  );
+  const entryHealthText = await entryHealthResponse.text();
+  let entryHealthBody = null;
+  try {
+    entryHealthBody = JSON.parse(entryHealthText);
+  } catch {
+    entryHealthBody = null;
+  }
+  check(
+    entryHealthResponse.status === 200 &&
+      entryHealthBody?.ok === true &&
+      entryHealthBody?.configured === false &&
+      entryHealthBody?.authMode === 'github_app' &&
+      entryHealthBody?.repo === 'haoyiyin/fatiaoagent',
+    'src/entry.mjs default fetch() answers GET /healthz with expected unconfigured health body'
+  );
+
+  const indexNamespace = await import(
+    pathToFileURL(path.join(SOURCE_DIR, 'index.mjs')).href
+  );
+  const indexKeys = Object.keys(indexNamespace);
+  check(
+    indexKeys.length > 1 &&
+      Object.prototype.hasOwnProperty.call(indexNamespace, 'FIXED_REPO') &&
+      !entryKeys.includes('FIXED_REPO'),
+    'negative control: src/index.mjs still exports non-Entrypoint constants (e.g. FIXED_REPO), so only src/entry.mjs satisfies workerd default-only entrypoint validation'
+  );
+  check(
+    JSON.stringify(indexKeys.sort()) !== JSON.stringify(['default']),
+    'negative control: Object.keys(index.mjs) is not ["default"] and would fail the entrypoint export check'
+  );
+
+  const multipartModules = ['entry.mjs', 'index.mjs', 'githubApp.mjs', 'sensitiveCheck.mjs'];
+  const discoveredSpecifiers = [];
+  for (const file of multipartModules) {
+    const filePath = path.join(SOURCE_DIR, file);
+    check(
+      existsSync(filePath),
+      `direct multipart module src/${file} exists on disk`
+    );
+    if (!existsSync(filePath)) continue;
+    const source = stripJsComments(readFileSync(filePath, 'utf8'));
+    const specifierRe =
+      /(?:^|\n)\s*(?:import|export)\s+(?:[^;'"]*\s+from\s+)?['"]([^'"]+)['"]/g;
+    let match;
+    while ((match = specifierRe.exec(source)) !== null) {
+      discoveredSpecifiers.push({ file, specifier: match[1] });
+    }
+  }
+  check(
+    discoveredSpecifiers.length >= 3,
+    'direct multipart modules declare real relative static imports/exports'
+  );
+  for (const { file, specifier } of discoveredSpecifiers) {
+    const normalized = specifier.replace(/\\/g, '/');
+    const resolved = path.resolve(SOURCE_DIR, specifier);
+    const relativeResolved = path.relative(SOURCE_DIR, resolved);
+    check(
+      normalized.startsWith('./') &&
+        normalized.endsWith('.mjs') &&
+        !normalized.startsWith('node:') &&
+        !normalized.includes('..') &&
+        !path.isAbsolute(specifier),
+      `direct multipart import/export ${file} -> '${specifier}' is a strictly relative ./ *.mjs specifier (no node:, bare npm, or parent traversal)`
+    );
+    check(
+      !relativeResolved.startsWith('..') &&
+        !path.isAbsolute(relativeResolved) &&
+        existsSync(resolved) &&
+        path.dirname(resolved) === SOURCE_DIR,
+      `direct multipart import/export ${file} -> '${specifier}' resolves inside deploy/bug-report-worker/src`
+    );
+  }
 
   // -------------------------------------------------------------------------
   // 1. PEM parsing + RS256 JWT for both PKCS#8 and PKCS#1
