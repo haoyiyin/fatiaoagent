@@ -39,7 +39,7 @@ const {
   BUG_REPORT_PATH,
   DEFAULT_BUG_REPORT_ENDPOINT,
   BUG_REPORT_ENDPOINT_ENV,
-  FATIAO_AI_BASE_URL_ENV,
+  BUG_REPORT_BASE_URL_ENV,
   BUG_REPORT_LIMITS,
   ISSUE_RECEIPT_URL_RE,
   resolveBugReportEndpoint,
@@ -50,17 +50,17 @@ const {
 // ── 1. Endpoint resolution ─────────────────────────────────────────────────
 check('endpoint: fixed repo constant', FIXED_BUG_REPORT_REPO === 'haoyiyin/fatiaoagent')
 check('endpoint: default origin/path/endpoint constants',
-  DEFAULT_BUG_REPORT_ORIGIN === 'https://fatiaoai.com' &&
+  DEFAULT_BUG_REPORT_ORIGIN === 'https://fatiaoagent-feedback.haoyi.workers.dev' &&
   BUG_REPORT_PATH === '/api/public/fatiaoagent/bug-reports' &&
-  DEFAULT_BUG_REPORT_ENDPOINT === 'https://fatiaoai.com/api/public/fatiaoagent/bug-reports')
+  DEFAULT_BUG_REPORT_ENDPOINT === 'https://fatiaoagent-feedback.haoyi.workers.dev/api/public/fatiaoagent/bug-reports')
 check('endpoint: default with empty env',
-  resolveBugReportEndpoint({}) === 'https://fatiaoai.com/api/public/fatiaoagent/bug-reports')
+  resolveBugReportEndpoint({}) === 'https://fatiaoagent-feedback.haoyi.workers.dev/api/public/fatiaoagent/bug-reports')
 check('endpoint: base URL joins cleanly without double slash',
-  resolveBugReportEndpoint({ [FATIAO_AI_BASE_URL_ENV]: 'https://relay.example.com///' }) ===
+  resolveBugReportEndpoint({ [BUG_REPORT_BASE_URL_ENV]: 'https://relay.example.com///' }) ===
     'https://relay.example.com/api/public/fatiaoagent/bug-reports')
 check('endpoint: explicit endpoint wins over base URL',
   resolveBugReportEndpoint({
-    [FATIAO_AI_BASE_URL_ENV]: 'https://relay.example.com',
+    [BUG_REPORT_BASE_URL_ENV]: 'https://relay.example.com',
     [BUG_REPORT_ENDPOINT_ENV]: 'https://custom.example.com/submit',
   }) === 'https://custom.example.com/submit')
 check('endpoint: loopback http allowed',
@@ -92,7 +92,10 @@ check('endpoint: fragment rejected',
   throws(() =>
     resolveBugReportEndpoint({ [BUG_REPORT_ENDPOINT_ENV]: 'https://fatiaoai.com/api/x#frag' })))
 check('endpoint: unsafe base URL rejected',
-  throws(() => resolveBugReportEndpoint({ [FATIAO_AI_BASE_URL_ENV]: 'http://evil.example' })))
+  throws(() => resolveBugReportEndpoint({ [BUG_REPORT_BASE_URL_ENV]: 'http://evil.example' })))
+check('endpoint: dedicated base URL env is decoupled from FATIAO_AI_BASE_URL',
+  resolveBugReportEndpoint({ FATIAO_AI_BASE_URL: 'https://relay.example.com' }) ===
+    'https://fatiaoagent-feedback.haoyi.workers.dev/api/public/fatiaoagent/bug-reports')
 
 // ── 2. Strict input validation ─────────────────────────────────────────────
 const baseInput = {
@@ -239,6 +242,8 @@ const server = http.createServer(async (req, res) => {
     send(429, { ok: false, code: 'E_BUG_REPORT_RATE_LIMITED' }, { 'retry-after': '45' })
   } else if (scenario === '409') {
     send(409, { ok: false, code: 'E_BUG_REPORT_DUPLICATE' })
+  } else if (scenario === '422') {
+    send(422, { ok: false, code: 'E_BUG_REPORT_SENSITIVE_CONTENT' })
   } else if (scenario === '503') {
     send(503, { ok: false, code: 'E_BUG_REPORT_UNAVAILABLE', retryAfterSec: 30 })
   } else if (scenario === '500') {
@@ -318,6 +323,12 @@ try {
   const dup = await submitBugReport(baseInput, { endpoint })
   check('submit: 409 maps to DUPLICATE',
     dup.ok === false && dup.code === 'E_BUG_REPORT_DUPLICATE', JSON.stringify(dup))
+
+  scenario = '422'
+  const sensitive = await submitBugReport(baseInput, { endpoint })
+  check('submit: 422 maps to SENSITIVE_CONTENT',
+    sensitive.ok === false && sensitive.code === 'E_BUG_REPORT_SENSITIVE_CONTENT',
+    JSON.stringify(sensitive))
 
   scenario = '503'
   const unavail = await submitBugReport(baseInput, { endpoint })

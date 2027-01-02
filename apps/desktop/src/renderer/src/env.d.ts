@@ -1214,6 +1214,7 @@ interface Window {
             | 'E_BUG_REPORT_CONFIRM_REQUIRED'
             | 'E_BUG_REPORT_RATE_LIMITED'
             | 'E_BUG_REPORT_DUPLICATE'
+            | 'E_BUG_REPORT_SENSITIVE_CONTENT'
             | 'E_BUG_REPORT_UNAVAILABLE'
             | 'E_BUG_REPORT_UPSTREAM_ERROR'
             | 'E_BUG_REPORT_NETWORK'

@@ -1687,7 +1687,7 @@
   "nav.reportBug": "버그 신고",
   "settings.about.reportBugDesc": "계정 로그인이 필요하지 않습니다. 앱에서 내용을 입력하고 공개에 동의하면 프로젝트 저장소로 바로 제출됩니다. 로컬 로그, 대화, 신원 정보는 자동으로 첨부되지 않습니다.",
   "bugReport.modal.title": "버그 신고",
-  "bugReport.modal.privacyNotice": "어떤 계정으로도 로그인할 필요가 없습니다. 제출한 내용은 {repo}의 공개 GitHub Issue로 게시됩니다. 로컬 로그, 대화 내용, 파일 경로, 계정 신원 정보는 자동으로 첨부되지 않습니다. 비밀번호, 키, 개인 정보는 입력하지 마세요.",
+  "bugReport.modal.privacyNotice": "어떤 계정으로도 로그인할 필요가 없으며 이메일 주소도 입력할 필요가 없습니다. 제출한 내용은 {repo} 저장소의 공개 GitHub Issue로 게시됩니다. 로컬 로그, 대화 내용, 파일 경로, 계정 신원 정보는 자동으로 첨부되지 않습니다. 비밀번호, 키, 이메일 주소, 개인 정보는 입력하지 마세요.",
   "bugReport.form.titleLabel": "문제 요약",
   "bugReport.form.titlePlaceholder": "문제를 한 문장으로 요약해 주세요 (5~120자)",
   "bugReport.form.stepsLabel": "재현 단계",
@@ -1719,6 +1719,7 @@
   "bugReport.err.rateLimited": "제출 횟수가 너무 많습니다. 잠시 후 다시 시도해 주세요.",
   "bugReport.err.rateLimitedWait": "제출 횟수가 너무 많습니다. {seconds}초 후 다시 시도해 주세요.",
   "bugReport.err.duplicate": "최근에 같은 내용의 신고가 접수되었습니다. 새로운 정보가 있다면 내용을 수정해 다시 제출해 주세요.",
+  "bugReport.err.sensitiveContent": "민감한 정보(키, 토큰, 이메일 주소, 로컬 개인 경로 등)가 포함된 것으로 보입니다. 해당 내용을 삭제한 뒤 다시 제출해 주세요(현재 입력한 내용은 유지됩니다).",
   "bugReport.err.unavailable": "신고 서비스를 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
   "bugReport.err.upstream": "신고 서비스에서 Issue를 만들지 못했습니다. 작성한 내용은 유지되어 있습니다. 잠시 후 다시 시도해 주세요.",
   "bugReport.err.network": "신고 서비스에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도해 주세요(작성한 내용은 유지됩니다)."

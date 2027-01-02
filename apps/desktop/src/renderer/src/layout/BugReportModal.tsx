@@ -17,9 +17,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Checkbox, Input, Modal, Typography } from 'antd'
 import { t } from '../i18n/i18n'
+import { isWebRuntime } from '../web/webIpcClient'
 import {
   BUG_REPORT_LIMITS,
   BUG_REPORT_REPO,
+  copyTextToClipboard,
   createBugReportSubmissionId,
   openIssueReceiptUrl,
   resolveBugReportErrorMessage,
@@ -124,9 +126,15 @@ export function BugReportModal({ open, locale, onClose }: BugReportModalProps): 
 
   const updateField = (field: BugReportFieldKey, value: string): void => {
     setDraft((prev) => ({ ...prev, [field]: value }))
-    if (error && (error.code === 'E_BUG_REPORT_INVALID_INPUT' || error.code === 'E_BUG_REPORT_DUPLICATE')) {
+    if (
+      error &&
+      (error.code === 'E_BUG_REPORT_INVALID_INPUT' ||
+        error.code === 'E_BUG_REPORT_DUPLICATE' ||
+        error.code === 'E_BUG_REPORT_SENSITIVE_CONTENT')
+    ) {
       // A revised draft is a NEW report: the duplicate key must not follow it, and
-      // a stale "check the form" banner must not outlive the edit.
+      // a stale "check the form" banner must not outlive the edit. A sensitive-content
+      // rejection keeps the same draft/key so the user can redact and retry cleanly.
       if (error.code === 'E_BUG_REPORT_DUPLICATE') setClientSubmissionId(createBugReportSubmissionId())
       setError(null)
     }
@@ -180,14 +188,11 @@ export function BugReportModal({ open, locale, onClose }: BugReportModalProps): 
 
   const copyIssueUrl = async (): Promise<void> => {
     if (!receipt) return
-    try {
-      await navigator.clipboard?.writeText(receipt.issueUrl)
-      setCopied(true)
-    } catch {
-      // Clipboard denied / unavailable: the link is still visible and selectable.
-    }
+    const ok = await copyTextToClipboard(receipt.issueUrl)
+    if (ok) setCopied(true)
   }
 
+  const webMode = isWebRuntime()
   const cooldownSeconds = cooldownLeft > 0 ? cooldownLeft : 0
   const submitLabel =
     cooldownSeconds > 0
@@ -212,7 +217,7 @@ export function BugReportModal({ open, locale, onClose }: BugReportModalProps): 
         if (!submitting) onClose()
       }}
       styles={{
-        body: { maxHeight: 'calc(100vh - 210px)', overflowY: 'auto', overflowX: 'hidden' },
+        body: { maxHeight: 'calc(100dvh - 210px)', overflowY: 'auto', overflowX: 'hidden' },
       }}
       footer={
         receipt ? null : (
@@ -246,20 +251,63 @@ export function BugReportModal({ open, locale, onClose }: BugReportModalProps): 
               ? t(locale, 'bugReport.receipt.deduplicated', { number: receipt.issueNumber })
               : t(locale, 'bugReport.receipt.desc', { number: receipt.issueNumber })}
           </Typography.Text>
-          <Typography.Text style={{ wordBreak: 'break-all' }} code>
+          <a
+            data-ft-bug-report-issue-link="1"
+            href={receipt.issueUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => {
+              if (!webMode) {
+                e.preventDefault()
+                openBugIssue(receipt)
+              }
+            }}
+            style={{
+              color: 'var(--ft-focus)',
+              wordBreak: 'break-all',
+              fontFamily: 'var(--ft-mono)',
+              fontSize: 12,
+              textDecoration: 'underline',
+            }}
+          >
             {receipt.issueUrl}
-          </Typography.Text>
+          </a>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            <Button onClick={() => void copyIssueUrl()} data-ft-bug-report-copy="1">
+            <Button
+              onClick={() => void copyIssueUrl()}
+              style={{ minHeight: 36 }}
+              data-ft-bug-report-copy="1"
+            >
               {copied ? t(locale, 'bugReport.receipt.copied') : t(locale, 'bugReport.receipt.copyUrl')}
             </Button>
-            <Button onClick={() => openBugIssue(receipt)} data-ft-bug-report-open-issue="1">
-              {t(locale, 'bugReport.receipt.openIssue')}
-            </Button>
-            <Button type="primary" onClick={submitAnother} data-ft-bug-report-another="1">
+            {webMode ? (
+              <Button
+                href={receipt.issueUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ minHeight: 36 }}
+                data-ft-bug-report-open-issue="1"
+              >
+                {t(locale, 'bugReport.receipt.openIssue')}
+              </Button>
+            ) : (
+              <Button
+                style={{ minHeight: 36 }}
+                onClick={() => openBugIssue(receipt)}
+                data-ft-bug-report-open-issue="1"
+              >
+                {t(locale, 'bugReport.receipt.openIssue')}
+              </Button>
+            )}
+            <Button
+              type="primary"
+              onClick={submitAnother}
+              style={{ minHeight: 36 }}
+              data-ft-bug-report-another="1"
+            >
               {t(locale, 'bugReport.receipt.submitAnother')}
             </Button>
-            <Button onClick={() => onClose()} data-ft-bug-report-close="1">
+            <Button onClick={() => onClose()} style={{ minHeight: 36 }} data-ft-bug-report-close="1">
               {t(locale, 'bugReport.receipt.close')}
             </Button>
           </div>

@@ -1687,7 +1687,7 @@
   "nav.reportBug": "Informar de un error",
   "settings.about.reportBugDesc": "Envía un informe de error directamente desde la aplicación, sin iniciar sesión. Solo se publica tras tu confirmación; los registros locales, las conversaciones y la identidad nunca se adjuntan.",
   "bugReport.modal.title": "Informar de un error",
-  "bugReport.modal.privacyNotice": "No hace falta iniciar sesión. Tu envío se publicará como un GitHub Issue público en {repo}. La aplicación nunca adjunta automáticamente registros locales, conversaciones, rutas de archivos ni la identidad de la cuenta. No incluyas contraseñas, claves ni datos personales.",
+  "bugReport.modal.privacyNotice": "No hace falta iniciar sesión en ninguna cuenta ni indicar un correo electrónico. Tu envío se publicará como un GitHub Issue público en el repositorio {repo}. La aplicación nunca adjunta automáticamente registros locales, conversaciones, rutas de archivos ni la identidad de la cuenta. No incluyas contraseñas, claves, direcciones de correo electrónico ni datos personales.",
   "bugReport.form.titleLabel": "Resumen",
   "bugReport.form.titlePlaceholder": "Resume el problema brevemente (5–120 caracteres)",
   "bugReport.form.stepsLabel": "Pasos para reproducir",
@@ -1719,6 +1719,7 @@
   "bugReport.err.rateLimited": "Se han enviado demasiados informes. Inténtalo más tarde.",
   "bugReport.err.rateLimitedWait": "Se han enviado demasiados informes. Inténtalo de nuevo en {seconds} segundos.",
   "bugReport.err.duplicate": "Hace poco se recibió un informe con el mismo contenido. Si tienes información nueva, edita el contenido y vuelve a enviarlo.",
+  "bugReport.err.sensitiveContent": "Se detectaron posibles datos sensibles (como claves, tokens, direcciones de correo electrónico o rutas personales del equipo). Elimínalos y vuelve a intentarlo (tu borrador se conserva).",
   "bugReport.err.unavailable": "El servicio de informes no está disponible temporalmente. Inténtalo más tarde.",
   "bugReport.err.upstream": "El servicio de informes no pudo crear el Issue. Tu borrador se ha conservado; inténtalo más tarde.",
   "bugReport.err.network": "No se pudo contactar con el servicio de informes. Comprueba la conexión e inténtalo de nuevo (tu borrador se conserva)."

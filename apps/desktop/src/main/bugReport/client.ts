@@ -1,11 +1,11 @@
 import { z } from 'zod'
 
 export const FIXED_BUG_REPORT_REPO = 'haoyiyin/fatiaoagent'
-export const DEFAULT_BUG_REPORT_ORIGIN = 'https://fatiaoai.com'
+export const DEFAULT_BUG_REPORT_ORIGIN = 'https://fatiaoagent-feedback.haoyi.workers.dev'
 export const BUG_REPORT_PATH = '/api/public/fatiaoagent/bug-reports'
 export const DEFAULT_BUG_REPORT_ENDPOINT = `${DEFAULT_BUG_REPORT_ORIGIN}${BUG_REPORT_PATH}`
 export const BUG_REPORT_ENDPOINT_ENV = 'FATIAO_BUG_REPORT_ENDPOINT'
-export const FATIAO_AI_BASE_URL_ENV = 'FATIAO_AI_BASE_URL'
+export const BUG_REPORT_BASE_URL_ENV = 'FATIAO_BUG_REPORT_BASE_URL'
 export const BUG_REPORT_LIMITS = {
   titleMin: 5,
   titleMax: 120,
@@ -24,6 +24,7 @@ export type BugReportErrorCode =
   | 'E_BUG_REPORT_CONFIRM_REQUIRED'
   | 'E_BUG_REPORT_RATE_LIMITED'
   | 'E_BUG_REPORT_DUPLICATE'
+  | 'E_BUG_REPORT_SENSITIVE_CONTENT'
   | 'E_BUG_REPORT_UNAVAILABLE'
   | 'E_BUG_REPORT_UPSTREAM_ERROR'
   | 'E_BUG_REPORT_NETWORK'
@@ -74,7 +75,7 @@ export function resolveBugReportEndpoint(env: NodeJS.ProcessEnv = process.env): 
   const explicit = (env[BUG_REPORT_ENDPOINT_ENV] ?? '').trim()
   if (explicit) return validateEndpointUrl(explicit)
 
-  const base = (env[FATIAO_AI_BASE_URL_ENV] ?? '').trim()
+  const base = (env[BUG_REPORT_BASE_URL_ENV] ?? '').trim()
   if (base) {
     const validBase = validateEndpointUrl(base).replace(/\/+$/, '')
     return `${validBase}${BUG_REPORT_PATH}`
@@ -355,6 +356,12 @@ export async function submitBugReport(
   }
   if (res.status === 409 || serverCode === 'E_BUG_REPORT_DUPLICATE') {
     return failure('E_BUG_REPORT_DUPLICATE', 'This bug report was already submitted.')
+  }
+  if (res.status === 422 || serverCode === 'E_BUG_REPORT_SENSITIVE_CONTENT') {
+    return failure(
+      'E_BUG_REPORT_SENSITIVE_CONTENT',
+      'Sensitive information detected. Remove keys, tokens, emails, or personal paths and try again.',
+    )
   }
   if (
     res.status === 400 ||

@@ -1687,7 +1687,7 @@
   "nav.reportBug": "バグを報告",
   "settings.about.reportBugDesc": "アカウントへのログインは不要です。アプリ内で入力して公開に同意すると、そのままプロジェクトのリポジトリへ送信されます。ローカルログ、会話、身元情報は自動では添付されません。",
   "bugReport.modal.title": "バグを報告",
-  "bugReport.modal.privacyNotice": "どのアカウントへのログインも不要です。送信内容は {repo} の公開 GitHub Issue として投稿されます。ローカルログ、会話内容、ファイルパス、アカウントの身元情報が自動で添付されることはありません。パスワード、鍵、個人情報は記載しないでください。",
+  "bugReport.modal.privacyNotice": "アカウントへのログインも、メールアドレスの入力も不要です。送信内容は {repo} リポジトリの公開 GitHub Issue として投稿されます。ローカルログ、会話内容、ファイルパス、アカウントの身元情報が自動で添付されることはありません。パスワード、鍵、メールアドレス、個人情報は記載しないでください。",
   "bugReport.form.titleLabel": "問題の概要",
   "bugReport.form.titlePlaceholder": "問題を一文で要約してください（5〜120 文字）",
   "bugReport.form.stepsLabel": "再現手順",
@@ -1719,6 +1719,7 @@
   "bugReport.err.rateLimited": "送信回数が多すぎます。しばらくしてからお試しください。",
   "bugReport.err.rateLimitedWait": "送信回数が多すぎます。{seconds} 秒後にお試しください。",
   "bugReport.err.duplicate": "同じ内容の報告を最近受け付けています。新しい情報がある場合は内容を修正して再送信してください。",
+  "bugReport.err.sensitiveContent": "機密情報（キー、トークン、メールアドレス、ローカルの個人パスなど）が含まれている可能性があります。削除してから再送信してください（現在の入力内容は保持されています）。",
   "bugReport.err.unavailable": "報告サービスは一時的に利用できません。しばらくしてからお試しください。",
   "bugReport.err.upstream": "報告サービスが Issue を作成できませんでした。入力内容は保持されています。しばらくしてからお試しください。",
   "bugReport.err.network": "報告サービスに接続できませんでした。ネットワークを確認して再試行してください（入力内容は保持されています）。"

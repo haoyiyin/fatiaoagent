@@ -64,6 +64,7 @@ export type BugReportErrorCode =
   | 'E_BUG_REPORT_CONFIRM_REQUIRED'
   | 'E_BUG_REPORT_RATE_LIMITED'
   | 'E_BUG_REPORT_DUPLICATE'
+  | 'E_BUG_REPORT_SENSITIVE_CONTENT'
   | 'E_BUG_REPORT_UNAVAILABLE'
   | 'E_BUG_REPORT_UPSTREAM_ERROR'
   | 'E_BUG_REPORT_NETWORK'
@@ -92,6 +93,7 @@ const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<BugReportErrorCode>([
   'E_BUG_REPORT_CONFIRM_REQUIRED',
   'E_BUG_REPORT_RATE_LIMITED',
   'E_BUG_REPORT_DUPLICATE',
+  'E_BUG_REPORT_SENSITIVE_CONTENT',
   'E_BUG_REPORT_UNAVAILABLE',
   'E_BUG_REPORT_UPSTREAM_ERROR',
   // `client.ts` reports an unreachable relay as NETWORK; preserving it keeps the
@@ -296,6 +298,57 @@ export function openIssueReceiptUrl(url: string): boolean {
   return true
 }
 
+/**
+ * Copy `text` to the clipboard. Tries the async Clipboard API first (secure
+ * contexts / Electron) and falls back to a temporary offscreen textarea +
+ * `document.execCommand('copy')` for plain-HTTP WebUI. Returns `true` ONLY when
+ * a real copy succeeded — never claims success when no clipboard API exists.
+ */
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof text !== 'string' || text.length === 0) return false
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.clipboard?.writeText === 'function'
+  ) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // Fall through to the execCommand fallback below.
+    }
+  }
+  if (
+    typeof document !== 'undefined' &&
+    typeof document.createElement === 'function' &&
+    typeof document.execCommand === 'function' &&
+    document.body
+  ) {
+    const textarea = document.createElement('textarea')
+    textarea.readOnly = true
+    textarea.value = text
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    textarea.style.pointerEvents = 'none'
+    textarea.style.top = '0'
+    textarea.style.left = '-9999px'
+    document.body.appendChild(textarea)
+    try {
+      textarea.focus()
+      textarea.select()
+      if (typeof textarea.setSelectionRange === 'function') {
+        textarea.setSelectionRange(0, text.length)
+      }
+      const ok = document.execCommand('copy')
+      return Boolean(ok)
+    } catch {
+      return false
+    } finally {
+      textarea.remove()
+    }
+  }
+  return false
+}
+
 function normalizeSeconds(seconds: number | undefined): number {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return 0
   return Math.max(1, Math.ceil(seconds))
@@ -324,6 +377,8 @@ export function resolveBugReportErrorMessage(
         : t(normalized, 'bugReport.err.rateLimited')
     case 'E_BUG_REPORT_DUPLICATE':
       return t(normalized, 'bugReport.err.duplicate')
+    case 'E_BUG_REPORT_SENSITIVE_CONTENT':
+      return t(normalized, 'bugReport.err.sensitiveContent')
     case 'E_BUG_REPORT_UPSTREAM_ERROR':
       return t(normalized, 'bugReport.err.upstream')
     case 'E_BUG_REPORT_NETWORK':

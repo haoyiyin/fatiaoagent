@@ -1687,7 +1687,7 @@
   "nav.reportBug": "回報 Bug",
   "settings.about.reportBugDesc": "不需登入帳號，在應用程式內填寫並確認公開後直接提交至專案儲存庫，不會自動附帶本機日誌、對話或身分資訊。",
   "bugReport.modal.title": "回報 Bug",
-  "bugReport.modal.privacyNotice": "不需登入任何帳號。提交後將以公開 GitHub Issue 形式發佈到 {repo}。本機日誌、對話內容、檔案路徑與帳號身分都不會自動附帶，請勿填寫密碼、金鑰或個人資料。",
+  "bugReport.modal.privacyNotice": "無需登入任何帳號，也無需填寫電子郵件。提交後將以公開 GitHub Issue 形式發佈到 {repo} 儲存庫。應用程式不會自動附帶本機日誌、工作階段內容、檔案路徑或帳號身分，請勿填寫密碼、金鑰、電子郵件或個人隱私。",
   "bugReport.form.titleLabel": "問題標題",
   "bugReport.form.titlePlaceholder": "請用一句話概括遇到的問題（5–120 字元）",
   "bugReport.form.stepsLabel": "重現步驟",
@@ -1719,6 +1719,7 @@
   "bugReport.err.rateLimited": "提交次數過多，請稍後再試。",
   "bugReport.err.rateLimitedWait": "提交次數過多，請在 {seconds} 秒後再試。",
   "bugReport.err.duplicate": "近期已提交相同內容的回報。若有新資訊，請修改內容後再試。",
+  "bugReport.err.sensitiveContent": "偵測到疑似敏感資訊（如金鑰、權杖、電子郵件或本機個人路徑）。請先移除後再提交（目前已填寫內容已保留）。",
   "bugReport.err.unavailable": "回報服務暫時無法使用，請稍後再試。",
   "bugReport.err.upstream": "回報服務未能建立 Issue，你的草稿已保留，請稍後再試。",
   "bugReport.err.network": "無法連線到回報服務，請檢查網路後再試（草稿已保留）。"

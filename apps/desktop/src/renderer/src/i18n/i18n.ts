@@ -1840,6 +1840,7 @@ export type MessageKey =
   | 'bugReport.err.rateLimited'
   | 'bugReport.err.rateLimitedWait'
   | 'bugReport.err.duplicate'
+  | 'bugReport.err.sensitiveContent'
   | 'bugReport.err.unavailable'
   | 'bugReport.err.upstream'
   | 'bugReport.err.network'
@@ -3575,7 +3576,7 @@ const zh: Record<MessageKey, string> = {
   'nav.reportBug': '反馈 Bug',
   'settings.about.reportBugDesc': '无需登录账号，在应用内填写并确认公开后直接提交至项目仓库，不会自动附带本地日志、会话或身份信息。',
   'bugReport.modal.title': '反馈 Bug',
-  'bugReport.modal.privacyNotice': '无需登录任何账号。提交后将以公开 GitHub Issue 形式发布到 {repo} 仓库。应用不会自动附带本地日志、会话内容、文件路径或账号身份，请勿填写密码、密钥或其他敏感信息。',
+  'bugReport.modal.privacyNotice': '无需登录任何账号，也无需填写邮箱。提交后将以公开 GitHub Issue 形式发布到 {repo} 仓库。应用不会自动附带本地日志、会话内容、文件路径或账号身份，请勿填写密码、密钥、邮箱或个人隐私。',
   'bugReport.form.titleLabel': '问题标题',
   'bugReport.form.titlePlaceholder': '请用一句话概括遇到的问题（5–120 字符）',
   'bugReport.form.stepsLabel': '复现步骤',
@@ -3607,6 +3608,7 @@ const zh: Record<MessageKey, string> = {
   'bugReport.err.rateLimited': '提交过于频繁，请稍后重试。',
   'bugReport.err.rateLimitedWait': '提交过于频繁，请在 {seconds} 秒后重试。',
   'bugReport.err.duplicate': '近期已收到相同内容的反馈，请勿重复提交；如需补充请修改内容后再试。',
+  'bugReport.err.sensitiveContent': '检测到疑似敏感信息（如密钥、令牌、邮箱或本机个人路径）。请先移除后再提交（当前填写内容已保留）。',
   'bugReport.err.unavailable': '反馈服务当前暂不可用，请稍后重试。',
   'bugReport.err.upstream': '反馈服务端未能成功创建 Issue，你的填写内容已保留，请稍后重试。',
   'bugReport.err.network': '无法连接反馈服务，请检查网络后重试（已保留当前填写内容）。',
@@ -5340,7 +5342,7 @@ const en: Record<MessageKey, string> = {
   'nav.reportBug': 'Report a Bug',
   'settings.about.reportBugDesc': 'Submit a bug report directly in the app with no sign-in required. Published publicly only after your confirmation; local logs, chats, and identity are never attached.',
   'bugReport.modal.title': 'Report a Bug',
-  'bugReport.modal.privacyNotice': 'No sign-in required. Your submission will be published as a public GitHub Issue in {repo}. Local logs, chat sessions, file paths, and account identity are never attached automatically. Do not include passwords, keys, or personal data.',
+  'bugReport.modal.privacyNotice': 'No account or email required. Your submission will be published as a public GitHub Issue in {repo}. Local logs, chat sessions, file paths, and account identity are never attached automatically. Do not include passwords, keys, email addresses, or personal data.',
   'bugReport.form.titleLabel': 'Summary',
   'bugReport.form.titlePlaceholder': 'Briefly summarize the problem (5–120 characters)',
   'bugReport.form.stepsLabel': 'Steps to Reproduce',
@@ -5372,6 +5374,7 @@ const en: Record<MessageKey, string> = {
   'bugReport.err.rateLimited': 'Too many submissions. Please try again later.',
   'bugReport.err.rateLimitedWait': 'Too many submissions. Please try again in {seconds} seconds.',
   'bugReport.err.duplicate': 'A matching bug report was recently submitted. Edit the details if you have new information.',
+  'bugReport.err.sensitiveContent': 'Possible sensitive data detected (such as keys, tokens, email addresses, or personal file paths). Remove it and retry (your draft is preserved).',
   'bugReport.err.unavailable': 'The bug report service is temporarily unavailable. Please try again later.',
   'bugReport.err.upstream': 'The report service could not create the Issue. Your draft is preserved—please try again later.',
   'bugReport.err.network': 'Could not reach the bug report service. Check your network and retry (your draft is preserved).',

@@ -54,6 +54,7 @@ const {
   submitBugReportDraft,
   openIssueReceiptUrl,
   resolveBugReportErrorMessage,
+  copyTextToClipboard,
 } = await import('./bugReport.ts')
 
 const { t } = await import('../i18n/i18n.ts')
@@ -361,6 +362,7 @@ const VALID_DRAFT = {
   const FAILURES = [
     ['E_BUG_REPORT_RATE_LIMITED', 30],
     ['E_BUG_REPORT_DUPLICATE', undefined],
+    ['E_BUG_REPORT_SENSITIVE_CONTENT', undefined],
     ['E_BUG_REPORT_UNAVAILABLE', undefined],
     ['E_BUG_REPORT_INVALID_INPUT', undefined],
     ['E_BUG_REPORT_CONFIRM_REQUIRED', undefined],
@@ -674,6 +676,7 @@ const VALID_DRAFT = {
     'E_BUG_REPORT_CONFIRM_REQUIRED',
     'E_BUG_REPORT_RATE_LIMITED',
     'E_BUG_REPORT_DUPLICATE',
+    'E_BUG_REPORT_SENSITIVE_CONTENT',
     'E_BUG_REPORT_UNAVAILABLE',
     'E_BUG_REPORT_UPSTREAM_ERROR',
     'E_BUG_REPORT_NETWORK',
@@ -720,6 +723,108 @@ const VALID_DRAFT = {
     resolveBugReportErrorMessage('en', 'E_BUG_REPORT_INVALID_INPUT') !== t('en', 'bugReport.err.invalidInput').length + '',
     'placeholder sanity: invalid-input copy is a string, not a computed value',
   )
+}
+
+// ── 6b. copyTextToClipboard ─────────────────────────────────────────────────
+{
+  const hadNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const hadDoc = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const setGlobal = (key, value) =>
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true })
+  const restore = () => {
+    if (hadNav) Object.defineProperty(globalThis, 'navigator', hadNav)
+    else delete globalThis.navigator
+    if (hadDoc) Object.defineProperty(globalThis, 'document', hadDoc)
+    else delete globalThis.document
+  }
+  const makeDoc = (execImpl) => {
+    const state = { appended: null, removed: null, cmd: null }
+    const doc = {
+      body: {
+        appendChild(el) {
+          state.appended = el
+        },
+      },
+      createElement(tagName) {
+        return {
+          tagName,
+          style: {},
+          value: '',
+          readOnly: false,
+          focus() {},
+          select() {},
+          setSelectionRange() {},
+          remove() {
+            state.removed = this
+          },
+        }
+      },
+      execCommand(cmd) {
+        state.cmd = cmd
+        return execImpl(cmd)
+      },
+    }
+    return { doc, state }
+  }
+  try {
+    setGlobal('navigator', {})
+    setGlobal('document', undefined)
+    check((await copyTextToClipboard('')) === false, 'copyTextToClipboard rejects empty text')
+    check((await copyTextToClipboard('some text')) === false, 'copyTextToClipboard returns false when no clipboard API exists')
+
+    let wrote = null
+    setGlobal('navigator', {
+      clipboard: {
+        async writeText(value) {
+          wrote = value
+        },
+      },
+    })
+    check((await copyTextToClipboard('clipboard text')) === true, 'copyTextToClipboard uses navigator.clipboard.writeText when present')
+    check(wrote === 'clipboard text', 'copyTextToClipboard passes the exact text to navigator.clipboard')
+
+    {
+      const { doc, state } = makeDoc(() => true)
+      setGlobal('navigator', {})
+      setGlobal('document', doc)
+      check((await copyTextToClipboard('fallback text')) === true, 'copyTextToClipboard falls back to execCommand when clipboard is missing')
+      check(
+        state.appended &&
+          state.appended.tagName === 'textarea' &&
+          state.appended.value === 'fallback text' &&
+          state.appended.readOnly === true &&
+          state.appended.style.position === 'fixed' &&
+          state.appended.style.opacity === '0',
+        'fallback creates a readOnly offscreen textarea with the text',
+      )
+      check(state.cmd === 'copy', 'fallback invokes document.execCommand("copy")')
+      check(state.removed === state.appended, 'fallback removes the temporary textarea')
+    }
+
+    {
+      const { doc, state } = makeDoc(() => false)
+      setGlobal('navigator', {})
+      setGlobal('document', doc)
+      check((await copyTextToClipboard('denied')) === false, 'copyTextToClipboard returns false when execCommand returns false')
+      check(state.removed === state.appended, 'failed execCommand still cleans up the temporary textarea')
+    }
+
+    {
+      const { doc, state } = makeDoc(() => true)
+      setGlobal('navigator', {
+        clipboard: {
+          async writeText() {
+            throw new Error('denied')
+          },
+        },
+      })
+      setGlobal('document', doc)
+      check((await copyTextToClipboard('thrown')) === true, 'copyTextToClipboard falls back to execCommand when writeText throws')
+      check(state.cmd === 'copy' && state.removed === state.appended, 'writeText-throw fallback copies and cleans up')
+    }
+  } finally {
+    restore()
+  }
 }
 
 // ── 7. source wiring & invariants ──────────────────────────────────────────
@@ -825,6 +930,27 @@ function modalInvariantsOk(src) {
 }
 check(modalInvariantsOk(modalSrc), 'BugReportModal is one controlled modal with the full form/receipt surface')
 check(
+  modalSrc.includes('copyTextToClipboard') &&
+    /if \(ok\) setCopied\(true\)/.test(modalSrc) &&
+    !/navigator\.clipboard\?\.writeText/.test(modalSrc),
+  'BugReportModal copies receipts via copyTextToClipboard and only flips copied on success',
+)
+check(
+  modalSrc.includes('data-ft-bug-report-issue-link="1"') &&
+    /<a\s+data-ft-bug-report-issue-link="1"\s+href=\{receipt\.issueUrl\}\s+target="_blank"\s+rel="noopener noreferrer"/.test(modalSrc),
+  'BugReportModal renders the receipt URL as a direct clickable link',
+)
+check(
+  /webMode \? \(\s*<Button\s+href=\{receipt\.issueUrl\}\s+target="_blank"\s+rel="noopener noreferrer"[\s\S]{0,200}data-ft-bug-report-open-issue="1"/.test(modalSrc) &&
+    modalSrc.includes("isWebRuntime()"),
+  'BugReportModal renders Open Issue as a direct web link in web runtime and native click in Electron',
+)
+check(
+  /E_BUG_REPORT_SENSITIVE_CONTENT/.test(modalSrc) &&
+    /if \(error\.code === 'E_BUG_REPORT_DUPLICATE'\) setClientSubmissionId/.test(modalSrc),
+  'BugReportModal clears E_BUG_REPORT_SENSITIVE_CONTENT on edit and keeps the draft',
+)
+check(
   modalSrc.includes("from './bugReport'") &&
     modalSrc.includes('submitBugReportDraft') &&
     modalSrc.includes('openIssueReceiptUrl'),
@@ -889,6 +1015,14 @@ function shellWiringOk(src) {
   if (!/<BugReportModal\s*\n?\s*open=\{bugReportOpen\}/.test(src)) return false
   return true
 }
+function shellDrawerGateOk(src) {
+  const onOpen = src.slice(src.indexOf('const onOpenBugReport = () => {'), src.indexOf('const onOpenBugReport = () => {') + 200)
+  return (
+    onOpen.includes('setMobileDrawerOpen(false)') &&
+    /mobileWeb && mobileDrawerOpen && !bugReportOpen \?/.test(src)
+  )
+}
+check(shellDrawerGateOk(shellSrc), 'AppShell closes the mobile drawer on OPEN_BUG_REPORT_EVENT and unmounts it while the bug-report modal is open')
 check(shellWiringOk(shellSrc), 'AppShell listens for OPEN_BUG_REPORT_EVENT and mounts exactly one modal')
 check(
   /<BugReportModal\s+open=\{bugReportOpen\}\s+locale=\{settings\.locale\}\s+onClose=\{\(\) => setBugReportOpen\(false\)\}/.test(shellSrc),
@@ -965,6 +1099,13 @@ check(
   )
   check(mutatedShellListener !== shellSrc, 'NEG setup: swapping the event channel changes AppShell.tsx')
   check(!shellWiringOk(mutatedShellListener), 'NEG: a keydown channel makes the AppShell predicate fail')
+
+  const mutatedDrawerGate = shellSrc.replace('mobileWeb && mobileDrawerOpen && !bugReportOpen ?', 'mobileWeb && mobileDrawerOpen ?')
+  check(mutatedDrawerGate !== shellSrc, 'NEG setup: removing !bugReportOpen changes AppShell.tsx')
+  check(!shellDrawerGateOk(mutatedDrawerGate), 'NEG: a drawer gate missing !bugReportOpen makes the predicate fail')
+  const mutatedDrawerClose = shellSrc.replace('      setMobileDrawerOpen(false)\n    }\n    window.addEventListener(OPEN_BUG_REPORT_EVENT, onOpenBugReport)', '    }\n    window.addEventListener(OPEN_BUG_REPORT_EVENT, onOpenBugReport)')
+  check(mutatedDrawerClose !== shellSrc, 'NEG setup: removing setMobileDrawerOpen(false) changes AppShell.tsx')
+  check(!shellDrawerGateOk(mutatedDrawerClose), 'NEG: a missing drawer close in OPEN_BUG_REPORT_EVENT makes the predicate fail')
 
   const mutatedAbout = aboutSrc.replace('onClick={() => openBugReportModal()}', 'onClick={() => window.open(url)}')
   check(mutatedAbout !== aboutSrc, 'NEG setup: reverting the About click changes AboutSection.tsx')

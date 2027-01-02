@@ -1174,7 +1174,7 @@ export default function AppShell(): JSX.Element {
         </Suspense>
       </Layout>
       </Layout>
-      {mobileWeb && mobileDrawerOpen ? (
+      {mobileWeb && mobileDrawerOpen && !bugReportOpen ? (
         <>
           <div className="ft-mobile-drawer-backdrop" onClick={() => setMobileDrawerOpen(false)} />
           <div className="ft-mobile-nav-drawer">
