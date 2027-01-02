@@ -8,7 +8,7 @@ import {
   APP_PRODUCT_NAME,
   OPEN_SOURCE_NOTICES
 } from './openSourceNotices'
-import { openBugReport } from './bugReport'
+import { openBugReportModal } from './bugReport'
 
 const { Title, Paragraph, Text } = Typography
 
@@ -37,7 +37,7 @@ export default function AboutSection(): JSX.Element {
         <Button
           size="small"
           icon={<BugOutlined />}
-          onClick={() => openBugReport({ locale })}
+          onClick={() => openBugReportModal()}
           data-ft-report-bug="about"
         >
           {t(locale, 'nav.reportBug')}

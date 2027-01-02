@@ -1197,6 +1197,30 @@ interface Window {
     }) => Promise<unknown>
     marketInspectRepo: (args: { input: string }) => Promise<unknown>
     marketOpenExternal: (payload: { url: string }) => Promise<unknown>
+    bugReportSubmit: (payload: {
+      title: string
+      steps: string
+      expected: string
+      actual: string
+      confirmPublic: true
+      clientSubmissionId: string
+      locale?: string
+    }) => Promise<
+      | { ok: true; value: { issueNumber: number; issueUrl: string; deduplicated: boolean } }
+      | {
+          ok: false
+          code:
+            | 'E_BUG_REPORT_INVALID_INPUT'
+            | 'E_BUG_REPORT_CONFIRM_REQUIRED'
+            | 'E_BUG_REPORT_RATE_LIMITED'
+            | 'E_BUG_REPORT_DUPLICATE'
+            | 'E_BUG_REPORT_UNAVAILABLE'
+            | 'E_BUG_REPORT_UPSTREAM_ERROR'
+            | 'E_BUG_REPORT_UNTRUSTED_SENDER'
+          message: string
+          retryAfterSec?: number
+        }
+    >
     workshopUpload: (args: {
       kind: 'skill' | 'plugin' | 'bot'
       slug: string

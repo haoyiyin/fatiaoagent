@@ -48,6 +48,8 @@ import { createCompletionChimeListener } from '../chat/completionChime'
 import { isWebRuntime } from '../web/webIpcClient'
 import { useViewportMode } from '../web/useViewportMode'
 import MobileNavBar from '../web/MobileNavBar'
+import { OPEN_BUG_REPORT_EVENT } from './bugReport'
+import { BugReportModal } from './BugReportModal'
 
 const ActivityPage = lazy(() => import('../activity/ActivityPage'))
 const MarketplacePage = lazy(() => import('../marketplace/MarketplacePage'))
@@ -109,6 +111,9 @@ export default function AppShell(): JSX.Element {
   const { isMobile } = useViewportMode()
   const mobileWeb = webMode && isMobile
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false)
+  // ONE in-app bug-report modal for all three entry points (rail, About, error
+  // boundary); they open it by dispatching `OPEN_BUG_REPORT_EVENT` on `window`.
+  const [bugReportOpen, setBugReportOpen] = useState(false)
   // ── #252 multi-bot state ──────────────────────────────────────────────────
   // The registry lives on disk (#248); this hook is the renderer's mirror and
   // `refresh` is what the `bots:changed` push (#255) calls, so a mutation made by
@@ -485,6 +490,19 @@ export default function AppShell(): JSX.Element {
     }
     window.addEventListener(OPEN_PLUGIN_PAGE_EVENT, onOpenPluginPage)
     return () => window.removeEventListener(OPEN_PLUGIN_PAGE_EVENT, onOpenPluginPage)
+  }, [])
+
+  // Every "report a bug" entry point (rail row, About section, error boundary)
+  // dispatches this event instead of opening a browser tab itself, so exactly one
+  // form instance owns the draft. Not a keydown listener: Escape handling stays
+  // owned by the antd Modal and by `overlayEscape`'s single document listener.
+  useEffect(() => {
+    const onOpenBugReport = () => {
+      setBugReportOpen(true)
+      setMobileDrawerOpen(false)
+    }
+    window.addEventListener(OPEN_BUG_REPORT_EVENT, onOpenBugReport)
+    return () => window.removeEventListener(OPEN_BUG_REPORT_EVENT, onOpenBugReport)
   }, [])
 
   /**
@@ -1209,6 +1227,11 @@ export default function AppShell(): JSX.Element {
         </>
       ) : null}
       {createBotOpen ? (<Suspense fallback={null}><CreateBotModal open={createBotOpen} locale={settings.locale} modelOptions={modelOptions} bots={bots} onCancel={() => setCreateBotOpen(false)} onCreated={(bot) => { setCreateBotOpen(false); refreshBots(); dispatch({ type: 'session/setActiveBot', botId: bot.id }); setMainView('chat'); }} /></Suspense>) : null}
+      <BugReportModal
+        open={bugReportOpen}
+        locale={settings.locale}
+        onClose={() => setBugReportOpen(false)}
+      />
       <Modal
         open={Boolean(deleteSessionTarget)}
         destroyOnHidden

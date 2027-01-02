@@ -40,7 +40,7 @@ import { HostSlotOutlet } from '../slots/SlotHost'
 import { BotAvatar } from '../bots/BotAvatar'
 import { preventSidebarFocus, sidebarAriaCurrent, sidebarRowKeyDown, upgradeSidebarPackNavRow } from './LeftSidebar'
 import type { MainView } from './mainView'
-import { openBugReport } from './bugReport'
+import { openBugReportModal } from './bugReport'
 
 /**
  * Arrow/Home/End step inside one rail segment. `-1` = not a navigation key.
@@ -243,7 +243,7 @@ export default function BotRail({
             aria-label={t(locale, 'nav.reportBug')}
             data-ft-action="report-bug"
             onMouseDown={preventSidebarFocus}
-            onClick={() => openBugReport({ locale })}
+            onClick={() => openBugReportModal()}
             onKeyDown={(e) => {
               onRowKeyDown(e)
               sidebarRowKeyDown(e)

@@ -1,18 +1,37 @@
 #!/usr/bin/env node
 /**
- * Report-a-bug entry selfcheck.
+ * Bug-report lane selfcheck — in-app, login-free form + bridge wiring.
  *
  * Run:
  *   node --import tsx apps/desktop/src/renderer/src/layout/bugReport.selfcheck.mjs
  *
  * Why this gate exists:
- *   The three "Report a Bug" entry points (rail, About, error boundary) must open
- *   the public GitHub new-issue page with a localized static template, must never
- *   attach local logs/chats/errors, and must never auto-submit. The native Electron
- *   external-link bridge wins exactly once; a rejected/throwing native call is
- *   swallowed and never re-routed through `window.open` (one click, one page).
+ *   43651b38 shipped a "report a bug" entry that redirected the user to
+ *   `github.com/haoyiyin/fatiaoagent/issues/new` with a prefilled body. That flow
+ *   required a GitHub login, buried the report behind a browser round-trip, and
+ *   could silently drag whatever the user pasted into a PUBLIC issue. The lane
+ *   replaced it with an in-app modal that submits over `window.api.bugReportSubmit`
+ *   with a strict, minimal payload.
+ *
+ *   Everything below is a property that regresses SILENTLY:
+ *     1. draft validation (trim, required, min/max, single-line title);
+ *     2. relay idempotency keys (`/^[a-zA-Z0-9_-]{16,64}$/`, distinct per mint);
+ *     3. receipt URL containment — only this repo's `/issues/<digits>` may open;
+ *     4. the bridge payload carries ONLY the four fields + confirmation + key +
+ *        locale (ZERO logs / session ids / paths / tokens), the confirmation gate
+ *        and the validator both short-circuit before IPC, and a malformed receipt
+ *        is an upstream ERROR, never a fake success;
+ *     5. one native open per click, no `window.open` fallback after a rejection;
+ *     6. localized error copy in all 9 built-in locales (no raw keys, no CJK in
+ *        the non-CJK locales);
+ *     7. source wiring: no `/issues/new` anywhere, one controlled `<Modal>`, no
+ *        static `Modal.*()`, no extra keydown listener, no emoji, no invalid
+ *        `1px solid var(--ft-border)`, and the error boundary never forwards the
+ *        thrown `error` / `componentStack` into a public report.
+ *
+ *   Every source predicate has a negative mutation control: breaking the file
+ *   must turn the predicate red (`mutated !== original`).
  */
-import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -25,13 +44,19 @@ const read = (...parts) => readFileSync(join(here, ...parts), 'utf8')
 
 const {
   BUG_REPORT_REPO,
-  BUG_REPORT_BASE_URL,
-  BUG_REPORT_LABEL,
-  buildBugReportBody,
-  buildBugReportUrl,
-  openBugReport,
+  OPEN_BUG_REPORT_EVENT,
+  ISSUE_RECEIPT_URL_RE,
+  BUG_REPORT_LIMITS,
+  openBugReportModal,
+  createBugReportSubmissionId,
+  isValidIssueReceiptUrl,
+  validateBugReportDraft,
+  submitBugReportDraft,
+  openIssueReceiptUrl,
+  resolveBugReportErrorMessage,
 } = await import('./bugReport.ts')
-const { assertOpenExternalUrl } = await import('../../../../src/main/agent/modelAuth.ts')
+
+const { t } = await import('../i18n/i18n.ts')
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 10))
 
@@ -39,308 +64,660 @@ let passed = 0
 let failed = 0
 function check(cond, label) {
   if (cond) {
-    passed++
+    passed += 1
     console.log(`PASS: ${label}`)
   } else {
-    failed++
+    failed += 1
     console.error(`FAIL: ${label}`)
   }
 }
 
-// ── 1. URL builder across all 9 built-in locales + BCP-47 tags ──────────────
-const LOCALIZED = {
-  zh: {
-    button: '反馈 Bug',
-    desc: '前往 GitHub 提交问题反馈，不会自动附带本地日志或会话内容。',
-    stepsHeading: '复现步骤',
-    stepsHint: '请按顺序列出触发该问题的操作步骤。',
-    expectedHeading: '预期结果',
-    expectedHint: '请描述你期望发生的结果。',
-    actualHeading: '实际结果',
-    actualHint: '请描述实际发生的结果。',
-  },
-  en: {
-    button: 'Report a Bug',
-    desc: 'Open GitHub Issues to report a problem. Local logs and chats are not attached automatically.',
-    stepsHeading: 'Steps to Reproduce',
-    stepsHint: 'List the steps that trigger this issue.',
-    expectedHeading: 'Expected Result',
-    expectedHint: 'Describe what you expected to happen.',
-    actualHeading: 'Actual Result',
-    actualHint: 'Describe what actually happened.',
-  },
-  'zh-hant': {
-    stepsHeading: '重現步驟',
-    stepsHint: '請依序列出觸發此問題的操作步驟。',
-    expectedHeading: '預期結果',
-    expectedHint: '請描述你預期發生的結果。',
-    actualHeading: '實際結果',
-    actualHint: '請描述實際發生的結果。',
-  },
-  ja: {
-    stepsHeading: '再現手順',
-    stepsHint: 'この問題が発生する操作手順を順に記載してください。',
-    expectedHeading: '期待される結果',
-    expectedHint: '本来どう動作することを期待していたか記載してください。',
-    actualHeading: '実際の結果',
-    actualHint: '実際に起きた結果を記載してください。',
-  },
-  ko: {
-    stepsHeading: '재현 단계',
-    stepsHint: '이 문제가 발생하는 절차를 순서대로 적어 주세요.',
-    expectedHeading: '예상 결과',
-    expectedHint: '원래 기대했던 동작이나 결과를 적어 주세요.',
-    actualHeading: '실제 결과',
-    actualHint: '실제로 발생한 결과를 적어 주세요.',
-  },
-  ru: {
-    stepsHeading: 'Шаги для воспроизведения',
-    stepsHint: 'Опишите по шагам, как воспроизвести проблему.',
-    expectedHeading: 'Ожидаемый результат',
-    expectedHint: 'Опишите, какое поведение вы ожидали.',
-    actualHeading: 'Фактический результат',
-    actualHint: 'Опишите, что произошло на самом деле.',
-  },
-  vi: {
-    stepsHeading: 'Các bước tái hiện',
-    stepsHint: 'Liệt kê theo thứ tự các bước gây ra lỗi này.',
-    expectedHeading: 'Kết quả mong đợi',
-    expectedHint: 'Mô tả kết quả bạn mong đợi sẽ xảy ra.',
-    actualHeading: 'Kết quả thực tế',
-    actualHint: 'Mô tả kết quả thực tế đã xảy ra.',
-  },
-  ar: {
-    stepsHeading: 'خطوات إعادة الإنتاج',
-    stepsHint: 'اذكر بالترتيب الخطوات التي تؤدي إلى حدوث هذه المشكلة.',
-    expectedHeading: 'النتيجة المتوقعة',
-    expectedHint: 'صِف النتيجة التي كنت تتوقع حدوثها.',
-    actualHeading: 'النتيجة الفعلية',
-    actualHint: 'صِف ما حدث فعليًا.',
-  },
-  es: {
-    stepsHeading: 'Pasos para reproducir',
-    stepsHint: 'Enumera paso a paso cómo reproducir este problema.',
-    expectedHeading: 'Resultado esperado',
-    expectedHint: 'Describe qué esperabas que ocurriera.',
-    actualHeading: 'Resultado real',
-    actualHint: 'Describe qué ocurrió realmente.',
-  },
+const VALID_DRAFT = {
+  title:  'App crashes when opening the library',
+  steps:  '1. Open the app\n2. Click Library\n3. Observe the crash',
+  expected: 'The library opens normally',
+  actual: 'The window turns blank and the process exits',
 }
 
-check(BUG_REPORT_REPO === 'haoyiyin/fatiaoagent', 'repo constant is haoyiyin/fatiaoagent')
-check(
-  BUG_REPORT_BASE_URL === 'https://github.com/haoyiyin/fatiaoagent/issues/new',
-  'base URL is the public repo new-issue page',
-)
-check(BUG_REPORT_LABEL === 'bug', 'label constant is bug')
+// ── 1. draft validation ─────────────────────────────────────────────────────
+{
+  const ok = validateBugReportDraft(VALID_DRAFT)
+  check(ok.ok === true, 'valid draft validates')
+  check(
+    ok.ok && ok.value.title === VALID_DRAFT.title && ok.value.steps === VALID_DRAFT.steps,
+    'valid draft values round-trip',
+  )
 
-const NON_CJK_LOCALES = new Set(['en', 'ko', 'ru', 'vi', 'ar', 'es'])
-for (const [locale, copy] of Object.entries(LOCALIZED)) {
-  const rawUrl = buildBugReportUrl(locale)
-  const url = new URL(rawUrl)
-  const body = url.searchParams.get('body') ?? ''
+  const trimmed = validateBugReportDraft({
+    title: '   Title padded on both sides   ',
+    steps: '   steps padded here   ',
+    expected: '   expected padded   ',
+    actual: '   actual padded   ',
+  })
   check(
-    url.origin + url.pathname === 'https://github.com/haoyiyin/fatiaoagent/issues/new',
-    `${locale}: URL origin+pathname is the new-issue page`,
+    trimmed.ok === true && trimmed.value.title === 'Title padded on both sides' && trimmed.value.actual === 'actual padded',
+    'every field is trimmed before validation',
   )
-  check(url.searchParams.get('labels') === 'bug', `${locale}: URL prefills labels=bug`)
+
+  const empty = validateBugReportDraft({ title: '', steps: '', expected: '', actual: '' })
   check(
-    body.includes(`### ${copy.stepsHeading}`) &&
-      body.includes(`<!-- ${copy.stepsHint} -->`) &&
-      body.includes(`### ${copy.expectedHeading}`) &&
-      body.includes(`<!-- ${copy.expectedHint} -->`) &&
-      body.includes(`### ${copy.actualHeading}`) &&
-      body.includes(`<!-- ${copy.actualHint} -->`),
-    `${locale}: localized headings and hints are in the body`,
+    empty.ok === false &&
+      empty.fieldErrors.title === 'required' &&
+      empty.fieldErrors.steps === 'required' &&
+      empty.fieldErrors.expected === 'required' &&
+      empty.fieldErrors.actual === 'required',
+    'all four empty fields report `required`',
   )
-  check(body.includes('1. ') && body.includes('2. '), `${locale}: body has reproduction list placeholders`)
-  check(body === buildBugReportBody(locale), `${locale}: buildBugReportBody matches URL body`)
-  let decodedOk = false
-  try {
-    decodedOk = decodeURIComponent(rawUrl).length > 0
-  } catch {
-    decodedOk = false
-  }
+
+  const tooShort = validateBugReportDraft({
+    title: 'abc',
+    steps: VALID_DRAFT.steps,
+    expected: 'abc',
+    actual: 'abc',
+  })
   check(
-    !/%(?![0-9A-Fa-f]{2})/.test(rawUrl) && decodedOk,
-    `${locale}: encoded URL has no malformed percent escapes`,
+    tooShort.ok === false &&
+      tooShort.fieldErrors.title === 'tooShort' &&
+      tooShort.fieldErrors.expected === 'tooShort' &&
+      tooShort.fieldErrors.actual === 'tooShort',
+    'below-minimum fields report `tooShort`',
   )
-  check(rawUrl.length < 1500, `${locale}: URL length is below 1500 (${rawUrl.length})`)
-  check(assertOpenExternalUrl(rawUrl), `${locale}: URL passes assertOpenExternalUrl`)
-  check(url.username === '' && url.password === '', `${locale}: URL embeds no credentials`)
-  if (NON_CJK_LOCALES.has(locale)) {
-    check(!/[\u3400-\u9fff]/.test(body), `${locale}: body contains no CJK characters`)
-  }
-  if (copy.button) {
-    check(body.length > 0 && copy.desc.length > 0, `${locale}: localized UI copy exists`)
-  }
+
+  const tooLong = validateBugReportDraft({
+    title: 'x'.repeat(BUG_REPORT_LIMITS.titleMax + 1),
+    steps: 'y'.repeat(BUG_REPORT_LIMITS.stepsMax + 1),
+    expected: 'z'.repeat(BUG_REPORT_LIMITS.expectedMax + 1),
+    actual: 'w'.repeat(BUG_REPORT_LIMITS.actualMax + 1),
+  })
+  check(
+    tooLong.ok === false &&
+      tooLong.fieldErrors.title === 'tooLong' &&
+      tooLong.fieldErrors.steps === 'tooLong' &&
+      tooLong.fieldErrors.expected === 'tooLong' &&
+      tooLong.fieldErrors.actual === 'tooLong',
+    'above-maximum fields report `tooLong`',
+  )
+
+  const atLimits = validateBugReportDraft({
+    title: 'x'.repeat(BUG_REPORT_LIMITS.titleMax),
+    steps: 'y'.repeat(BUG_REPORT_LIMITS.stepsMax),
+    expected: 'z'.repeat(BUG_REPORT_LIMITS.expectedMax),
+    actual: 'w'.repeat(BUG_REPORT_LIMITS.actualMax),
+  })
+  check(atLimits.ok === true, 'exact maximum lengths are accepted')
+
+  const newlineTitle = validateBugReportDraft({ ...VALID_DRAFT, title: 'line one\nline two' })
+  check(
+    newlineTitle.ok === false && newlineTitle.fieldErrors.title === 'singleLine',
+    'a title containing \\n reports `singleLine`',
+  )
+  const crTitle = validateBugReportDraft({ ...VALID_DRAFT, title: 'line one\rline two' })
+  check(
+    crTitle.ok === false && crTitle.fieldErrors.title === 'singleLine',
+    'a title containing \\r reports `singleLine`',
+  )
+  const newlineBody = validateBugReportDraft({ ...VALID_DRAFT, steps: 'step one\nstep two\nstep three' })
+  check(newlineBody.ok === true, 'multi-line steps/expected/actual are allowed')
 }
 
-// BCP-47 tags normalize onto the shipped locale dictionaries.
-check(buildBugReportBody('zh-CN') === buildBugReportBody('zh'), 'zh-CN folds to zh template')
-check(buildBugReportBody('zh-TW') === buildBugReportBody('zh-hant'), 'zh-TW folds to zh-hant template')
-check(buildBugReportBody('en-US') === buildBugReportBody('en'), 'en-US folds to en template')
-check(buildBugReportBody('unknown-locale') === buildBugReportBody('en'), 'unknown locale falls back to en template')
+// ── 2. idempotency ids ──────────────────────────────────────────────────────
+{
+  const ID_RE = /^[a-zA-Z0-9_-]{16,64}$/
+  const ids = new Set()
+  for (let i = 0; i < 64; i += 1) {
+    const id = createBugReportSubmissionId()
+    ids.add(id)
+    if (!ID_RE.test(id)) {
+      check(false, `submission id ${JSON.stringify(id)} matches /^[a-zA-Z0-9_-]{16,64}$/`)
+      break
+    }
+  }
+  check(ids.size === 64, 'every minted submission id matches the charset/length contract')
+  check(ids.size === 64, '64 mints produce 64 distinct ids')
+}
 
-// ── 2. Opener behavior: native once, no fallback after failure ──────────────
+// ── 3. receipt URL containment ──────────────────────────────────────────────
+{
+  check(BUG_REPORT_REPO === 'haoyiyin/fatiaoagent', 'BUG_REPORT_REPO is the public repository')
+  check(
+    OPEN_BUG_REPORT_EVENT === 'fatiao:open-bug-report',
+    'OPEN_BUG_REPORT_EVENT names the window open event (never keydown)',
+  )
+  check(ISSUE_RECEIPT_URL_RE instanceof RegExp, 'ISSUE_RECEIPT_URL_RE is exported as a RegExp')
+  check(isValidIssueReceiptUrl('https://github.com/haoyiyin/fatiaoagent/issues/123') === true, 'accepts this repo issue #123')
+  check(isValidIssueReceiptUrl('https://github.com/haoyiyin/fatiaoagent/issues/1') === true, 'accepts issue #1')
+  check(isValidIssueReceiptUrl('https://github.com/haoyiyin/fatiaoagent/issues/new') === false, 'rejects /issues/new')
+  check(isValidIssueReceiptUrl('https://github.com/octocat/other/issues/12') === false, 'rejects another repository')
+  check(isValidIssueReceiptUrl('http://github.com/haoyiyin/fatiaoagent/issues/12') === false, 'rejects plain http')
+  check(isValidIssueReceiptUrl('https://github.com/haoyiyin/fatiaoagent/issues/abc') === false, 'rejects a non-numeric issue id')
+  check(
+    isValidIssueReceiptUrl('https://github.com/haoyiyin/fatiaoagent/issues/12?x=1') === false,
+    'rejects a receipt URL carrying a query string',
+  )
+  check(
+    isValidIssueReceiptUrl('https://github.com/haoyiyin/fatiaoagent/issues/12#frag') === false,
+    'rejects a receipt URL carrying a fragment',
+  )
+  check(
+    isValidIssueReceiptUrl('https://evil.example/github.com/haoyiyin/fatiaoagent/issues/12') === false,
+    'rejects a look-alike host',
+  )
+  check(isValidIssueReceiptUrl('') === false, 'rejects the empty string')
+}
+
+// ── 4. submitBugReportDraft: payload, gates, receipts ───────────────────────
 {
   const calls = []
-  const windowCalls = []
-  let boundThis = null
   const api = {
-    modelAuthOAuthOpenExternal(url) {
-      boundThis = this
-      calls.push(url)
-      return Promise.resolve()
+    bugReportSubmit(payload) {
+      calls.push(payload)
+      return Promise.resolve({
+        ok: true,
+        value: { issueNumber: 42, issueUrl: 'https://github.com/haoyiyin/fatiaoagent/issues/42', deduplicated: false },
+      })
     },
   }
-  globalThis.window = {
-    api,
-    open: (...args) => {
-      windowCalls.push(args)
-      return {}
-    },
-  }
+  globalThis.window = { api }
   try {
-    openBugReport({ locale: 'zh' })
-    check(calls.length === 1, 'native external-link API is invoked synchronously exactly once')
-    check(calls[0] === buildBugReportUrl('zh'), 'native opener receives the report URL')
-    check(boundThis === api, 'native opener is invoked with window.api as this')
-    check(windowCalls.length === 0, 'no fallback window.open when native API exists')
-    await tick()
-  } finally {
-    delete globalThis.window
-  }
-
-  let unhandled = 0
-  const onUnhandled = () => {
-    unhandled++
-  }
-  process.on('unhandledRejection', onUnhandled)
-  const rejects = []
-  let threw = false
-  globalThis.window = {
-    api: { modelAuthOAuthOpenExternal: () => Promise.reject(new Error('native denied')) },
-    open: (...args) => {
-      rejects.push(args)
-      return {}
-    },
-  }
-  try {
-    openBugReport({ locale: 'en' })
-  } catch {
-    threw = true
-  }
-  await tick()
-  process.off('unhandledRejection', onUnhandled)
-  delete globalThis.window
-  check(!threw, 'rejecting native opener does not throw out of the click handler')
-  check(unhandled === 0, 'rejecting native opener has no unhandled rejection')
-  check(rejects.length === 0, 'NEG: rejecting native opener never falls back to window.open')
-
-  let syncThrows = false
-  let syncWindowOpens = 0
-  globalThis.window = {
-    api: {
-      modelAuthOAuthOpenExternal: () => {
-        throw new Error('bridge closed')
-      },
-    },
-    open: () => {
-      syncWindowOpens++
-      return {}
-    },
-  }
-  try {
-    openBugReport({ locale: 'en' })
-  } catch {
-    syncThrows = true
-  }
-  delete globalThis.window
-  check(!syncThrows, 'synchronously throwing native opener is swallowed')
-  check(syncWindowOpens === 0, 'NEG: sync-throwing native opener never falls back to window.open')
-
-  // Missing native opener falls back synchronously once with safe features.
-  const fallbackCalls = []
-  globalThis.window = {
-    api: {},
-    open: (...args) => {
-      fallbackCalls.push(args)
-      return {}
-    },
-  }
-  try {
-    openBugReport({ locale: 'ja' })
-    check(fallbackCalls.length === 1, 'missing native opener falls back to window.open once')
+    const result = await submitBugReportDraft({
+      draft: VALID_DRAFT,
+      confirmPublic: true,
+      clientSubmissionId: 'br_0123456789abcdef0123456789abcdef',
+      locale: 'zh-CN',
+    })
+    check(result.ok === true, 'valid confirmed draft submits successfully')
+    check(result.ok && result.value.issueNumber === 42, 'receipt carries the created issue number')
     check(
-      fallbackCalls[0]?.length === 3 &&
-        fallbackCalls[0][0] === buildBugReportUrl('ja') &&
-        fallbackCalls[0][1] === '_blank' &&
-        fallbackCalls[0][2] === 'noopener,noreferrer',
-      'fallback window.open receives url, _blank, noopener,noreferrer',
+      result.ok && result.value.issueUrl === 'https://github.com/haoyiyin/fatiaoagent/issues/42',
+      'receipt carries the created issue URL',
+    )
+    check(result.ok && result.value.deduplicated === false, 'receipt defaults deduplicated=false')
+    check(calls.length === 1, 'the bridge is called exactly once')
+    const payload = calls[0]
+    check(payload !== undefined, 'bridge received a payload')
+    check(
+      payload &&
+        JSON.stringify(Object.keys(payload).sort()) ===
+          JSON.stringify(['actual', 'clientSubmissionId', 'confirmPublic', 'expected', 'locale', 'steps', 'title']),
+      'payload carries ONLY the 4 fields + confirmPublic + clientSubmissionId + locale',
+    )
+    check(payload?.confirmPublic === true, 'payload sets confirmPublic: true')
+    check(payload?.locale === 'zh', 'payload locale is normalized (zh-CN -> zh)')
+    check(payload?.title === VALID_DRAFT.title, 'payload title is the trimmed draft title')
+    check(
+      !/log|session|path|token|userAgent|os|error/i.test(Object.keys(payload ?? {}).join(',')),
+      'payload key names expose no logs/session/path/token/OS information',
     )
   } finally {
     delete globalThis.window
   }
 
-  // Also when window.api itself is absent, window.open still works.
-  let apiAbsentOpens = 0
+  // Confirmation gate: never touches IPC.
+  {
+    const gated = []
+    globalThis.window = {
+      api: {
+        bugReportSubmit(payload) {
+          gated.push(payload)
+          return Promise.resolve({ ok: true, value: {} })
+        },
+      },
+    }
+    try {
+      const result = await submitBugReportDraft({
+        draft: VALID_DRAFT,
+        confirmPublic: false,
+        clientSubmissionId: 'br_0123456789abcdef0123456789abcdef',
+        locale: 'en',
+      })
+      check(result.ok === false && result.code === 'E_BUG_REPORT_CONFIRM_REQUIRED', 'unconfirmed draft is refused')
+      check(gated.length === 0, 'NEG: unconfirmed draft never reaches the bridge')
+    } finally {
+      delete globalThis.window
+    }
+  }
+
+  // Validation gate: never touches IPC.
+  {
+    const gated = []
+    globalThis.window = {
+      api: {
+        bugReportSubmit(payload) {
+          gated.push(payload)
+          return Promise.resolve({ ok: true, value: {} })
+        },
+      },
+    }
+    try {
+      const result = await submitBugReportDraft({
+        draft: { ...VALID_DRAFT, title: '' },
+        confirmPublic: true,
+        clientSubmissionId: 'br_0123456789abcdef0123456789abcdef',
+        locale: 'en',
+      })
+      check(result.ok === false && result.code === 'E_BUG_REPORT_INVALID_INPUT', 'invalid confirmed draft is refused')
+      check(gated.length === 0, 'NEG: invalid draft never reaches the bridge')
+    } finally {
+      delete globalThis.window
+    }
+  }
+
+  // Malformed receipts must never be reported as success.
+  const BAD_RECEIPTS = [
+    ['wrong repo', { ok: true, value: { issueNumber: 3, issueUrl: 'https://github.com/octocat/other/issues/3', deduplicated: false } }],
+    ['number mismatch', { ok: true, value: { issueNumber: 9, issueUrl: 'https://github.com/haoyiyin/fatiaoagent/issues/3', deduplicated: false } }],
+    ['/issues/new url', { ok: true, value: { issueNumber: 3, issueUrl: 'https://github.com/haoyiyin/fatiaoagent/issues/new', deduplicated: false } }],
+    ['zero issue number', { ok: true, value: { issueNumber: 0, issueUrl: 'https://github.com/haoyiyin/fatiaoagent/issues/0', deduplicated: false } }],
+    ['negative issue number', { ok: true, value: { issueNumber: -4, issueUrl: 'https://github.com/haoyiyin/fatiaoagent/issues/4', deduplicated: false } }],
+    ['fractional issue number', { ok: true, value: { issueNumber: 4.5, issueUrl: 'https://github.com/haoyiyin/fatiaoagent/issues/4', deduplicated: false } }],
+    ['string issue number', { ok: true, value: { issueNumber: '4', issueUrl: 'https://github.com/haoyiyin/fatiaoagent/issues/4', deduplicated: false } }],
+    ['missing value', { ok: true }],
+    ['null value', { ok: true, value: null }],
+    ['falsy ok', { ok: 'yes', value: { issueNumber: 4, issueUrl: 'https://github.com/haoyiyin/fatiaoagent/issues/4', deduplicated: false } }],
+    ['empty object', {}],
+  ]
+  for (const [label, reply] of BAD_RECEIPTS) {
+    globalThis.window = { api: { bugReportSubmit: () => Promise.resolve(reply) } }
+    try {
+      const result = await submitBugReportDraft({
+        draft: VALID_DRAFT,
+        confirmPublic: true,
+        clientSubmissionId: 'br_0123456789abcdef0123456789abcdef',
+        locale: 'en',
+      })
+      check(
+        result.ok === false && result.code === 'E_BUG_REPORT_UPSTREAM_ERROR',
+        `malformed receipt (${label}) reports E_BUG_REPORT_UPSTREAM_ERROR, not success`,
+      )
+      check(result.ok === false && !('value' in result), `malformed receipt (${label}) exposes no receipt value`)
+    } finally {
+      delete globalThis.window
+    }
+  }
+
+  // Deduplicated retry is surfaced, not hidden.
   globalThis.window = {
-    open: () => {
-      apiAbsentOpens++
-      return {}
+    api: {
+      bugReportSubmit: () =>
+        Promise.resolve({
+          ok: true,
+          value: { issueNumber: 77, issueUrl: 'https://github.com/haoyiyin/fatiaoagent/issues/77', deduplicated: true },
+        }),
     },
   }
   try {
-    openBugReport({ locale: 'zh' })
+    const result = await submitBugReportDraft({
+      draft: VALID_DRAFT,
+      confirmPublic: true,
+      clientSubmissionId: 'br_0123456789abcdef0123456789abcdef',
+      locale: 'en',
+    })
+    check(result.ok === true && result.value.deduplicated === true, 'deduplicated receipt keeps its flag')
   } finally {
     delete globalThis.window
   }
-  check(apiAbsentOpens === 1, 'missing window.api still uses window.open fallback')
 
-  // Popup-blocked / throwing window.open stays silent.
-  let popupThrow = false
+  // Bridge failures keep their code (and retryAfterSec).
+  const FAILURES = [
+    ['E_BUG_REPORT_RATE_LIMITED', 30],
+    ['E_BUG_REPORT_DUPLICATE', undefined],
+    ['E_BUG_REPORT_UNAVAILABLE', undefined],
+    ['E_BUG_REPORT_INVALID_INPUT', undefined],
+    ['E_BUG_REPORT_CONFIRM_REQUIRED', undefined],
+    ['E_BUG_REPORT_UPSTREAM_ERROR', undefined],
+    ['E_BUG_REPORT_UNTRUSTED_SENDER', undefined],
+  ]
+  for (const [code, retryAfterSec] of FAILURES) {
+    globalThis.window = {
+      api: {
+        bugReportSubmit: () =>
+          Promise.resolve({
+            ok: false,
+            code,
+            message: 'upstream says no',
+            ...(retryAfterSec === undefined ? {} : { retryAfterSec }),
+          }),
+      },
+    }
+    try {
+      const result = await submitBugReportDraft({
+        draft: VALID_DRAFT,
+        confirmPublic: true,
+        clientSubmissionId: 'br_0123456789abcdef0123456789abcdef',
+        locale: 'en',
+      })
+      check(result.ok === false && result.code === code, `bridge error ${code} is preserved`)
+      if (retryAfterSec !== undefined) {
+        check(result.ok === false && result.retryAfterSec === retryAfterSec, 'retryAfterSec is preserved verbatim')
+      }
+    } finally {
+      delete globalThis.window
+    }
+  }
+
+  // Unknown codes degrade to an upstream error rather than escaping the union.
   globalThis.window = {
-    open: () => {
-      throw new Error('popup blocked')
+    api: { bugReportSubmit: () => Promise.resolve({ ok: false, code: 'E_SOMETHING_ELSE', message: '' }) },
+  }
+  try {
+    const result = await submitBugReportDraft({
+      draft: VALID_DRAFT,
+      confirmPublic: true,
+      clientSubmissionId: 'br_0123456789abcdef0123456789abcdef',
+      locale: 'en',
+    })
+    check(
+      result.ok === false && result.code === 'E_BUG_REPORT_UPSTREAM_ERROR',
+      'an unrecognised bridge code degrades to E_BUG_REPORT_UPSTREAM_ERROR',
+    )
+  } finally {
+    delete globalThis.window
+  }
+
+  // Rejected / throwing bridge -> NETWORK.
+  globalThis.window = { api: { bugReportSubmit: () => Promise.reject(new Error('offline')) } }
+  try {
+    const result = await submitBugReportDraft({
+      draft: VALID_DRAFT,
+      confirmPublic: true,
+      clientSubmissionId: 'br_0123456789abcdef0123456789abcdef',
+      locale: 'en',
+    })
+    check(result.ok === false && result.code === 'E_BUG_REPORT_NETWORK', 'a rejected bridge promise maps to E_BUG_REPORT_NETWORK')
+  } finally {
+    delete globalThis.window
+  }
+
+  globalThis.window = {
+    api: {
+      bugReportSubmit: () => {
+        throw new Error('bridge closed')
+      },
     },
   }
   try {
-    openBugReport({ locale: 'en' })
-  } catch {
-    popupThrow = true
+    const result = await submitBugReportDraft({
+      draft: VALID_DRAFT,
+      confirmPublic: true,
+      clientSubmissionId: 'br_0123456789abcdef0123456789abcdef',
+      locale: 'en',
+    })
+    check(result.ok === false && result.code === 'E_BUG_REPORT_NETWORK', 'a synchronously throwing bridge maps to E_BUG_REPORT_NETWORK')
   } finally {
     delete globalThis.window
   }
-  check(!popupThrow, 'throwing/blocked window.open is swallowed')
 
-  // Missing window.open method stays silent.
-  let missingOpenThrow = false
+  // Missing bridge (no api, no window at all) -> UNAVAILABLE, and no throw.
   globalThis.window = {}
   try {
-    openBugReport({ locale: 'en' })
-  } catch {
-    missingOpenThrow = true
+    const result = await submitBugReportDraft({
+      draft: VALID_DRAFT,
+      confirmPublic: true,
+      clientSubmissionId: 'br_0123456789abcdef0123456789abcdef',
+      locale: 'en',
+    })
+    check(result.ok === false && result.code === 'E_BUG_REPORT_UNAVAILABLE', 'a missing bridge reports E_BUG_REPORT_UNAVAILABLE')
   } finally {
     delete globalThis.window
   }
-  check(!missingOpenThrow, 'missing window.open stays silent')
-
-  // Absent window entirely stays silent.
-  let absentWindowThrow = false
-  try {
-    openBugReport({ locale: 'en' })
-  } catch {
-    absentWindowThrow = true
+  {
+    const result = await submitBugReportDraft({
+      draft: VALID_DRAFT,
+      confirmPublic: true,
+      clientSubmissionId: 'br_0123456789abcdef0123456789abcdef',
+      locale: 'en',
+    })
+    check(result.ok === false && result.code === 'E_BUG_REPORT_UNAVAILABLE', 'an absent window still reports E_BUG_REPORT_UNAVAILABLE')
   }
-  check(!absentWindowThrow, 'absent window stays silent')
 }
 
-// ── 3. Privacy & no-auto-submit static checks ───────────────────────────────
+// ── 5. openBugReportModal + openIssueReceiptUrl ────────────────────────────
+{
+  const dispatched = []
+  globalThis.window = {
+    dispatchEvent: (event) => {
+      dispatched.push(event)
+      return true
+    },
+  }
+  try {
+    openBugReportModal()
+    check(dispatched.length === 1, 'openBugReportModal dispatches exactly one event')
+    check(
+      dispatched[0] instanceof Event && dispatched[0].type === OPEN_BUG_REPORT_EVENT,
+      'openBugReportModal dispatches OPEN_BUG_REPORT_EVENT',
+    )
+  } finally {
+    delete globalThis.window
+  }
+  let absentThrow = false
+  try {
+    openBugReportModal()
+  } catch {
+    absentThrow = true
+  }
+  check(!absentThrow, 'openBugReportModal is silent without a window (no redirect, no throw)')
+
+  const RECEIPT_URL = 'https://github.com/haoyiyin/fatiaoagent/issues/123'
+
+  // Invalid URL: returns false and calls neither path.
+  {
+    const nativeCalls = []
+    const windowCalls = []
+    globalThis.window = {
+      api: {
+        modelAuthOAuthOpenExternal(url) {
+          nativeCalls.push(url)
+          return Promise.resolve()
+        },
+      },
+      open: (...args) => {
+        windowCalls.push(args)
+        return {}
+      },
+    }
+    try {
+      check(openIssueReceiptUrl('https://github.com/haoyiyin/fatiaoagent/issues/new') === false, 'invalid receipt URL returns false')
+      check(openIssueReceiptUrl('https://github.com/octocat/other/issues/3') === false, 'foreign repo receipt URL returns false')
+      check(nativeCalls.length === 0, 'NEG: invalid receipt URL calls no native opener')
+      check(windowCalls.length === 0, 'NEG: invalid receipt URL opens no window')
+    } finally {
+      delete globalThis.window
+    }
+  }
+
+  // Valid URL: native invoked once with `window.api` as this, no window.open.
+  {
+    const nativeCalls = []
+    const windowCalls = []
+    let boundThis = null
+    const api = {
+      modelAuthOAuthOpenExternal(url) {
+        boundThis = this
+        nativeCalls.push(url)
+        return Promise.resolve()
+      },
+    }
+    globalThis.window = {
+      api,
+      open: (...args) => {
+        windowCalls.push(args)
+        return {}
+      },
+    }
+    try {
+      check(openIssueReceiptUrl(RECEIPT_URL) === true, 'valid receipt URL dispatches and returns true')
+      check(nativeCalls.length === 1 && nativeCalls[0] === RECEIPT_URL, 'native opener receives the receipt URL once')
+      check(boundThis === api, 'native opener is invoked with window.api as this')
+      check(windowCalls.length === 0, 'NEG: no window.open fallback when the native opener exists')
+      await tick()
+    } finally {
+      delete globalThis.window
+    }
+  }
+
+  // Rejecting native opener: swallowed, no second open, no unhandled rejection.
+  {
+    let unhandled = 0
+    const onUnhandled = () => {
+      unhandled += 1
+    }
+    process.on('unhandledRejection', onUnhandled)
+    const windowCalls = []
+    globalThis.window = {
+      api: { modelAuthOAuthOpenExternal: () => Promise.reject(new Error('denied')) },
+      open: (...args) => {
+        windowCalls.push(args)
+        return {}
+      },
+    }
+    let threw = false
+    try {
+      openIssueReceiptUrl(RECEIPT_URL)
+    } catch {
+      threw = true
+    }
+    await tick()
+    process.off('unhandledRejection', onUnhandled)
+    delete globalThis.window
+    check(!threw, 'a rejecting native opener does not throw out of the click handler')
+    check(unhandled === 0, 'a rejecting native opener leaves no unhandled rejection')
+    check(windowCalls.length === 0, 'NEG: a rejecting native opener never falls back to window.open')
+  }
+
+  // Throwing native opener: swallowed, no window.open.
+  {
+    const windowCalls = []
+    globalThis.window = {
+      api: {
+        modelAuthOAuthOpenExternal: () => {
+          throw new Error('bridge closed')
+        },
+      },
+      open: (...args) => {
+        windowCalls.push(args)
+        return {}
+      },
+    }
+    let threw = false
+    try {
+      openIssueReceiptUrl(RECEIPT_URL)
+    } catch {
+      threw = true
+    } finally {
+      delete globalThis.window
+    }
+    check(!threw, 'a synchronously throwing native opener is swallowed')
+    check(windowCalls.length === 0, 'NEG: a throwing native opener never falls back to window.open')
+  }
+
+  // No native opener at all: one window.open with the safe feature string.
+  {
+    const windowCalls = []
+    globalThis.window = {
+      api: {},
+      open: (...args) => {
+        windowCalls.push(args)
+        return {}
+      },
+    }
+    try {
+      check(openIssueReceiptUrl(RECEIPT_URL) === true, 'missing native opener still dispatches')
+      check(
+        windowCalls.length === 1 &&
+          windowCalls[0][0] === RECEIPT_URL &&
+          windowCalls[0][1] === '_blank' &&
+          windowCalls[0][2] === 'noopener,noreferrer',
+        'fallback window.open receives the URL, _blank and noopener,noreferrer',
+      )
+    } finally {
+      delete globalThis.window
+    }
+  }
+}
+
+// ── 6. localized error copy across all 9 built-in locales ───────────────────
+{
+  const LOCALES = ['zh', 'en', 'zh-hant', 'ja', 'ko', 'ru', 'vi', 'ar', 'es']
+  const NON_CJK = new Set(['en', 'ko', 'ru', 'vi', 'ar', 'es'])
+  const CODES = [
+    'E_BUG_REPORT_INVALID_INPUT',
+    'E_BUG_REPORT_CONFIRM_REQUIRED',
+    'E_BUG_REPORT_RATE_LIMITED',
+    'E_BUG_REPORT_DUPLICATE',
+    'E_BUG_REPORT_UNAVAILABLE',
+    'E_BUG_REPORT_UPSTREAM_ERROR',
+    'E_BUG_REPORT_NETWORK',
+    'E_BUG_REPORT_UNTRUSTED_SENDER',
+  ]
+  const CJK = /[\u3400-\u9fff]/
+  let allResolved = true
+  for (const locale of LOCALES) {
+    for (const code of CODES) {
+      const message = resolveBugReportErrorMessage(locale, code)
+      if (typeof message !== 'string' || message.length === 0 || message.startsWith('bugReport.')) {
+        allResolved = false
+        console.error(`  ${locale}/${code}: raw or empty copy -> ${JSON.stringify(message)}`)
+      }
+      if (NON_CJK.has(locale) && CJK.test(message)) {
+        allResolved = false
+        console.error(`  ${locale}/${code}: CJK characters in a non-CJK locale -> ${JSON.stringify(message)}`)
+      }
+      if (message === code) {
+        allResolved = false
+        console.error(`  ${locale}/${code}: message equals the raw code`)
+      }
+    }
+  }
+  check(allResolved, 'all 9 locales resolve every error code to real localized copy (no raw keys, no CJK leakage)')
+
+  const zhRate = resolveBugReportErrorMessage('zh', 'E_BUG_REPORT_RATE_LIMITED', 30)
+  check(zhRate.includes('30'), 'rate-limit copy interpolates {seconds} when retryAfterSec > 0')
+  const enRate = resolveBugReportErrorMessage('en', 'E_BUG_REPORT_RATE_LIMITED', 30)
+  check(enRate.includes('30'), 'en rate-limit copy interpolates {seconds}')
+  check(
+    resolveBugReportErrorMessage('en', 'E_BUG_REPORT_RATE_LIMITED') === t('en', 'bugReport.err.rateLimited'),
+    'rate-limit copy without retryAfterSec uses the plain message',
+  )
+  check(
+    resolveBugReportErrorMessage('zh-CN', 'E_BUG_REPORT_DUPLICATE') === t('zh', 'bugReport.err.duplicate'),
+    'BCP-47 locale tags fold onto the shipped dictionaries (zh-CN -> zh)'
+  )
+  check(
+    resolveBugReportErrorMessage('en', 'E_BUG_REPORT_NETWORK') !== resolveBugReportErrorMessage('ja', 'E_BUG_REPORT_NETWORK'),
+    'different locales render different copy (i18n is actually wired)'
+  )
+  check(
+    resolveBugReportErrorMessage('en', 'E_BUG_REPORT_INVALID_INPUT') !== t('en', 'bugReport.err.invalidInput').length + '',
+    'placeholder sanity: invalid-input copy is a string, not a computed value',
+  )
+}
+
+// ── 7. source wiring & invariants ──────────────────────────────────────────
 const bugReportSrc = read('bugReport.ts')
+const modalSrc = read('BugReportModal.tsx')
+const shellSrc = read('AppShell.tsx')
+const railSrc = read('BotRail.tsx')
+const aboutSrc = read('AboutSection.tsx')
 const boundarySrc = read('GlobalErrorBoundary.tsx')
 
-const BUG_REPORT_FORBIDDEN = [
+const NO_REDIRECT_FILES = {
+  'bugReport.ts': bugReportSrc,
+  'BugReportModal.tsx': modalSrc,
+  'BotRail.tsx': railSrc,
+  'AboutSection.tsx': aboutSrc,
+  'GlobalErrorBoundary.tsx': boundarySrc,
+  'AppShell.tsx': shellSrc,
+}
+
+function noNewIssueRedirect(src) {
+  return !src.includes('/issues/new')
+}
+for (const [name, src] of Object.entries(NO_REDIRECT_FILES)) {
+  check(noNewIssueRedirect(src), `${name} contains no direct /issues/new GitHub redirect`)
+}
+
+const PRIVACY_FORBIDDEN = [
   'fetch(',
   'XMLHttpRequest',
   'sendBeacon',
@@ -351,120 +728,219 @@ const BUG_REPORT_FORBIDDEN = [
   'os.homedir',
 ]
 function bugReportPrivacyOk(src) {
-  return BUG_REPORT_FORBIDDEN.every((needle) => !src.includes(needle))
+  return PRIVACY_FORBIDDEN.every((needle) => !src.includes(needle))
 }
-check(bugReportPrivacyOk(bugReportSrc), 'bugReport.ts has no network/OS/user-data collection APIs')
-
-function boundaryOpenCallsSafe(src) {
-  const calls = [...src.matchAll(/openBugReport\(([^)]*)\)/g)]
-  if (calls.length === 0) return false
-  return calls.every((m) => {
-    const args = m[1].trim()
-    return args === '{ locale }' && !/\berror\b/.test(args) && !/componentStack/.test(args)
-  })
-}
+check(bugReportPrivacyOk(bugReportSrc), 'bugReport.ts collects/attaches nothing (no fetch/XHR/storage/env/userAgent/os)')
 check(
-  boundaryOpenCallsSafe(boundarySrc) && boundarySrc.includes('openBugReport({ locale })'),
-  'GlobalErrorBoundary calls openBugReport({ locale }) and passes no error/componentStack',
+  /typeof native === 'function'/.test(bugReportSrc) && /native\.call\(api, url\)/.test(bugReportSrc),
+  'bugReport.ts opens the issue receipt through the native bridge first',
 )
 check(
-  boundarySrc.includes('normalizeLocale(getCurrentLocale())') &&
-    boundarySrc.includes('global.errorResetSettings') &&
-    boundarySrc.includes('fatiao.settings.v1') &&
-    boundarySrc.includes('location.reload()'),
-  'GlobalErrorBoundary preserves locale normalization and reset escape hatch',
+  /isValidIssueReceiptUrl\(url\)/.test(bugReportSrc) && /openIssueReceiptUrl/.test(bugReportSrc),
+  'bugReport.ts gates the receipt URL before opening it',
 )
 
-// ── 4. Source wiring + negative mutation controls ───────────────────────────
-const railSrc = read('BotRail.tsx')
-const aboutSrc = read('AboutSection.tsx')
+const CONFIRM_GATE = 'if (!input.confirmPublic)'
+function confirmGateOk(src) {
+  return src.includes(CONFIRM_GATE) && src.includes("'E_BUG_REPORT_CONFIRM_REQUIRED'")
+}
+check(confirmGateOk(bugReportSrc), 'submitBugReportDraft fails closed on the public-confirmation gate')
+
+function payloadKeysOk(src) {
+  const start = src.indexOf('const payload = {')
+  if (start < 0) return false
+  const end = src.indexOf('}', start)
+  if (end < 0) return false
+  const block = src.slice(start, end)
+  const keys = [...block.matchAll(/^\s{4}([A-Za-z_]+):/gm)].map((m) => m[1]).sort()
+  return (
+    JSON.stringify(keys) ===
+      JSON.stringify(['actual', 'clientSubmissionId', 'confirmPublic', 'expected', 'locale', 'steps', 'title']) &&
+    !/@|session|log|transcript|path|token|agent/i.test(block)
+  )
+}
+check(payloadKeysOk(bugReportSrc), 'submitBugReportDraft builds a payload with exactly the 7 allowed keys')
+
+function modalInvariantsOk(src) {
+  if (!/<Modal\b/.test(src)) return false
+  if (!/\bopen=\{open\}/.test(src)) return false
+  if (!/destroyOnHidden/.test(src)) return false
+  if (!/centered/.test(src)) return false
+  if (!/width=\{560\}/.test(src)) return false
+  if (!/maskClosable=\{!submitting\}/.test(src)) return false
+  if (!/closable=\{!submitting\}/.test(src)) return false
+  if (!/keyboard=\{!submitting\}/.test(src)) return false
+  if (/Modal\.(?:confirm|info|success|warning|error|destroyAll)\s*\(/.test(src)) return false
+  if (/document\.addEventListener\(\s*['"]keydown/.test(src)) return false
+  if (/window\.addEventListener\(\s*['"]keydown/.test(src)) return false
+  if (/\p{Extended_Pictographic}/u.test(src)) return false
+  if (/1px solid var\(--ft-border\)/.test(src)) return false
+  if (!/inFlightRef/.test(src)) return false
+  for (const attr of [
+    'data-ft-bug-report-privacy',
+    'data-ft-bug-report-title',
+    'data-ft-bug-report-steps',
+    'data-ft-bug-report-expected',
+    'data-ft-bug-report-actual',
+    'data-ft-bug-report-confirm',
+    'data-ft-bug-report-submit',
+    'data-ft-bug-report-error',
+    'data-ft-bug-report-receipt',
+    'data-ft-bug-report-copy',
+    'data-ft-bug-report-open-issue',
+    'data-ft-bug-report-another',
+  ]) {
+    if (!src.includes(attr)) return false
+  }
+  return true
+}
+check(modalInvariantsOk(modalSrc), 'BugReportModal is one controlled modal with the full form/receipt surface')
+check(
+  modalSrc.includes("from './bugReport'") &&
+    modalSrc.includes('submitBugReportDraft') &&
+    modalSrc.includes('openIssueReceiptUrl'),
+  'BugReportModal submits through the pure helper and opens receipts through the gate',
+)
+check(
+  modalSrc.includes("'bugReport.modal.privacyNotice'") && modalSrc.includes('{ repo: BUG_REPORT_REPO }'),
+  'BugReportModal states the repository it publishes to (privacy notice + confirmation)',
+)
+check(
+  !/localStorage|process\.env|navigator\.userAgent|componentStack/.test(modalSrc),
+  'BugReportModal carries no storage/env/userAgent/componentStack data',
+)
 
 function railReportBugOk(src) {
-  if (!/import\s*\{[^}]*BugOutlined[^}]*\}\s*from\s*'@ant-design\/icons'/.test(src)) return false
-  if (!/import\s*\{\s*openBugReport\s*\}\s*from\s*'\.\/bugReport'/.test(src)) return false
+  if (!/import\s*\{\s*openBugReportModal\s*\}\s*from\s*'\.\/bugReport'/.test(src)) return false
   const segStart = src.indexOf('ft-rail-seg--global')
   const footerStart = src.indexOf('ft-rail-footer')
   if (segStart < 0 || footerStart <= segStart) return false
   const seg = src.slice(segStart, footerStart)
-  const settingsIdx = seg.indexOf("globalRow('settings', 'nav.settings'")
-  const bugIdx = seg.indexOf('data-ft-action="report-bug"')
-  if (settingsIdx < 0 || bugIdx < 0 || bugIdx <= settingsIdx) return false
-  if (!seg.includes("railTip(\n          t(locale, 'nav.reportBug'),")) return false
+  if (!seg.includes('data-ft-action="report-bug"')) return false
   if (!seg.includes('className="ft-rail-btn"')) return false
   if (!seg.includes('role="button"')) return false
   if (!seg.includes('tabIndex={0}')) return false
   if (!seg.includes("aria-label={t(locale, 'nav.reportBug')}")) return false
   if (!seg.includes('onMouseDown={preventSidebarFocus}')) return false
-  if (!seg.includes('onClick={() => openBugReport({ locale })}')) return false
+  if (!seg.includes('onClick={() => openBugReportModal()}')) return false
+  if (!seg.includes('onKeyDown={(e) => {')) return false
   if (!seg.includes('onRowKeyDown(e)') || !seg.includes('sidebarRowKeyDown(e)')) return false
   if (!seg.includes('<BugOutlined />')) return false
-  const divStart = seg.lastIndexOf('<div', bugIdx)
-  const divEnd = seg.indexOf('</div>', bugIdx)
+  if (!seg.includes("railTip(\n          t(locale, 'nav.reportBug'),")) return false
+  const divStart = seg.lastIndexOf('<div', seg.indexOf('data-ft-action="report-bug"'))
+  const divEnd = seg.indexOf('</div>', seg.indexOf('data-ft-action="report-bug"'))
   if (divStart < 0 || divEnd < 0) return false
   const control = seg.slice(divStart, divEnd + '</div>'.length)
   if (/\btitle\s*=/.test(control)) return false
   return true
 }
-check(railReportBugOk(railSrc), 'BotRail mounts tooltipped report-bug control in the global segment')
+check(railReportBugOk(railSrc), 'BotRail opens the in-app modal from the tooltipped rail control')
 
 function aboutReportBugOk(src) {
-  if (!/import\s*\{[^}]*\bButton\b[^}]*\}\s*from\s*'antd'/.test(src)) return false
-  if (!/import\s*\{[^}]*BugOutlined[^}]*\}\s*from\s*'@ant-design\/icons'/.test(src)) return false
-  if (!/import\s*\{\s*openBugReport\s*\}\s*from\s*'\.\/bugReport'/.test(src)) return false
-  const blockStart = src.indexOf('<div style={{ marginBottom: 24 }}>')
-  const blockEnd = src.indexOf('</div>', blockStart)
-  if (blockStart < 0 || blockEnd < 0) return false
-  const block = src.slice(blockStart, blockEnd + '</div>'.length)
+  if (!/import\s*\{\s*openBugReportModal\s*\}\s*from\s*'\.\/bugReport'/.test(src)) return false
   return (
-    block.includes('data-ft-report-bug="about"') &&
-    block.includes('<BugOutlined />') &&
-    block.includes("t(locale, 'nav.reportBug')") &&
-    block.includes("t(locale, 'settings.about.reportBugDesc')") &&
-    block.includes('onClick={() => openBugReport({ locale })}') &&
+    src.includes('data-ft-report-bug="about"') &&
+    src.includes('<BugOutlined />') &&
+    src.includes("t(locale, 'nav.reportBug')") &&
+    src.includes("t(locale, 'settings.about.reportBugDesc')") &&
+    src.includes('onClick={() => openBugReportModal()}') &&
     src.includes("'settings.about.copyright'")
   )
 }
-check(aboutReportBugOk(aboutSrc), 'AboutSection renders report-bug button and privacy note')
+check(aboutReportBugOk(aboutSrc), 'AboutSection opens the in-app modal from its report button')
 
-function boundaryReportBugOk(src) {
-  if (!/import\s*\{[^}]*BugOutlined[^}]*\}\s*from\s*'@ant-design\/icons'/.test(src)) return false
-  if (!/import\s*\{\s*openBugReport\s*\}\s*from\s*'\.\/bugReport'/.test(src)) return false
-  if (!src.includes("const reportBugText = t(locale, 'nav.reportBug')")) return false
-  return (
-    src.includes('data-ft-report-bug="error-boundary"') &&
-    src.includes('<BugOutlined />') &&
-    src.includes('{reportBugText}') &&
-    src.includes('onClick={() => openBugReport({ locale })}') &&
-    src.includes('data-ft-global-reset-settings="1"')
-  )
+function shellWiringOk(src) {
+  if (!/import\s*\{\s*OPEN_BUG_REPORT_EVENT\s*\}\s*from\s*'\.\/bugReport'/.test(src)) return false
+  if (!/import\s*\{\s*BugReportModal\s*\}\s*from\s*'\.\/BugReportModal'/.test(src)) return false
+  if (!src.includes('const [bugReportOpen, setBugReportOpen] = useState(false)')) return false
+  if (!src.includes('window.addEventListener(OPEN_BUG_REPORT_EVENT, onOpenBugReport)')) return false
+  if (!src.includes('window.removeEventListener(OPEN_BUG_REPORT_EVENT, onOpenBugReport)')) return false
+  if (!src.includes('setBugReportOpen(true)')) return false
+  if (!src.includes('setMobileDrawerOpen(false)')) return false
+  if (!/<BugReportModal\s*\n?\s*open=\{bugReportOpen\}/.test(src)) return false
+  return true
 }
-check(boundaryReportBugOk(boundarySrc), 'GlobalErrorBoundary renders report-bug button in Result extra')
-
-// Negative mutation controls (each must make the matching predicate go red).
-const mutatedRailNoAction = railSrc.replace('data-ft-action="report-bug"', '')
-check(mutatedRailNoAction !== railSrc, 'NEG setup: stripping data-ft-action changes BotRail source')
-check(!railReportBugOk(mutatedRailNoAction), 'NEG: stripping data-ft-action makes rail predicate fail')
-
-const mutatedBugFetch = `${bugReportSrc}\nconst leaked = fetch('https://example.invalid')\n`
-check(mutatedBugFetch !== bugReportSrc, 'NEG setup: adding fetch changes bugReport.ts source')
-check(!bugReportPrivacyOk(mutatedBugFetch), 'NEG: raw fetch( makes privacy predicate fail')
-
-const mutatedRailTitle = railSrc.replace(
-  'data-ft-action="report-bug"',
-  'title="Report a Bug"\n            data-ft-action="report-bug"',
-)
-check(mutatedRailTitle !== railSrc, 'NEG setup: adding native title changes BotRail source')
-check(!railReportBugOk(mutatedRailTitle), 'NEG: native title= on rail control makes rail predicate fail')
-
-const mutatedBoundaryError = boundarySrc.replace(
-  'openBugReport({ locale })',
-  'openBugReport({ locale, error, componentStack })',
-)
-check(mutatedBoundaryError !== boundarySrc, 'NEG setup: adding error to openBugReport changes source')
+check(shellWiringOk(shellSrc), 'AppShell listens for OPEN_BUG_REPORT_EVENT and mounts exactly one modal')
 check(
-  !boundaryOpenCallsSafe(mutatedBoundaryError),
-  'NEG: passing error/componentStack makes boundary privacy predicate fail',
+  /<BugReportModal\s+open=\{bugReportOpen\}\s+locale=\{settings\.locale\}\s+onClose=\{\(\) => setBugReportOpen\(false\)\}/.test(shellSrc),
+  'AppShell passes only open/locale/onClose to the modal',
 )
+
+function boundaryMountOk(src) {
+  if (!/import\s*\{\s*BugReportModal\s*\}\s*from\s*'\.\/BugReportModal'/.test(src)) return false
+  if (!src.includes('reportOpen: boolean')) return false
+  if (!/return \{ error, reportOpen: false \}/.test(src)) return false
+  if (!src.includes('onClick={() => this.setState({ reportOpen: true })}')) return false
+  if (!src.includes('data-ft-report-bug="error-boundary"')) return false
+  const idx = src.indexOf('<BugReportModal')
+  if (idx < 0) return false
+  const end = src.indexOf('/>', idx)
+  if (end < 0) return false
+  const tag = src.slice(idx, end)
+  if (!tag.includes('open={reportOpen}') || !tag.includes('locale={locale}')) return false
+  if (/\berror\b/.test(tag.replace(/reportOpen/g, '').replace(/reportOpen: false/g, ''))) return false
+  if (/componentStack/.test(tag)) return false
+  if (!src.includes('normalizeLocale(getCurrentLocale())')) return false
+  if (!src.includes('global.errorResetSettings')) return false
+  if (!src.includes('fatiao.settings.v1')) return false
+  if (!src.includes('location.reload()')) return false
+  return true
+}
+check(
+  boundaryMountOk(boundarySrc),
+  'GlobalErrorBoundary mounts the modal with ONLY locale and keeps the reset escape hatch',
+)
+
+// ── 8. negative mutation controls ──────────────────────────────────────────
+{
+  const mutatedGate = bugReportSrc.replace(CONFIRM_GATE, 'if (false)')
+  check(mutatedGate !== bugReportSrc, 'NEG setup: removing the confirmPublic gate changes bugReport.ts')
+  check(!confirmGateOk(mutatedGate), 'NEG: a removed confirmation gate makes the gate predicate fail')
+
+  const mutatedRedirect = `${bugReportSrc}\nconst legacy = 'https://github.com/haoyiyin/fatiaoagent/issues/new'\n`
+  check(mutatedRedirect !== bugReportSrc, 'NEG setup: adding /issues/new changes bugReport.ts')
+  check(!noNewIssueRedirect(mutatedRedirect), 'NEG: a /issues/new redirect makes the redirect predicate fail')
+  const mutatedRailRedirect = `${railSrc}\nconst legacy = 'https://github.com/haoyiyin/fatiaoagent/issues/new'\n`
+  check(!noNewIssueRedirect(mutatedRailRedirect), 'NEG: a /issues/new redirect in BotRail makes the redirect predicate fail')
+
+  const mutatedKeydown = `${modalSrc}\ndocument.addEventListener('keydown', () => {})\n`
+  check(mutatedKeydown !== modalSrc, 'NEG setup: adding a keydown listener changes BugReportModal.tsx')
+  check(!modalInvariantsOk(mutatedKeydown), 'NEG: an extra document keydown listener makes the modal predicate fail')
+
+  const mutatedEmoji = `${modalSrc}\nconst label = '🐞'\n`
+  check(mutatedEmoji !== modalSrc, 'NEG setup: adding an emoji changes BugReportModal.tsx')
+  check(!modalInvariantsOk(mutatedEmoji), 'NEG: an emoji makes the modal predicate fail')
+
+  const mutatedBorder = modalSrc.replace("border: 'var(--ft-border)'", "border: '1px solid var(--ft-border)'")
+  check(mutatedBorder !== modalSrc, 'NEG setup: invalidating the border token changes BugReportModal.tsx')
+  check(!modalInvariantsOk(mutatedBorder), 'NEG: `1px solid var(--ft-border)` makes the modal predicate fail')
+
+  const mutatedStaticModal = `${modalSrc}\nModal.confirm({ title: 'static' })\n`
+  check(mutatedStaticModal !== modalSrc, 'NEG setup: a static Modal.confirm changes BugReportModal.tsx')
+  check(!modalInvariantsOk(mutatedStaticModal), 'NEG: a static Modal.confirm makes the modal predicate fail')
+
+  const mutatedBoundaryError = boundarySrc.replace(
+    'locale={locale}',
+    'locale={locale}\n            error={error}\n            componentStack={info.componentStack}',
+  )
+  check(mutatedBoundaryError !== boundarySrc, 'NEG setup: forwarding error/componentStack changes the boundary')
+  check(!boundaryMountOk(mutatedBoundaryError), 'NEG: passing error/componentStack into the modal makes the boundary predicate fail')
+
+  const mutatedRailRedirectCall = railSrc.replace('onClick={() => openBugReportModal()}', 'onClick={() => window.open(url)}')
+  check(mutatedRailRedirectCall !== railSrc, 'NEG setup: reverting the rail click changes BotRail.tsx')
+  check(!railReportBugOk(mutatedRailRedirectCall), 'NEG: a rail click that no longer opens the modal makes the rail predicate fail')
+
+  const mutatedShellListener = shellSrc.replace(
+    'window.addEventListener(OPEN_BUG_REPORT_EVENT, onOpenBugReport)',
+    "window.addEventListener('keydown', onOpenBugReport)",
+  )
+  check(mutatedShellListener !== shellSrc, 'NEG setup: swapping the event channel changes AppShell.tsx')
+  check(!shellWiringOk(mutatedShellListener), 'NEG: a keydown channel makes the AppShell predicate fail')
+
+  const mutatedAbout = aboutSrc.replace('onClick={() => openBugReportModal()}', 'onClick={() => window.open(url)}')
+  check(mutatedAbout !== aboutSrc, 'NEG setup: reverting the About click changes AboutSection.tsx')
+  check(!aboutReportBugOk(mutatedAbout), 'NEG: an About click that no longer opens the modal makes the predicate fail')
+}
 
 console.log(`\n${failed === 0 ? 'PASS' : 'FAIL'}: ${passed}/${passed + failed} checks passed`)
 if (failed > 0) process.exit(1)
