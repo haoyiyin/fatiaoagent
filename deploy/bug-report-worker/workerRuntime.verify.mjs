@@ -8,8 +8,10 @@
  * instances against a loopback mock GitHub App API, with ephemeral RSA-2048
  * keys and zero external network access.
  *
- * Requires /data/home/cf-tools Miniflare (or CF_TOOLS_MINIFLARE pointing to
- * miniflare/dist/src/index.js); fails loudly if unavailable.
+ * Requires Miniflare (either `CF_TOOLS_MINIFLARE` pointing at
+ * `miniflare/dist/src/index.js`, or the `miniflare` package resolvable by default) and a
+ * `wrangler` CLI (from `CF_TOOLS_WRANGLER` or `PATH`); it fails loudly when either is
+ * unavailable instead of silently switching engines.
  *
  * Run: node deploy/bug-report-worker/workerRuntime.verify.mjs
  */
@@ -35,8 +37,21 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const SRC_DIR = path.join(__dirname, 'src');
 const WRANGLER_CONFIG_PATH = path.join(__dirname, 'wrangler.jsonc');
-const WRANGLER_BIN =
-  process.env.CF_TOOLS_WRANGLER || '/data/home/cf-tools/node_modules/.bin/wrangler';
+function resolveWranglerBin() {
+  const configured = process.env.CF_TOOLS_WRANGLER;
+  if (configured && configured.trim() !== '') return path.resolve(configured);
+  const names = process.platform === 'win32' ? ['wrangler', 'wrangler.cmd'] : ['wrangler'];
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return '';
+}
+
+const WRANGLER_BIN = resolveWranglerBin();
 const WORKER_MODULE_FILES = ['entry.mjs', 'index.mjs', 'githubApp.mjs', 'sensitiveCheck.mjs'];
 
 let assertionCount = 0;
@@ -110,21 +125,25 @@ function stripJsonc(text) {
 }
 
 function loadMiniflare() {
-  const configured =
-    process.env.CF_TOOLS_MINIFLARE ||
-    '/data/home/cf-tools/node_modules/miniflare/dist/src/index.js';
-  const resolved = path.resolve(configured);
+  const configured = process.env.CF_TOOLS_MINIFLARE;
+  const target = configured && configured.trim() !== '' ? path.resolve(configured) : 'miniflare';
   let mod;
   try {
     const require = createRequire(import.meta.url);
-    mod = require(resolved);
+    mod = require(target);
   } catch (err) {
-    console.error(`FAIL: unable to load Miniflare from ${resolved}: ${err?.message || err}`);
+    console.error(
+      `FAIL: unable to load Miniflare from ${target}: ${err?.message || err}`
+    );
+    console.error(
+      'FAIL: install miniflare in the local node_modules (pnpm add -D miniflare) or set ' +
+        'CF_TOOLS_MINIFLARE to miniflare/dist/src/index.js.'
+    );
     process.exit(1);
   }
   const Miniflare = mod.Miniflare ?? mod.default?.Miniflare ?? mod.default;
   if (typeof Miniflare !== 'function') {
-    console.error(`FAIL: ${resolved} did not export Miniflare constructor`);
+    console.error(`FAIL: ${target} did not export Miniflare constructor`);
     process.exit(1);
   }
   return Miniflare;
@@ -1038,9 +1057,13 @@ async function main() {
   // -------------------------------------------------------------------------
   // 5. Real `wrangler deploy --dry-run --outdir` bundle verification
   // -------------------------------------------------------------------------
-  if (!existsSync(WRANGLER_BIN)) {
-    check(false, `wrangler CLI exists at ${WRANGLER_BIN}`);
-    throw new Error(`wrangler CLI not found at ${WRANGLER_BIN}`);
+  if (!WRANGLER_BIN || !existsSync(WRANGLER_BIN)) {
+    console.error(
+      'FAIL: no wrangler CLI found. Set CF_TOOLS_WRANGLER to the wrangler executable or install ' +
+        'wrangler on PATH.'
+    );
+    check(false, `wrangler CLI exists at ${WRANGLER_BIN || '<unset>'}`);
+    throw new Error(`wrangler CLI not found at ${WRANGLER_BIN || '<unset>'}`);
   }
   check(existsSync(WRANGLER_BIN), `wrangler CLI exists at ${WRANGLER_BIN}`);
   const dryOutDir = makeTempDir('fatiao-wrangler-dry-out-');

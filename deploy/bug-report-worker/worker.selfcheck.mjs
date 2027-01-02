@@ -676,9 +676,9 @@ async function main() {
     ['local_path', 'Linux home path', '/home/bob/notes'],
     ['local_path', 'Linux home path followed by whitespace', '/home/bob notes'],
     ['local_path', 'Linux home path followed by closing bracket', '[see /home/bob]'],
-    ['local_path', 'Windows home path', 'C:\\Users\\jane\\Desktop'],
-    ['local_path', 'Windows bare home path at end', 'C:\\Users\\jane'],
-    ['local_path', 'Windows quoted home path', '"C:\\Users\\jane"'],
+    ['local_path', 'Windows home path', 'C:\\Users\\alice\\Desktop'],
+    ['local_path', 'Windows bare home path at end', 'C:\\Users\\alice'],
+    ['local_path', 'Windows quoted home path', '"C:\\Users\\alice"'],
   ];
   for (const [category, label, secret] of sensitiveCases) {
     const scan = scanSensitiveContent({ ...cleanBase, actual: `Encountered:\n${secret}` });

@@ -52,8 +52,8 @@ Create a GitHub App owned by the `haoyiyin` account/org (or reuse an existing in
    - `Metadata`: **Read-only** (mandatory baseline)
    - All other permissions: **No access** (no contents, actions, pull requests, administration,
      workflows, etc.).
-3. Generate a private key (`.pem`). Both PKCS#1 (`-----BEGIN RSA PRIVATE KEY-----`) and
-   PKCS#8 (`-----BEGIN PRIVATE KEY-----`) PEM formats are supported; literal `\n` escapes in
+3. Generate an App private key (`.pem`). Both PKCS#1 (RSA private key PEM) and
+   PKCS#8 (standard private key PEM) formats are supported; literal `\n` escapes in
    secret strings are also normalized.
 4. Install the App on the `haoyiyin/fatiaoagent` repository only. Record the numeric App ID and
    the numeric Installation ID (from the installation URL/settings, not a token).
@@ -258,10 +258,14 @@ API (`/healthz` `configured:true` + `POST` `201` creating a mock Issue):
 ```bash
 node deploy/bug-report-worker/workerRuntime.verify.mjs
 # optional overrides if Cloudflare tooling lives elsewhere:
-CF_TOOLS_MINIFLARE=/data/home/cf-tools/node_modules/miniflare/dist/src/index.js \
-CF_TOOLS_WRANGLER=/data/home/cf-tools/node_modules/.bin/wrangler \
+CF_TOOLS_MINIFLARE=/path/to/cf-tools/node_modules/miniflare/dist/src/index.js \
+CF_TOOLS_WRANGLER=/path/to/cf-tools/node_modules/.bin/wrangler \
   node deploy/bug-report-worker/workerRuntime.verify.mjs
 ```
+
+The harness resolves `miniflare` and `wrangler` from `CF_TOOLS_MINIFLARE` /
+`CF_TOOLS_WRANGLER` when set, and otherwise falls back to `miniflare` in local
+`node_modules` and a `wrangler` executable found on `PATH`.
 
 For a manual local run, start a loopback mock GitHub API on `127.0.0.1`, set
 `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY` (test-only key), and

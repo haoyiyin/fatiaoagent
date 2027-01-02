@@ -57,19 +57,30 @@ const WORKER_SRC_DIR = path.resolve(__dirname, '../../../../../deploy/bug-report
 // extensionless relative require() calls inside Miniflare's undici dependency
 // to `.ts`, which breaks loading the preinstalled CJS bundle.
 const FORCE_NODE_HANDLER = process.env.BUG_REPORT_E2E_FORCE_NODE_HANDLER === '1'
-const MINIFLARE_PATH = path.resolve(
-  process.env.CF_TOOLS_MINIFLARE ||
-    '/data/home/cf-tools/node_modules/miniflare/dist/src/index.js',
-)
+const MINIFLARE_FROM_ENV = process.env.CF_TOOLS_MINIFLARE
 let MiniflareCtor = null
-if (!FORCE_NODE_HANDLER && existsSync(MINIFLARE_PATH)) {
-  try {
-    const require = createRequire(import.meta.url)
-    const mod = require(MINIFLARE_PATH)
-    const candidate = mod.Miniflare ?? mod.default?.Miniflare ?? mod.default
-    if (typeof candidate === 'function') MiniflareCtor = candidate
-  } catch {
-    MiniflareCtor = null
+if (!FORCE_NODE_HANDLER) {
+  const require = createRequire(import.meta.url)
+  if (MINIFLARE_FROM_ENV) {
+    const resolved = path.resolve(MINIFLARE_FROM_ENV)
+    if (existsSync(resolved)) {
+      try {
+        const mod = require(resolved)
+        const candidate = mod.Miniflare ?? mod.default?.Miniflare ?? mod.default
+        if (typeof candidate === 'function') MiniflareCtor = candidate
+      } catch {
+        MiniflareCtor = null
+      }
+    }
+  }
+  if (!MiniflareCtor) {
+    try {
+      const mod = require('miniflare')
+      const candidate = mod.Miniflare ?? mod.default?.Miniflare ?? mod.default
+      if (typeof candidate === 'function') MiniflareCtor = candidate
+    } catch {
+      MiniflareCtor = null
+    }
   }
 }
 
