@@ -613,6 +613,7 @@ Selfchecks are how this repo prevents regressions. Rules:
 
 | Gate | Command | Expectation |
 |---|---|---|
+| PR CI (`CI Gate`) | `.github/workflows/ci.yml` | aggregated required check `CI Gate` is green for the current head commit |
 | Typecheck | `pnpm typecheck:desktop` | both tsconfigs exit 0 |
 | Selfchecks | `node apps/desktop/scripts/run-selfchecks.mjs` | no new failures; never delete coverage |
 | Privacy | `node apps/desktop/scripts/privacy-scan.mjs` | exit 0, no findings |
@@ -621,3 +622,21 @@ Selfchecks are how this repo prevents regressions. Rules:
 
 When you move or delete a module, move its assertions with it. A shrinking selfcheck count is a
 regression even when everything is green.
+
+### Merge and release gates
+
+`.github/workflows/ci.yml` runs on every pull request regardless of target branch or touched paths
+(there is no `paths:` filter), so the required check always exists and always reports. It
+classifies the diff with `scripts/ci-classify.mjs` (strict docs allowlist, fail-closed), then runs
+the plain-node docs lane always and the desktop lane for any code, CI, or unrecognised path. The
+last job, `CI Gate`, is the aggregate: it fails when a required lane is missing, failed, cancelled
+or skipped, and when zero verification jobs actually executed.
+
+**Merge gate.** Every pull request must show a green `CI Gate` for its current head commit before
+merging. A missing, unrun, failed, or stale `CI Gate` (produced for an earlier commit) blocks the
+merge; any new push invalidates the verdict and requires re-verification. Do not bypass it — if
+the gate is broken, fix the gate.
+
+**Release gate.** Release acceptance testing is *not* a pull-request merge gate. It applies before
+a user-facing release on the exact candidate version, and is repeated if that candidate changes in
+any way. Passing acceptance does not authorize publishing: a human still approves the release.
