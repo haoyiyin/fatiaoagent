@@ -1,0 +1,320 @@
+# CI — pull-request gate and the single required status check (`CI Gate`).
+#
+# Every pull request runs this workflow: there is deliberately NO target-branch
+# filter (a stacked PR against a feature branch is classified against its own
+# merge base) and NO `paths:` / `paths-ignore:` filter (a docs-only change must
+# still produce this check run, so the required check is never "missing").
+#
+#   changes      classify the diff with plain node, before anything is installed
+#   docs-check   plain-node docs/hygiene/workflow gates — always runs (~20s)
+#   desktop-ci   install, typecheck, build, selfchecks — only for non-docs changes
+#   ci-gate      aggregate verdict; this is the check that must be green
+#
+# Merge contract: `CI Gate` must be green for the current head commit before
+# merging; a missing, unrun, failed, or stale verdict blocks the merge.
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '24'
+  PNPM_VERSION: '9.15.0'
+  NODE_OPTIONS: --max-old-space-size=4096
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
+concurrency:
+  group: fatiaoagent-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Classify changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_docs: ${{ steps.classify-pr.outputs.run_docs || steps.classify-nonpr.outputs.run_docs }}
+      run_desktop: ${{ steps.classify-pr.outputs.run_desktop || steps.classify-nonpr.outputs.run_desktop }}
+      docs_only: ${{ steps.classify-pr.outputs.docs_only || steps.classify-nonpr.outputs.docs_only }}
+      reason: ${{ steps.classify-pr.outputs.reason || steps.classify-nonpr.outputs.reason }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Classify pull request changes
+        id: classify-pr
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          for sha in "$BASE_SHA" "$HEAD_SHA"; do
+            git cat-file -e "${sha}^{commit}" 2>/dev/null || git fetch --no-tags origin "$sha"
+          done
+          if [ "$BASE_REF" != "$DEFAULT_BRANCH" ]; then
+            git rev-parse --verify "refs/remotes/origin/${DEFAULT_BRANCH}" >/dev/null 2>&1 \
+              || git fetch --no-tags origin "${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
+          fi
+          node apps/desktop/scripts/ci-classify.mjs \
+            --event pull_request \
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA" \
+            --base-ref "$BASE_REF" \
+            --default-branch "$DEFAULT_BRANCH" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Classify push or manual run
+        id: classify-nonpr
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          node apps/desktop/scripts/ci-classify.mjs \
+            --event "${{ github.event_name }}" \
+            --github-output "$GITHUB_OUTPUT"
+
+  docs-check:
+    name: Docs, Privacy & Workflow Gates
+    needs: changes
+    if: needs.changes.outputs.run_docs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Docs, hygiene, and workflow integrity (plain node, no install)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            for sha in "$BASE_SHA" "$HEAD_SHA"; do
+              git cat-file -e "${sha}^{commit}" 2>/dev/null || git fetch --no-tags origin "$sha"
+            done
+            node apps/desktop/scripts/ci-docs-check.mjs \
+              --base "$BASE_SHA" \
+              --head "$HEAD_SHA"
+          else
+            node apps/desktop/scripts/ci-docs-check.mjs
+          fi
+
+      - name: Validate workflow YAML syntax
+        run: |
+          set -euo pipefail
+          python3 -c 'import glob, yaml; [yaml.safe_load(open(f)) for f in sorted(glob.glob(".github/workflows/*.yml"))]'
+
+      - name: AGENTS.md commit citations resolve
+        run: node apps/desktop/scripts/agentsMdCommitRefs.selfcheck.mjs
+
+      - name: Privacy scan
+        run: node apps/desktop/scripts/privacy-scan.mjs
+
+      - name: No bundled knowledge-base sidecar
+        run: node apps/desktop/scripts/check-no-kb-bundle.mjs
+
+  desktop-ci:
+    name: Desktop Typecheck, Build & Selfchecks
+    needs: changes
+    if: needs.changes.outputs.run_desktop == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The tracked-resource scans run BEFORE the platform payloads are staged,
+      # matching `apps/desktop/package.json` (`check-no-kb-bundle.mjs &&
+      # privacy-scan.mjs && stage-*`). `privacy-scan.mjs` must see what is
+      # committed; the staged KB-Node tree is ~460 MB of vendored ONNX/npm
+      # payloads that would only slow it down.
+      - name: Privacy scan
+        run: node apps/desktop/scripts/privacy-scan.mjs
+
+      - name: No bundled knowledge-base sidecar
+        run: node apps/desktop/scripts/check-no-kb-bundle.mjs
+
+      - name: Typecheck desktop
+        run: pnpm typecheck:desktop
+
+      - name: Build desktop
+        run: pnpm --filter fatiao-desktop run build
+
+      - name: Build WebUI server
+        run: pnpm --filter fatiao-desktop run build:web-server
+
+      - name: Worker startup smoke test
+        run: |
+          set -euo pipefail
+          out="$(timeout 10 node apps/desktop/out/main/agentWorker.js </dev/null || true)"
+          printf '%s\n' "$out"
+          grep -q '"type":"ready"' <<<"$out"
+
+      # `office/linux-x64` and the KB-Node vendor tree are gitignored build
+      # payloads, not commits. Several selfchecks (officeCli, legacyImport,
+      # officeFidelityPdf, and kb-node/contract, kb-node/embed, kb-node/parse)
+      # need them present, so both MUST be staged before `run-selfchecks.mjs`.
+      - name: Cache KB Node payload (linux-x64)
+        id: cache-kb-node
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/resources/plugins/knowledge/vendor
+          key: kb-node-linux-x64-${{ hashFiles('apps/desktop/scripts/stage-kb-node.mjs') }}
+
+      - name: Stage Office engine payload (linux-x64)
+        run: node apps/desktop/scripts/stage-office-engine.mjs --platform linux-x64
+
+      - name: Stage or verify KB Node payload (linux-x64)
+        env:
+          CACHE_HIT: ${{ steps.cache-kb-node.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [ "${CACHE_HIT:-}" = "true" ] && node apps/desktop/scripts/stage-kb-node.mjs --verify; then
+            echo "KB Node payload cache verified"
+            exit 0
+          fi
+          for attempt in 1 2 3; do
+            if node apps/desktop/scripts/stage-kb-node.mjs --platform linux-x64; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "stage-kb-node.mjs failed after 3 attempts" >&2
+              exit 1
+            fi
+            echo "stage-kb-node.mjs failed (attempt $attempt/3); retrying in 15s..." >&2
+            sleep 15
+          done
+
+      - name: Selfchecks
+        run: node apps/desktop/scripts/run-selfchecks.mjs
+
+  ci-gate:
+    name: CI Gate
+    needs: [changes, docs-check, desktop-ci]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CHANGES_RESULT: ${{ needs.changes.result }}
+      RUN_DOCS: ${{ needs.changes.outputs.run_docs }}
+      RUN_DESKTOP: ${{ needs.changes.outputs.run_desktop }}
+      REASON: ${{ needs.changes.outputs.reason }}
+      DOCS_RESULT: ${{ needs['docs-check'].result }}
+      DESKTOP_RESULT: ${{ needs['desktop-ci'].result }}
+    steps:
+      - name: Verify required lanes
+        run: |
+          set -euo pipefail
+          fail=0
+          executed=0
+          row() {
+            printf '| %s | %s | %s |\n' "$1" "$2" "$3" >> "$GITHUB_STEP_SUMMARY"
+          }
+          echo "| job | result | verdict |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+
+          echo "classification reason: ${REASON:-unknown}"
+
+          if [ "${CHANGES_RESULT:-}" = "success" ]; then
+            row changes "$CHANGES_RESULT" ok
+          else
+            echo "::error::changes job result is '${CHANGES_RESULT:-missing}' (expected success)"
+            row changes "${CHANGES_RESULT:-missing}" FAIL
+            fail=1
+          fi
+
+          if [ "${RUN_DOCS:-}" != "true" ]; then
+            echo "::error::docs gate was not requested (run_docs='${RUN_DOCS:-missing}'); it must always run"
+            row docs-check "${DOCS_RESULT:-missing}" FAIL
+            fail=1
+          elif [ "${DOCS_RESULT:-}" = "success" ]; then
+            executed=$((executed + 1))
+            row docs-check "$DOCS_RESULT" ok
+          else
+            echo "::error::docs-check result is '${DOCS_RESULT:-missing}' (expected success)"
+            row docs-check "${DOCS_RESULT:-missing}" FAIL
+            fail=1
+          fi
+
+          case "${RUN_DESKTOP:-}" in
+            true)
+              if [ "${DESKTOP_RESULT:-}" = "success" ]; then
+                executed=$((executed + 1))
+                row desktop-ci "$DESKTOP_RESULT" ok
+              else
+                echo "::error::desktop-ci was requested but result is '${DESKTOP_RESULT:-missing}' (must be success; skipped/failure/cancelled are not acceptable)"
+                row desktop-ci "${DESKTOP_RESULT:-missing}" FAIL
+                fail=1
+              fi
+              ;;
+            false)
+              case "${DESKTOP_RESULT:-}" in
+                skipped|success)
+                  row desktop-ci "${DESKTOP_RESULT:-missing}" ok
+                  ;;
+                *)
+                  echo "::error::desktop-ci was not requested but result is '${DESKTOP_RESULT:-missing}' (expected skipped or success)"
+                  row desktop-ci "${DESKTOP_RESULT:-missing}" FAIL
+                  fail=1
+                  ;;
+              esac
+              ;;
+            *)
+              echo "::error::run_desktop is '${RUN_DESKTOP:-missing}' (expected true or false)"
+              row desktop-ci "${DESKTOP_RESULT:-missing}" FAIL
+              fail=1
+              ;;
+          esac
+
+          if [ "$executed" -lt 1 ]; then
+            echo "::error::no verification job actually executed (executed=$executed)"
+            fail=1
+          fi
+
+          echo "executed verification jobs: $executed"
+          if [ "$fail" -ne 0 ]; then
+            echo "::error::CI Gate failed — see the table above"
+            exit 1
+          fi
+          echo "CI Gate: PASS (executed=$executed, run_docs=${RUN_DOCS}, run_desktop=${RUN_DESKTOP}, reason=${REASON:-unknown})"
