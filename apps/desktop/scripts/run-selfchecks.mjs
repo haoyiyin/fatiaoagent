@@ -29,8 +29,20 @@ function walk(dir, out) {
   }
 }
 
+function walkTs(dir, out) {
+  let entries;
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    if (e.name === 'node_modules' || e.name === 'out' || e.name.startsWith('dist')) continue;
+    const p = join(dir, e.name);
+    if (e.isDirectory()) walkTs(p, out);
+    else if (e.isFile() && e.name.endsWith('.selfcheck.ts')) out.push(p);
+  }
+}
+
 const files = [];
 walk(srcRoot, files);
+walkTs(srcRoot, files);
 walk(sharedSrcRoot, files);
 // Disk packs ship their own selfchecks (pure node, no Electron). They live OUTSIDE
 // src/, so the walk above never sees them — without this they were invisible to
@@ -120,7 +132,7 @@ for (const f of files) {
   const rel = f.replace(repoRoot + '/', '').replaceAll('\\', '/') || f;
   let res = run('node', ['--import', 'tsx', f], f);
   let usedRetry = false;
-  if (res.code !== 0) {
+  if (res.code !== 0 && !f.endsWith('.selfcheck.ts')) {
     const retry = run('node', [f], f);
     usedRetry = true;
     res = retry;

@@ -50,7 +50,7 @@ async function main(): Promise<void> {
     DEFAULT_RUNTIME_PROMPT,
   } = await import('./systemPrompt')
   const { seedBundledPlugins, RETIRED_BUNDLED_SLUGS } = await import('../seedPlugins')
-  const { setPluginDisabledKey } = await import('../pluginsStore')
+  const { setPluginDisabledKey, authorPlugin } = await import('../pluginsStore')
   const { createBot } = await import('../bots/store')
 
   // ── 1. DEFAULT_RUNTIME_PROMPT: operational mechanics only ────────────────
@@ -258,21 +258,39 @@ async function main(): Promise<void> {
       }
     }
 
-    // ── 5. Appendix gate: evolution promptAppendix ────────────────────────
-    // Isolated root so the prompt-pack fixtures above never leak into this check.
+    // ── 5. Appendix gate: promptAppendix capability on a third-party pack ──
+    // `evolution` is retired into RETIRED_BUNDLED_SLUGS, so the appendix gate
+    // is exercised with a synthetic pack authored on an isolated root.
     {
       const appendixRoot = fs.mkdtempSync(path.join(tmpdir(), 'fatiao-sysprompt-appendix-'))
       try {
+        assert(RETIRED_BUNDLED_SLUGS.has('evolution'), 'appendix gate: evolution is retired')
         seedBundledPlugins(appendixRoot)
+        assert(
+          !fs.existsSync(path.join(appendixRoot, 'agent', 'plugins', 'evolution')),
+          'appendix gate: seeded root has no evolution pack',
+        )
+        authorPlugin(appendixRoot, {
+          slug: 'sample-appendix',
+          name: 'Sample Appendix',
+          description: 'Synthetic prompt appendix pack',
+          version: '1.0.0',
+          clientJs: `return (ctx) => { ctx.slots.register({ name: 'conversation.input.dock', id: 'sample-appendix' }, () => null) }`,
+          capabilities: { promptAppendix: { template: 'APPENDIX_GATE_SENTINEL: custom guidance' } },
+        })
         const enabledPrompt = buildSystemPrompt(undefined, [], appendixRoot)
-        assert(enabledPrompt.includes('writing to disk publishes'), 'appendix gate: enabled → contains writing to disk publishes')
-        assert(enabledPrompt.includes('skill_author'), 'appendix gate: enabled → contains skill_author')
-        assert(enabledPrompt.includes('When to Use'), 'appendix gate: enabled → contains When to Use')
+        assert(
+          enabledPrompt.includes('APPENDIX_GATE_SENTINEL: custom guidance'),
+          'appendix gate: enabled → contains custom appendix template',
+        )
         assert(enabledPrompt.startsWith(DEFAULT_RUNTIME_PROMPT), 'appendix gate: base is still DEFAULT_RUNTIME_PROMPT')
-        setPluginDisabledKey(appendixRoot, 'evolution', true)
+        setPluginDisabledKey(appendixRoot, 'sample-appendix', true)
         const disabledPrompt = buildSystemPrompt(undefined, [], appendixRoot)
-        assert(!disabledPrompt.includes('writing to disk publishes'), 'appendix gate: disabled → no writing to disk publishes')
-        assert(!disabledPrompt.includes('When to Use / Procedure'), 'appendix gate: disabled → no appendix skill guidance')
+        assert(
+          !disabledPrompt.includes('APPENDIX_GATE_SENTINEL: custom guidance'),
+          'appendix gate: disabled → no custom appendix template',
+        )
+        assert(disabledPrompt.startsWith(DEFAULT_RUNTIME_PROMPT), 'appendix gate: disabled base is still DEFAULT_RUNTIME_PROMPT')
       } finally {
         fs.rmSync(appendixRoot, { recursive: true, force: true })
       }
